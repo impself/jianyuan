@@ -1,32 +1,38 @@
 # Yuanjian
 
-面向开发人员和安全工程师的本地桌面工作台。编码与专业审计是同一项目的两个平等入口，分别保留会话和草稿。用户可以引用获准材料、核对问题、审阅修改及验收回归结果。
+面向开发人员与安全工程师的 **Windows 11 本地桌面 AI 工作台**。底层统一复用官方 **Pi SDK**，提供两个平等的核心模式：
 
-**仓库状态：产品与工程设计。** Yuanjian 独立维护产品文档、开发任务和[本地开源参考资料](openCode/README.md)。产品程序、构建脚本与安装包尚待开发。下文描述交付目标，实际结果以[验收状态](docs/PROGRESS.md)为准。
+- **高质量 Coding Agent（默认模式）**：通过「读前过滤死代码 → 写时复用与伴随清理 → 合入前独立评审与静态把关 → 定期代码大扫除」四步闭环，打破“AI 越写垃圾越多、上下文越脏代码越差”的恶性循环。
+- **专业安全审计 Agent（主打模式）**：采用类 **Clearwing 六阶段安全分析流水线**（纯代码确定性预处理 → A/B/C 风险切片 → 8 并发 ReAct 狩猎 → 对抗独立盲复核 → 容器 PoC 与补丁判据验证 → 机制记忆与变体循环），结合业务背景挖真漏洞，用真实运行与补丁判据替代 AI 盲猜。
 
-## 用户如何完成一项工作
+**当前仓库状态：架构与工程规格定稿阶段。** 产品源码、构建脚本与安装包按 [完整开发计划](docs/outputs/完整开发计划.md) 分阶段实施，真实完成度以 [验收状态](docs/PROGRESS.md) 为准。
 
-1. 点击「打开文件夹」，选中的本地文件夹就是工作区。确认允许读取的内容后即可开始。检测到 Git 仓库时，还可以选择本地分支或比较两次提交。
-2. 在主会话中引用文件、差异或已有问题。交给后台的工作可以在任务页查看进度、暂停和取消。
-3. 在安全审计空间核对固定版本的原文、支持材料、反证和未完成范围。返回会话后，项目、版本和草稿保持不变。
-4. 在独立工作副本中查看修改，按文件或差异块选择要接受的内容。查看获准的回归结果，核对最终应用版本。推送分支和创建 PR 分别确认。
-5. 打开已发布报告，导出 JSON、SARIF、Markdown、HTML 或 PDF。历史报告保留当时的证据和人工决定。
+## 核心技术栈
 
-## 运行方式
+| 层次 | 选型 | 说明 |
+| --- | --- | --- |
+| 桌面壳与控制面 | **Wails v3 + Go 1.24+ + WebView2** | 单进程承载窗口与 Go 主控，退出无僵尸后端，原生支持 PDF 打印 |
+| 前端工作台 | **React 19 + TypeScript + Vite + Tailwind + shadcn/ui + Monaco Editor + xterm.js** | 专业代码阅读、逐 Hunk Diff 审批、容器终端流 |
+| 本地存储 | **SQLite（WAL + FTS5，`mattn/go-sqlite3`）+ 本地文件目录** | Go 单写通道串行写，无外部数据库或消息队列依赖 |
+| 静态分析底座 | **官方 `tree-sitter/go-tree-sitter` + 容器化 Semgrep 旁路** | 零 LLM 消耗完成 C/C++/Python AST、调用图、攻击者可达性与过程内污点分析 |
+| 在线 AI 内核 | **官方 `@earendil-works/pi-coding-agent`（便携 Node.js + 薄 `pi-runner`）** | 唯一在线 Agent 循环；所有工具与模型调用经 Go 拦截控权 |
+| 隔离与版本 | **内嵌 MinGit + 本机 Docker Desktop / Podman** | 独立 Git Worktree 串行改代码；编译、PoC、测试、命令型 MCP 强容器隔离 |
 
-目标平台为 Windows 11 x64。MyGo 承载 React 界面；Go 管理权限、项目和数据；Pi SDK 提供全部在线 Agent 会话；ScanFlow 调度后台任务；SQLite 保存业务记录。只读审计允许多 Agent 并行，同一项目的修改通过 Git Worktree 串行处理。
+## 文档地图
 
-基础功能不要求安装外部数据库或队列。终端、构建、测试、可执行技能和命令型 MCP 需要授权及本机可用的 Docker Desktop 或 Podman。未启用容器时保留受控阅读、编辑与历史功能。在线模型还需相应连接与材料外发许可。
-
-## 文档入口
+所有文档按职责分层，避免重复叙述与互相跳转：
 
 | 阅读目的 | 文档 |
 | --- | --- |
-| 产品目标、用户和范围 | [产品需求](prd.md) |
-| 界面、导航与交互 | [界面设计](DESIGN.md) · [页面规范](docs/specs/桌面工作台界面规范.md) |
-| 程序分工和数据流 | [架构设计](arch.md) · [工作台规格](docs/specs/桌面Agent工作台实施规格.md) |
-| 五份核心规格 | [双模式与知识](docs/specs/双模式架构与四层知识管理.md) · [专业审计与覆盖](docs/specs/专业审计内核与多维覆盖.md) · [盲复核与修复](docs/specs/复核证据与隔离回归验收.md) · [预算与门禁](docs/specs/预算门禁与并发可靠性.md) · [质量评测](docs/specs/质量评测与验收标准.md) |
-| Pi 在线内核 | [SDK 接入设计](arch.md#pi-sdk-接入) · [本地 SDK 指南](openCode/pi/packages/coding-agent/docs/sdk.md) · [会话入口](openCode/pi/packages/coding-agent/src/core/sdk.ts) |
-| 开源项目设计依据 | [源码参考](docs/源码参考.md) · [本地源码与版本清单](openCode/README.md) |
-| 开发约束与交接 | [AGENTS.md](AGENTS.md) · [开发交接](HANDOFF.md) |
-| 开发顺序、通过条件与进度 | [开发计划](docs/outputs/完整开发计划.md) · [验收状态](docs/PROGRESS.md) |
+| 产品定位、双模式场景与 P1/P2 范围 | [产品需求 (prd.md)](prd.md) |
+| 系统总架构、进程拓扑、目录分工与技术选型 | [架构设计 (arch.md)](arch.md) |
+| 双模式工作台布局与核心交互设计 | [界面设计 (DESIGN.md)](DESIGN.md) |
+| **规格 01**：四板斧 Coding 闭环、死代码过滤与 L1–L4 知识库 | [01-高质量Coding引擎与知识净化](docs/specs/01-高质量Coding引擎与知识净化.md) |
+| **规格 02**：Clearwing 六阶段安全分析内核、证据阶梯与冻结报告 | [02-专业安全分析内核与审计流水线](docs/specs/02-专业安全分析内核与审计流水线.md) |
+| **规格 03**：Go ↔ Pi 协议、模型代理、ScanFlow 调度与容器/Worktree 隔离 | [03-运行时协议与隔离执行](docs/specs/03-运行时协议与隔离执行.md) |
+| **规格 04**：完整 SQLite DDL（16 张核心表 + FTS5）与状态机矩阵 | [04-数据模型与核心状态机](docs/specs/04-数据模型与核心状态机.md) |
+| **规格 05**：界面组件契约与 C/C++/Python 独立质量评测标准 | [05-桌面界面与质量验收标准](docs/specs/05-桌面界面与质量验收标准.md) |
+| **SDD 原子开发施工单（MVP → 迭代）** | [SDD 总控台 (SPEC-001 ~ SPEC-012)](docs/sdd/README.md) |
+| 开发阶段、通过条件与实测进度 | [完整开发计划](docs/outputs/完整开发计划.md) · [验收状态](docs/PROGRESS.md) |
+| 开源参考源码索引（仅供阅读，不参与构建） | [源码参考](docs/源码参考.md) · [openCode 清单](openCode/README.md) |
+| 工程协作规范与交接模板 | [AGENTS.md](AGENTS.md) · [HANDOFF.md](HANDOFF.md) |
