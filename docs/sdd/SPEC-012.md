@@ -12,7 +12,7 @@
 完成产品化发布闭环与 P1 硬指标独立实测：
 - **不可变冻结报告与 5 格式导出**：发布时将当前快照的「正式问题区（仅 `E2+` 且人工已接受）/ 未决事项区 / 覆盖与限制区」冻结为不可变 JSON Manifest 写入 `reports` 并锁定引用 `artifacts.protected=1`；导出前提供**脱敏预览**，支持从同一冻结快照输出 **JSON、SARIF 2.1.0、Markdown、HTML（开发/管理双视图）与 PDF（Wails WebView2 打印同一 HTML）**；
 - **Windows 11 x64 候选安装包**：打包 Wails v3 静态链接主程序 + 内嵌便携 Node.js & `pi-runner` + 内嵌 MinGit，生成安装包 SHA-256 与依赖许可清单；
-- **独立离线评测（`cmd/yuanjian-eval`）**：使用同一候选包及物理隔离的 `eval_data/`，分别对 **C、C++、Python** 三语言组跑通 M01–M06 全部硬指标并登记真实证据到 [PROGRESS.md](../PROGRESS.md)。
+- **独立验收集最终评测与六组对照（`cmd/yuanjian-eval`）**：使用**同一候选安装包**及提前冻结、物理隔离、从未参与调参的 **独立验收集（`eval_data/heldout/`，每语言 ≥ 12 任务：4 常规 + 8 复杂遗留）**，**重新运行 G0 及全部实验组（`G0/G1/G2/G2R/G3-R/G3`）**消除版本漂移，跑通 C、C++、Python 三语言组 M01–M06 全部量化门槛并登记真实证据到 [PROGRESS.md](../PROGRESS.md)。
 
 ## 2. 严格越界清单
 
@@ -73,4 +73,4 @@ go run -tags "sqlite_fts5 sqlite_json" ./cmd/yuanjian-eval --eval-dir <ISOLATED_
 ```
 - [ ] 5 种格式（JSON/SARIF/MD/HTML 双视图/PDF）均能正常打开，正式/未决/覆盖三区数量与编号完全一致，PDF 中文无乱码、脱敏生效；
 - [ ] 干净 Windows 11 中文空格路径安装与卸载无残留；
-- [ ] C / C++ / Python 三语言组实测达到 P1 硬指标：**M01 ≥ 90%、M02 ≤ 5%、M03 ≥ 98%、M04/M05/M06 = 100%**，全部证据登记至 [PROGRESS.md](../PROGRESS.md)。
+- [ ] C / C++ / Python 三语言组在提前冻结的**独立验收集**上、使用同一候选安装包重跑 G0 及六组对照后全部达到量化门槛：**M01 ≥ 90%、M02 ≤ 5%、M03 ≥ 98%、M04（联合合格率 ≥ G0 且 ≥ 90%、满足支配优势、Token 增幅 ≤ 35% 且端到端耗时增幅 ≤ 40%、各保留机制满足净收益条件）、M05/M06 = 100%**，全部证据登记至 [PROGRESS.md](../PROGRESS.md)。

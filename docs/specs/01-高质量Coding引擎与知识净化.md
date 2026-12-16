@@ -4,46 +4,55 @@
 
 ---
 
-## 1. 设计目标与正反馈闭环
+## 1. 设计目标与证据驱动原则
 
-常规 Coding Agent 随着迭代会陷入 **“AI 快速堆砌重复与死代码 → 死代码污染检索和上下文 → AI 准确率下降、继续写错”** 的熵增循环。Yuanjian 通过 Go 确定性静态底座（Tree-sitter 调用图 + 活跃度）与独立评审，把流程反转为**低熵正反馈**：
+常规 Coding Agent 随着迭代会陷入 **“AI 快速堆砌重复与死代码 → 死代码污染检索和上下文 → AI 准确率下降、继续写错”** 的熵增循环。Yuanjian 通过 Go 确定性静态底座（Tree-sitter 调用图 + 活跃度）与分级评审，把流程反转为**低熵正反馈**。
+
+> **核心工程铁律（证据驱动 + 防过拟合）**：本规格中的 4 项智能干预机制（上下文排序、知识注入、复用引导、分级 AI 评审）均在评测配置中保留独立开关（Feature Flag，不向普通用户界面暴露复杂选项），并须通过同平台、同模型、同预算的六组对照实验（对比原生 Pi 基线 G0）证明增量收益。调参仅允许在**开发基准集**进行，最终收益证明必须在提前冻结的**独立验收集**上一次复算，严禁评测过拟合。
 
 ```mermaid
 flowchart TD
-    Q[用户需求 / 修复单] --> F1["1. 读前上下文净化\n屏蔽死代码 · 注入活跃源码与 L2 规则"]
-    F1 --> F2["2. Worktree 受控编码\n先检索复用现有模块 · 改完顺手清废弃代码"]
-    F2 --> F3["3. 合入前硬把关\n容器静态检查(Build/Test/Lint/Semgrep) + 独立评审Agent"]
+    Q[用户需求 / 修复单] --> F1["1. 读前排序降权 (零误杀硬屏蔽)\n按静态可达性排序 · @deprecated仅抑制复用 · 仅屏蔽禁区与用户忽略"]
+    F1 --> F2["2. Worktree 受控编码\n先检索复用现有模块 · 同Worktree区分功能与伴随清理"]
+    F2 --> F3["3. 合入前分级把关 (Highest-Tier-Wins)\n确定性检查必跑 + Tier3→Tier2→Tier1 短路判定"]
     F3 -->|发现重复/冗余/越层| F2
     F3 -->|命中高风险改动| Audit["提醒确认 / 一键转入安全审计"]
-    F3 -->|通过| Approve["4. Monaco 逐 Hunk 审批落盘"]
-    Approve -.-> Clean["5. 定期/按需代码库大扫除\n扫描无调用接口与死分支"]
+    F3 -->|通过| Approve["4. Monaco 独立勾选审批 (功能/清理分栏 · 支持暂存草案释放锁)"]
+    Approve -.-> Clean["5. 定期/按需代码库大扫除\n输出未引用/不可达线索供人工核验"]
     Clean -.->|上下文更纯净| F1
 ```
 
 ---
 
-## 2. 步骤一：读前过滤（上下文净化器 `internal/coding/contextfilter`）
+## 2. 步骤一：读前排序降权与正交状态模型（`internal/coding/contextfilter`）
 
-在将任何项目文件送入 Pi 会话之前，Go 先完成**活跃度判定与上下文裁剪**，绝不把死代码原封不动灌进模型上下文。
+纯静态调用图在面对 **Python 动态调用（`getattr`/反射/插件注册）、C++ 函数指针与虚函数回调** 时无法可靠证明代码已死；同时 `@deprecated` 只表示“不建议新代码复用”（线上老业务仍可能调用），用户忽略列表只代表检索偏好。为杜绝概念混淆与误屏蔽，系统严格将 **四个维度正交解耦**：
 
-### 2.1 代码活跃度判定模型
-对每个已索引文件与顶层符号，结合 **静态调用图** 与 **可选外部活跃信号** 赋予活跃状态：
+1. **`symbols.reachability`（纯静态图论事实）**：只描述静态分析可证的图连接状态；
+2. **`symbols.is_deprecated`（源码废弃声明）**：读代码时**绝不隐藏**（AI 必须能读懂老逻辑），但在写前「复用推荐」中降权/禁止推荐新代码复用；
+3. **`projects.context_ignore_paths`（用户检索偏好）**：用户手工排除出自动检索的路径（与代码死活无关）；
+4. **`projects.denied_paths`（安全禁读红线）**：绝对禁止读取与进入容器的敏感目录（如 `.env`、`secrets/`）。
 
-| 活跃状态 | 判定规则 | 默认上下文策略 |
+> **硬红线**：系统**绝不因静态可达性推断而默认硬屏蔽任何业务代码**；任何静态可达性结论都不能单独授权删除代码。
+
+### 2.1 五档静态可达性模型（`symbols.reachability`）
+
+| 可达性值 | 严格语义（涵盖孤岛循环与解析受限） | 默认上下文与检索策略 |
 | --- | --- | --- |
-| `entry` | 识别为外部入口（`main`、HTTP/RPC 路由注册、CLI 命令、导出库 API、C/C++ `extern`/导出符号、Python `__all__` 或框架装饰器入口） | **优先保留** |
-| `active` | 从任一 `entry` 沿 Tree-sitter 调用图可达，或命中外部导入的运行时/线上流量/覆盖率记录 | **正常进入检索与上下文** |
-| `cold` | 仅被测试代码引用，或超过配置阈值无外部流量命中但仍有静态引用 | **降权**（仅在显式关联时召回） |
-| `dead` | 非入口、非导出、静态入度为 0、无外部流量命中，或带显式废弃标记（`@deprecated` / `DEPRECATED` / 归档目录） | **默认屏蔽**，不参与自动检索与 RepoMap |
+| `entry` | 已识别的外部或模块入口（`main`、HTTP/RPC 路由、CLI 命令、导出库 API、`extern`、`__all__`） | **检索高权，优先保留** |
+| `reachable` | 从至少一个已知 `entry` 沿静态调用图可达 | **正常权重，正常进入检索与 RepoMap** |
+| `unknown` | 存在动态调用特征（反射/`getattr`/函数指针表）、宏展开或局部语法解析失败，无法可靠判断 | **保持正常检索能力**（轻微降权或不降权，防误杀） |
+| `unreferenced` | 静态入度为 0，未发现任何静态调用者 | **自动 RepoMap 排序降权，但保留完整显式搜索/精准召回能力** |
+| `unreachable` | 存在静态引用（如 `LegacyService ⇄ LegacyHelper` 互相调用形成的孤岛），但与所有已知 `entry` 无连通路径 | **自动 RepoMap 排序降权，但保留完整显式搜索/精准召回能力**，并作为大扫除人工核验线索 |
 
-- **可选线上/运行时活跃信号导入**：支持用户导入轻量 JSON 活跃度清单（兼容 `go test -coverprofile`、`lcov`、`pytest-cov` 或自定义线上接口/函数命中 JSON），格式归一化为 `{file_path, symbol_name?, hit_count, captured_at}`，写入本地缓存并叠加到静态活跃度表上；**无外部信号时纯靠静态调用图也能独立工作**。
-- **用户完全知情且可覆盖**：编码输入框上方始终显示 `已过滤 N 个死代码文件 / M 个禁读目录`。用户通过 `@` 显式点名某个 `dead` 文件时允许读入（禁读目录 `denied_paths` 除外）。
+- **可选线上/运行时活跃信号导入**：支持用户导入轻量 JSON 活跃度清单（`go test -coverprofile`、`lcov`、`pytest-cov` 或线上接口命中 JSON），仅作为检索排序的**正向加权信号**，零命中不代表代码已死。
+- **用户完全知情且可覆盖**：编码输入框上方展示 `已降权 N 个未引用/不可达符号 · 已排除 M 个忽略路径 / K 个禁读目录`，点击可展开明细并调整 `context_ignore_paths`。
 
 ### 2.2 上下文装配优先级（Token 预算防爆）
 每次向编码 Pi Session 发送轮次输入时，Go 按固定优先级装配结构化上下文，严格遵守会话上下文上限：
-1. **P0（必保留）**：用户本轮输入 + 显式 `@` 引用的文件/行号/问题片段（单段超长自动截断并附 Artifact 引用）；
+1. **P0（必保留）**：用户本轮输入 + 显式 `@` 引用的文件/行号/问题片段（除 `denied_paths` 外均可直接读入）；
 2. **P1（活跃规范）**：与目标模块匹配的 **L2 生效架构规则**（分层依赖约束、命名与错误处理规范）；
-3. **P2（活跃代码骨架）**：目标文件及其在调用图上的 1 跳活跃上下游（屏蔽 `dead` 分支与函数体细节，仅保留活跃函数签名，借鉴 Aider RepoMap 思路）；
+3. **P2（排序后的代码骨架）**：目标文件及其 1 跳上下游，按 `entry > reachable > unknown > unreferenced/unreachable` 排序截取紧凑签名骨架（仅排除 `denied_paths` 与用户配置的 `context_ignore_paths`）；
 4. **P3（按需背景）**：与当前模块相关的 **L3 业务规则** 与 **L4 避坑经验**（经 FTS5 召回，仅选 `status = 'active'` 条目）。
 
 ---
@@ -56,36 +65,45 @@ flowchart TD
 - 在编码 Agent 提出修改方案前，Go 自动提供受控只读工具 `find_reusable_symbols(intent, target_dir)`，基于 L1 符号表与 FTS5 返回目标模块及公共目录下已有的同类函数、类型与工具封装签名。
 - 编码 Prompt 硬性要求：新增任何工具函数、数据访问逻辑或公共抽象前，先比对已有实现；修改方案须简述复用决策，避免重复造轮子。
 
-### 3.2 伴随清理（精确边界，防误删）
-当编码 Agent 在 Worktree 完成一轮修改后，Go 自动对比基线 `revision_id` 与 Worktree 当前差异，运行一次 **增量 Tree-sitter 影响分析**：
-1. 找出 **“改动前仍有引用、改动后在全仓静态入度降为 0”** 的私有函数、局部类型、变量与 `import`/`#include`；
-2. 将这份精确的 **本次废弃清单** 反馈给编码 Agent，要求在同一 Worktree 中顺手清理干净，同时扫描是否残留被注释掉的大段死代码；
-3. **防误删红线**：只允许自动清理**本次改动直接导致废弃**的内部符号；历史遗留的无调用代码留给「大扫除」流程人工确认，禁止顺手大范围重构无关文件（No Drive-by Edits）。
+### 3.2 伴随清理（同 Worktree 分组展示、独立审批，防扩大风险）
+为避免伴随清理混入业务 Diff 导致评审范围扩大和回归风险上升，Go 将修改明确切分为**两个独立审批分组**（仍共享同一个 Worktree，不增加额外锁复杂度）：
+1. 编码 Agent 先完成业务功能修改（记为 `group: "feature"` 的基线 Hunk 集）；
+2. Go 对该 Diff 运行增量 Tree-sitter 影响分析，找出 **“改动前仍有引用、改动后在全仓静态入度降为 0”** 的私有函数、局部类型、变量与 `import`/`#include`，生成精确的废弃清单并交由编码 Agent 在同一 Worktree 清理，将清理产生的 Hunk 独立标记为 `group: "cleanup"`；
+3. **独立选择与防误删红线**：前端 Monaco Diff 面板将「功能修改（feature）」与「伴随清理（cleanup）」**分别展示、分别勾选、各自可独立批准落盘**（用户可只批准功能修改而暂不删除旧代码，也可一并批准）；禁止顺手清理与本次改动无关的历史死代码（No Drive-by Edits）。
 
 ---
 
-## 4. 步骤三：合入前硬规则把关（`internal/coding/reviewer`）
+## 4. 步骤三：合入前分级把关（`internal/coding/reviewer`）
 
-修改草案提交给用户审批前，必须经过 **确定性静态检查 + 独立只读评审 Agent** 双重核验：
+为避免简单修改承受重复的模型费用与等待延迟（以及同模型独立会话仍犯相同判断错误的边际收益递减），合入前检查采用 **「确定性检查始终必跑 + AI 评审按风险分级」** 策略：
 
-### 4.1 确定性检查（容器内执行）
+### 4.1 确定性检查（所有改动必跑，零 LLM 成本）
 Go 按项目配置或自动探测的命令，在容器隔离环境中依次执行：
 1. **编译/类型检查**（C/C++ `cmake`/`make`、Go `go build`、Python `py_compile`/`mypy` 等）；
 2. **相关单元测试与回归测试**；
-3. **Linter 与可选 Semgrep 快速安全规则**（仅针对本次变更文件，秒级返回）。
+3. **Linter、规则化死代码/导入检查与可选 Semgrep 快速安全规则**（仅针对本次变更文件，秒级返回）。
 
 > 若本机未开启容器，跳过外部执行并明确标注「静态检查未运行（无容器）」，不伪造通过。
 
-### 4.2 独立只读变更评审 Agent
-为避免“自己写的代码自己夸”，Go 启动一个**全新的只读 Pi Session**（独立系统提示词，不继承编码会话历史），仅喂入：
-- Worktree 完整 Diff（按文件与 Hunk 编号）；
-- 改动涉及的直接调用上下游签名与 L1 复用候选；
-- 适用的 L2 架构规则；
-- 上述确定性检查的真实退出码与日志摘要。
+### 4.2 按改动影响分级的 AI 评审策略（Highest-Tier-Wins 短路判定）
 
-独立评审输出固定 JSON 结构（存入任务 Artifact）：
+为消除多条件重叠时的判定歧义，统一采用 **自高向低短路判定（从 Tier 3 依次向下检查，命中最高档即止）**：
+
+**统一计数与前置定义**：
+- **有效改动行数**：基于 Unified Diff 统计增删的非空且非纯注释、非纯空白/纯格式调整的代码行，排除自动生成文件与锁文件（如 `*.pb.go`、`package-lock.json`、`go.sum`、`dist/`）；
+- **计数依据**：评审阶段基于当前候选 Diff，最终落盘前若用户改选 Hunk，以**用户最终选中的 Diff** 重新判定档位；
+- **确定性检查前置门槛**：当确定性检查（Build/Test/Lint）**未执行（如无容器）或执行失败**时，**禁止进入 Tier 1 自动免评审路径**（至少进入 Tier 2 或等待人工核验）。
+
+| 判定顺序 | 评审档位 | 短路触发条件（满足任一条即命中） | AI 评审执行方式 |
+| --- | --- | --- | --- |
+| **第 1 判** | **Tier 3：完整独立评审** | ① 命中高风险路径/安全触发器（auth/crypto/payment/sql/exec/C-C++ 内存操作）；② 来源为安全漏洞修复单（`kind='repair'`）；③ 有效改动 > 200 行或涉及 ≥ 4 个源码文件 | 新建独立只读 Pi Session（**优先异构模型**；同模型显式要求列举反证），传完整 Diff + 上下游调用链 + 检查日志，提供一键转安全审计入口 |
+| **第 2 判** | **Tier 2：轻量评审** | ① 改动涉及导出/公共函数签名或跨文件接口；② 新增文件或涉及 ≥ 2 个源码文件；③ 有效改动 > 30 行；④ 确定性检查未执行或失败 | 新建独立只读 Pi Session，仅传 Diff + 复用候选 + L2 规则，**单轮紧凑核查**（复用/分层/遗留死代码） |
+| **兜底** | **Tier 1：免 AI 评审（仅确定性）** | 未命中 Tier 3 / Tier 2（单文件、有效改动 ≤ 30 行、未改公共签名、非高风险）**且确定性检查已真实执行并全绿** | **默认跳过独立 AI 评审**，零额外模型成本，直接进入用户 Diff 审批（界面保留「手动触发评审」按钮） |
+
+Tier 2 / Tier 3 评审统一输出固定 JSON 结构（存入任务 Artifact）：
 ```json
 {
+  "tier": "lightweight | full",
   "verdict": "approve | warn | request_changes",
   "duplication_findings": [
     {"path": "pkg/util/hash.go", "hunk": 1, "existing_symbol": "internal/crypto.SHA256Hex", "reason": "重复实现已有哈希封装"}
@@ -102,9 +120,9 @@ Go 按项目配置或自动探测的命令，在容器隔离环境中依次执�
 }
 ```
 
-### 4.3 高风险改动拦截与转审计
-- 若 `verdict == "request_changes"` 且自动返工次数未达上限（默认最多 **2 轮**，防死循环），可由用户确认或自动退回编码 Agent 修正；超限则携带原始分歧交由人工处理。
-- 若命中 `security_risk_triggers`（或修改路径命中项目高风险目录表，如鉴权、加解密、资金、底层内存解析、命令执行），审批界面弹出高风险提示，支持用户 **一键将本次 Diff 转入「专业安全审计 → 变更审计」** 做深度污点分析与盲复核。
+### 4.3 返工上限与转审计
+- 若 `verdict == "request_changes"` 且自动返工次数未达上限（默认最多 **2 轮**），可退回编码 Agent 修正；超限则携带原始分歧交由人工处理。
+- 命中 `security_risk_triggers` 时，审批界面弹出高风险提示，支持用户 **一键将本次 Diff 转入「专业安全审计 → 变更审计」** 做深度污点分析与盲复核。
 
 ---
 
@@ -166,17 +184,19 @@ updated_at: 2026-12-16T08:00:00Z
 ```go
 // internal/coding/contextfilter
 type ContextBundle struct {
-    ActiveFiles    []FileSlice
-    FilteredDead   []FilteredItem // 被屏蔽的死代码清单（展示给前端）
-    FilteredDenied []string       // 被禁读目录屏蔽的路径
-    L2Rules        []KnowledgeSnippet
-    L3L4Snippets   []KnowledgeSnippet
-    TotalEstTokens int
+    ActiveFiles        []FileSlice
+    DeprioritizedItems []FilteredItem // unreferenced / unreachable 排序降权清单（仍可检索）
+    IgnoredByUser      []string       // projects.context_ignore_paths 命中的用户偏好忽略路径
+    FilteredDenied     []string       // projects.denied_paths 安全禁读路径
+    L2Rules            []KnowledgeSnippet
+    L3L4Snippets       []KnowledgeSnippet
+    TotalEstTokens     int
 }
 func BuildContext(ctx context.Context, req ContextRequest) (*ContextBundle, error)
 
 // internal/coding/reviewer
-func RunIndependentReview(ctx context.Context, req ReviewRequest) (*ReviewReport, error)
+func ClassifyReviewTier(diff ParsedDiff, checks CheckSummary, policy RiskPathPolicy) ReviewTier // Highest-Tier-Wins: Tier3 -> Tier2 -> Tier1
+func RunGradedReview(ctx context.Context, req ReviewRequest) (*ReviewReport, error)
 
 // internal/coding/cleanup
 func ScanDeadCode(ctx context.Context, projectID, revisionID string, runtimeSignalsPath string) (*CleanupReport, error)

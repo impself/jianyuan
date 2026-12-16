@@ -14,7 +14,8 @@
 - 执行强制施加 **五重隔离**（`--network=none` 默认断网、禁读目录只读空挂载遮罩、`--cpus/--memory/--pids-limit` 限额、`--security-opt=no-new-privileges`、按 `yuanjian.run_id` label 退出回收）；
 - 实现 **容器化 Semgrep 旁路执行器**（结果归一化为 `StaticSignal`）与 **命令型 MCP stdio 容器透传**；
 - **无容器优雅降级**：Docker/Podman 不可用时统一拒绝外部执行并记 `executions(status='blocked')`，只读阅读/对话/Worktree 编辑照常运行；
-- 前端接入底部折叠 **`xterm.js`** 终端实时渲染容器输出流。
+- 前端接入底部折叠 **`xterm.js`** 终端实时渲染容器输出流；
+- **M1 里程碑收口（建立开发期 G0 基线）**：待 `SPEC-004`、`SPEC-005` 与本 Spec 全部完成后，系统已具备完整的「原生 Pi + Worktree 修改 + 容器编译测试」基础编码能力；此时在 **开发基准集（`eval/dev-bench/`，与最终独立验收集严格分离）** 上关闭全部智能增强开关跑完 **G0（平台内原生 Pi 基线）**，留档至 `eval/dev-bench/baseline-g0.json` 供 M2 消融调试对比。
 
 ## 2. 严格越界清单
 
@@ -55,6 +56,7 @@ frontend/src/components/
 - **T3**：实现 `semgrep.go` 旁路调用与 JSON 结果归一化。
 - **T4**：实现 `mcp_bridge.go` 命令型 MCP 容器透传及 `SKILL.md` 默认只读校验。
 - **T5**：前端集成 `@xterm/xterm` 底部抽屉与顶部容器状态指示，分别在有/无容器环境下跑通验收。
+- **T6（M1 收口：留档开发基准集 G0）**：确认 `SPEC-004/005/006` 全绿后，在 `eval/dev-bench/`（开发基准集）通过 Yuanjian 统一平台入口运行 G0（全关闭智能 Feature Flag），冻结开发期 G0 成绩至 `eval/dev-bench/baseline-g0.json`。
 
 ---
 
@@ -66,4 +68,5 @@ go test -v -race -tags "sqlite_fts5 sqlite_json" ./internal/sandbox/...
 ```
 - [ ] 无容器测试：5 类外部执行全部被拒并写入 `executions(status='blocked')`，只读对话不受影响；
 - [ ] 有容器实测：禁读目录 `.env` 哨兵不可读、默认断网生效、超时容器被强杀零残留；
-- [ ] 桌面端底部 `xterm.js` 抽屉可实时看到 ANSI 彩色输出并在结束后回放历史日志。
+- [ ] 桌面端底部 `xterm.js` 抽屉可实时看到 ANSI 彩色输出并在结束后回放历史日志；
+- [ ] M1 三件套齐备后，已在开发基准集（`eval/dev-bench/`）留档 `baseline-g0.json`（含通过率、冗余率、Token 与耗时，**未触碰独立验收集**）。

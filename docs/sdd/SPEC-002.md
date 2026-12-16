@@ -94,25 +94,34 @@ func (w *Worker) Close() error
 - **T2**：实现 `internal/secrets/dpapi_windows.go` 并编写加密/解密单测。
 - **T3**：实现 `internal/modelproxy`（回环监听、Token 鉴权、Header 注入、SSE/非流式响应透传与 Token 解析、轻量上限拦截、`model_calls` 状态机）及基于本地 `httptest.Server` 的全自动单测。
 - **T4**：实现 `internal/piworker`（Windows Job Object、`stdin/stdout` JSONL 编解码、`ToolHandler` 回调、超时与 `Cancel`）。
-- **T5**：编写端到端联调测试（本地 Mock LLM 必跑 + 可选真实 API Key 环境变量触发的真模型冒烟测试）。
+- **T5**：实现四层分级测试（见第 6 节：协议单测 + `httptest.Server` 故障单测 + 真实 Pi SDK 集成测试 + **必跑真实模型端到端验收测试**）。
 
 ---
 
-## 6. 验收命令与通过条件（DoD）
+## 6. 分层测试界定、验收命令与通过条件（DoD）
+
+| 测试层次 | 验证目标 | 能否独立签收 SPEC-002 |
+| --- | --- | --- |
+| 协议单元测试 | JSONL 消息格式、状态转换、4 MiB 长度限制 | 否 |
+| `httptest.Server` 故障测试 | 断连转 `unknown`、超时、429 费用/步数熔断、Key 零泄漏 | 否 |
+| 真实 Pi SDK 集成测试 | 官方 SDK 1.10.0、便携 Node 子进程、禁用内置工具与工具回调 | 否 |
+| **真实模型端到端验收** | 实际模型端点调用、`read_file` 工具执行、流式回复与 `model_calls settled` 记录 | **必须通过** |
 
 ```powershell
 # 1. 构建 pi-runner
 Push-Location pi-runner; npm ci; npm run build; Pop-Location
 
-# 2. 跑通 Go 密钥、代理、Pi Worker 全部自动化测试（含真实 node 子进程拉起）
+# 2. 日常自动化测试（协议单测 + httptest 故障测试 + Pi SDK 子进程集成测试）
 $env:CGO_ENABLED="1"
 go test -v -race -tags "sqlite_fts5 sqlite_json" ./internal/secrets/... ./internal/modelproxy/... ./internal/piworker/...
+
+# 3. 签收必跑：真实模型端到端验收测试（须配置已授权的真实云端或本地模型端点）
+go test -v -tags "sqlite_fts5 sqlite_json real_llm" -run TestRealModelEndToEnd ./internal/piworker/...
 ```
 
-**必须同时满足以下全部结果方可通过**：
+**必须同时满足以下全部结果方可签收为 `done`（缺少真实模型实测只能记 `待验收/受阻`）**：
 - [ ] `pi-runner` 真实启动并输出 `{"type":"ready","sdk_version":"1.10.0",...}`；
 - [ ] 核验 `pi-runner` 环境中不存在供应商 API Key，且内置 `bash`/`write`/`edit` 工具不可调用；
-- [ ] Mock LLM 测试完整跑通 `prompt → tool_call(read_file) → Go校验权限返回 → text_delta → turn_end`，`model_calls` 正确记为 `settled`；
-- [ ] 超出 `MaxCostUSD` 或 `MaxSteps` 时 `ModelProxy` 返回 `429` 阻断后续请求；
-- [ ] `RecoverUnknownCalls` 将遗留 `sending` 转为 `unknown` 且零重发；
+- [ ] `httptest.Server` 故障测试通过：超额返回 `429` 阻断后续请求、`RecoverUnknownCalls` 将遗留 `sending` 转为 `unknown` 且零重发；
+- [ ] **真实模型端到端验收通过**：真实模型经 `ModelProxy` 完整跑通 `prompt → tool_call(read_file) → Go 校验权限返回 → text_delta → turn_end`，SQLite `model_calls` 正确记为 `settled` 并留存原始日志证据；
 - [ ] 测试结束确认无残留 `node.exe` 子进程。
