@@ -1,6 +1,6 @@
 # Yuanjian
 
-面向开发人员和安全工程师的本地桌面工作台。用户在一个项目里与 Coding Agent 协作，进入独立的安全审计空间核对问题，回到同一会话审阅修改、批准差异、查看回归结果。
+面向开发人员和安全工程师的本地桌面工作台。编码与专业审计是同一项目的两个平等入口，分别保留会话和草稿。用户可以引用获准材料、核对问题、审阅修改及验收回归结果。
 
 **仓库状态：产品与工程设计。** Yuanjian 独立维护产品文档、开发任务和[本地开源参考资料](openCode/README.md)。产品程序、构建脚本与安装包尚待开发。下文描述交付目标，实际结果以[验收状态](docs/PROGRESS.md)为准。
 
@@ -25,7 +25,7 @@
 | 产品目标、用户和范围 | [产品需求](prd.md) |
 | 界面、导航与交互 | [界面设计](DESIGN.md) · [页面规范](docs/specs/桌面工作台界面规范.md) |
 | 程序分工和数据流 | [架构设计](arch.md) · [工作台规格](docs/specs/桌面Agent工作台实施规格.md) |
-| 审阅、证据与修复验收 | [复核证据与隔离回归验收](docs/specs/复核证据与隔离回归验收.md) |
+| 五份核心规格 | [双模式与知识](docs/specs/双模式架构与四层知识管理.md) · [专业审计与覆盖](docs/specs/专业审计内核与多维覆盖.md) · [盲复核与修复](docs/specs/复核证据与隔离回归验收.md) · [预算与门禁](docs/specs/预算门禁与并发可靠性.md) · [质量评测](docs/specs/质量评测与验收标准.md) |
 | Pi 在线内核 | [SDK 接入设计](arch.md#pi-sdk-接入) · [本地 SDK 指南](openCode/pi/packages/coding-agent/docs/sdk.md) · [会话入口](openCode/pi/packages/coding-agent/src/core/sdk.ts) |
 | 开源项目设计依据 | [源码参考](docs/源码参考.md) · [本地源码与版本清单](openCode/README.md) |
 | 开发约束与交接 | [AGENTS.md](AGENTS.md) · [开发交接](HANDOFF.md) |

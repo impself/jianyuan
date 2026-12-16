@@ -7,9 +7,12 @@
 ```mermaid
 flowchart TD
     Desktop["MyGo · React · WebView2"] -->|本机 HTTP / SSE| Go["Go 应用层"]
-    Go --> Main["项目主 Pi Session"]
+    Go --> Main["项目入口"]
+    Main --> Coding["编码 Pi Session"]
+    Main --> Audit["审计 Pi Session"]
     Go --> Flow["ScanFlow 本机调度"]
-    Main -->|任务申请| Flow
+    Coding -->|任务申请| Flow
+    Audit -->|任务申请| Flow
     Flow --> Worker["每项后台任务独立 Pi Session"]
     Worker -->|获准的子任务申请| Flow
     Main --> Gate["Go 权限与执行入口"]
@@ -39,6 +42,10 @@ flowchart TD
 | `internal/workspace/`、`internal/gitws/`、`internal/coding/` | 快照、Git、工作副本、差异及应用 | 只应用批准过的版本和选区；项目写入资格覆盖整个修改任务 |
 | `internal/tools/`、`internal/hub/`、`internal/devtools/` | 文件阅读、MCP、终端、项目动作、执行记录 | 共享 Go 授权与隔离入口；工具名称、脚本来源和用户点击方式均不能绕过权限 |
 | `internal/modelgate/`、`internal/modelproxy/`、`internal/secrets/` | 准入、模型转发、凭据和费用归属 | Go 保管供应商密钥；Pi 只访问获准模型。密钥不进入会话、诊断和日志 |
+| `internal/knowledge/` | [四层知识与双会话](docs/specs/双模式架构与四层知识管理.md) | 临时说明、项目与全局知识分别管理；只传获准引用 |
+| `internal/audit/`、`internal/coverage/` | [任务范围和覆盖记录](docs/specs/专业审计内核与多维覆盖.md) | 依据结构化检查记录计算覆盖，ScanFlow 持有调度权 |
+| `internal/review/`、`internal/findings/`、`internal/reports/` | [独立意见、问题实例和报告版本](docs/specs/复核证据与隔离回归验收.md) | 业务事实与人工决定分开，历史事件只追加 |
+| `internal/repair/`、`internal/verification/`、`internal/delivery/` | 结构化修复单、统一复验与[交付门禁](docs/specs/预算门禁与并发可靠性.md) | 候选版本验收在前；审批与门禁分别检查 |
 | `eval/` | 通过产品入口独立评测 | Python 仅承担独立评测及必要专业程序；不负责在线会话、排队和调度 |
 
 ## Pi SDK 接入
@@ -53,7 +60,7 @@ flowchart TD
 ## 主会话与后台任务
 
 1. 用户选中的本地文件夹是工作区根目录。最近项目记录原路径。打开时识别 Git 状态，保留用户设定的读取范围和禁止目录。创建任务时固定所选版本，按实际内容保存文件清单与摘要。普通文件夹无需 Git；需要创建修改草案时，应用仅在自己的数据目录中建立 Git 基线和独立 Worktree，原文件夹不新增 `.git`。
-2. 主 Pi Session 处理日常交互。对话和表单调用同一任务入口。申请说明目标、输入版本、所需能力、依赖、预期结果与完成条件。工作流规定必需步骤和结果，模型不能自行取消这些要求。
+2. 编码和审计的主 Pi Session 分别继续各自上下文。对话和表单调用同一任务入口。申请说明目标、输入版本、所需能力、依赖、预期结果与完成条件。跨模式只传显式引用与结构化修复单；独立复核使用专属材料包。
 3. ScanFlow 核对父任务权限、依赖、预算及并行条件。获准的后台 Agent 可提交子任务申请。子任务不得超过父任务范围，拒绝时返回原因；依赖失败时标明受影响的工作。
 4. 每项后台 Agent 任务建立独立 Pi Session，只有只读审计允许多 Agent 并行。主会话仍可接收消息。一个项目从准备 Worktree 到应用或关闭只能有一项修改，等待审批期间仍保留写入资格。
 5. 暂停时停止授予新操作，记录已启动操作的真实结果；取消时处理依赖任务并回收所属进程。恢复时从已提交的工作项继续，结果未知的请求等待人工处理。
@@ -63,7 +70,7 @@ flowchart TD
 
 - **窗口与 Go**：后端使用随机回环端口，校验应用会话。HTTP 提交操作，SSE 按已保存的事件序号推送进度。刷新、重连、重复提交、读取历史及导出不得新增工作或费用。
 - **Go 与 Pi**：双向 JSONL，每行一个 JSON 消息，上限 4 MiB。记录协议版本、请求编号、会话、任务与运行身份。标准输出只传协议，诊断使用标准错误。设置启动和请求时限，关闭时回收所属进程。长输出保存为原件并返回摘要和引用。
-- **调用账本**：每次模型调用分配唯一 `call_id`，关联项目、会话、任务、供应商、模型、实际 Token、缓存用量与费用。已结算、未结算和结果未知分开显示。数据库事务不等待外部调用完成。
+- **调用账本**：SQLite WAL，本机唯一写入口串行处理预占、发送标记、结算与事件。每次模型调用使用唯一 `call_id`。未知保留预占，外部调用在事务外进行。详见[预算与可靠性](docs/specs/预算门禁与并发可靠性.md)。
 - **自动暂停**：达到项目或任务设置的费用、运行时长，或连续指定轮数没有新的有效工具结果、证据或副本变化时暂停。保留检查点、触发原因、已用额度及未知调用。
 - **数据恢复**：SQLite 按 schema 版本升级，保留用户数据。Pi 会话历史负责继续交流，业务记录独立保存。备份包含数据库、相关会话和证据原件的对应版本。恢复时核对摘要和引用，缺失原件标明无法核对。
 
@@ -74,7 +81,9 @@ flowchart TD
 | Project、ProjectRevision | 项目及确定的文件版本。比较时同时保留基线和目标 |
 | Session、Task、Run | 会话与任务关联；任务每次运行有独立编号。任务依赖与父子关系分别记录 |
 | Evidence、Artifact | 证据定位到版本、路径、行范围、可用的 AST 符号路径和原件摘要；大文件另存 |
-| Finding、VerificationRecord | 问题沿版本保留历史；运行观察、人工决定和原因说明可分别查询 |
+| Audit、ScopeItem、Requirement、CheckRecord、AuditSnapshot | 固定授权范围与检查要求，按原件核对覆盖，结束时保存执行事实 |
+| Finding、FindingOccurrence、FindingEvent | 长期身份、版本实例及不可变历史，处置、版本变化和依据有效性分别保存 |
+| RepairTicket、VerificationRecord | 编码模式处理结构化修复单；历史复查与修复回归共用验收入口 |
 | Approval、ExecutionRecord | 授权绑定动作、目标和版本，实际执行记录身份、环境、退出状态与产物 |
 | Report | 发布时固定条目、版本、范围、证据及当时的决定；旧报告不随问题状态变化 |
 

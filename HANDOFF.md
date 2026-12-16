@@ -5,7 +5,7 @@
 1. 在 `D:\desktop\jobs\projects\yuanjian` 根目录执行 `git rev-parse --show-toplevel` 和 `git status --short`。阅读 [AGENTS.md](AGENTS.md) 和当前任务要求。用户已修改、删除的文件以当前工作区为准。
 2. 从[产品需求](prd.md)查找目标用户行为，从[开发计划](docs/outputs/完整开发计划.md)确定本次阶段及验收编号，从[验收状态](docs/PROGRESS.md)核对已有结果。
 3. 按[架构设计](arch.md)确定职责。查阅[开源项目设计依据](docs/源码参考.md)时，从本仓库的[源码清单](openCode/README.md)定位文件、快照和提交。开发与验收只使用 Yuanjian 自有入口。
-4. 涉及界面时核对[界面设计](DESIGN.md)。涉及人工决定、实际运行、报告或修复时核对[证据规格](docs/specs/复核证据与隔离回归验收.md)。
+4. 从[五份核心规格索引](docs/outputs/完整开发计划.md#五份核心规格与开发顺序)定位对应的数据、接口与用例。涉及界面时核对[界面设计](DESIGN.md)。人工决定、实际运行、报告与修复核对[证据规格](docs/specs/复核证据与隔离回归验收.md)。
 
 ## 开发起点
 
