@@ -9,7 +9,8 @@
 | 任务编号 | 名称 | 对应阶段 | 当前状态 | 签收日期 / 关键实测证据 |
 | --- | --- | --- | --- | --- |
 | `S1-01` + `S1-02`（原 [SPEC-001](sdd/SPEC-001.md)） | Go 骨架、SQLite 18 表单写通道与 SHA-256 Artifact 仓 | 阶段 1（D01） | **通过** | 2026-12-17；环境 `go1.27.3` + MinGW GCC 15.2.0；`go.mod` 配置 `ignore openCode`；`gofmt -l internal/` 空、`go vet -tags "sqlite_fts5 sqlite_json" ./...` 退出码 `0`、`go test -count=1 -race -tags "sqlite_fts5 sqlite_json" ./...` 退出码 `0`（`3.906s`，20 项用例全绿，含 16×50=800 并发写 `SQLITE_BUSY=0` 及 `busy_timeout=0` 对照、DDL 与规格 04 逐字 100% 匹配、1 字节篡改/路径穿越拦截、FTS5 中英文重建）。非阻塞备注：`unicode61` 连续中文不分词留待 `S3-03` 评估 |
-| `S1-03` ~ `S1-07` | 密钥/ModelProxy、Pi Runner、PiWorker、工作区/SSE、Wails 双模式壳 | 阶段 1（D01） | 待实现 | — |
+| `S1-03`（[S1-03](sdd/S1-03.md)） | Windows DPAPI 密钥托管与本机回环 `ModelProxy` 轻量账本 | 阶段 1（D01） | **通过** | 2026-12-17；经一轮低熵精简自审（生产 764 行：DPAPI 214 + ledger 145 + proxy 405；测试 624 行）；`gofmt -l internal/` 空、`go vet -tags "sqlite_fts5 sqlite_json" ./...` 退出码 `0`、`go test -count=1 -race -tags "sqlite_fts5 sqlite_json" ./...` 退出码 `0`（`secrets` 1.838s、`modelproxy` 4.779s、`store` 2.992s）；实证 DPAPI 无明文落盘与损坏 fail-closed、OpenAI/Anthropic SSE 实时透传与强类型 usage 解析、MaxSteps 并发原子 429 熔断、MaxCost/MaxDuration 熔断、上游断连记 `unknown` 零重发、发前失败记 `released`、`RecoverUnknownCalls` 幂等恢复与密钥零泄漏。注：本项为协议与故障层，真实模型端到端验收由 `S1-05` 承担 |
+| `S1-04` ~ `S1-07` | Pi Runner、PiWorker（含真实模型验收）、工作区/SSE、Wails 双模式壳 | 阶段 1（D01） | 待实现 | — |
 
 ## P1 功能验收总表（A01–A12）
 
@@ -24,7 +25,7 @@
 | A07 | 并行调度与写入串行 | 阶段 2 / 阶段 4 | 待实现 | — |
 | A08 | 容器五重隔离与无容器降级 | 阶段 2 | 待实现 | — |
 | A09 | 对抗盲复核、补丁判据与变体循环 | 阶段 4 | 待实现 | — |
-| A10 | 轻量用量熔断与崩溃恢复 | 阶段 1 / 阶段 4 | 待实现 | — |
+| A10 | 轻量用量熔断与崩溃恢复 | 阶段 1 / 阶段 4 | 开发中 | `S1-03`（回环 `ModelProxy` 429 熔断、断连转 `unknown` 与 `RecoverUnknownCalls`）已通过；待 `S1-05` 真实模型联调与阶段 4 断点恢复 |
 | A11 | Git 交付与三档轻量门禁 | 阶段 3 | 待实现 | — |
 | A12 | 冻结报告、六组对照与独立评测 | 阶段 5 | 待实现 | — |
 
