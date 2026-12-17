@@ -4,7 +4,7 @@
 
 1. 在 `D:\desktop\jobs\projects\yuanjian` 根目录核对 `git rev-parse --show-toplevel` 与 `git status --short`，阅读 [AGENTS.md](AGENTS.md)。
 2. 读 [prd.md](prd.md) 与 [arch.md](arch.md)，建立双核心模式（高质量 Coding + Clearwing 安全审计）与 Wails v3 / Go / Tree-sitter / SQLite / Pi SDK 整体心智。
-3. **Spec 驱动开发施工入口**：打开 [SDD 总控台](docs/sdd/README.md)，按 `SPEC-001 → SPEC-012` 顺序一次只实施一张原子 Spec，严格遵守每张 Spec 的越界清单与 DoD 验证命令。从 [完整开发计划](docs/outputs/完整开发计划.md) 查看里程碑对照，从 [验收状态](docs/PROGRESS.md) 看实测进展。
+3. **Spec 驱动开发施工入口**：打开 [SDD 总控台](docs/sdd/README.md)，按 5 阶段微原子任务（`S1-01 → S5-04`，每项约 300–550 行代码）一次只实施一张原子施工单，严格遵守每张 Spec 的越界清单与 DoD 验证命令。从 [完整开发计划](docs/outputs/完整开发计划.md) 查看阶段对照，从 [验收状态](docs/PROGRESS.md) 看实测进展。
 4. 按当前任务直接打开对应工程规格编码：
    - Coding 引擎与知识库：[规格 01](docs/specs/01-高质量Coding引擎与知识净化.md)
    - 安全分析六阶段流水线：[规格 02](docs/specs/02-专业安全分析内核与审计流水线.md)

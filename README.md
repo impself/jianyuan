@@ -32,7 +32,7 @@
 | **规格 03**：Go ↔ Pi 协议、模型代理、ScanFlow 调度与容器/Worktree 隔离 | [03-运行时协议与隔离执行](docs/specs/03-运行时协议与隔离执行.md) |
 | **规格 04**：完整 SQLite DDL（16 张核心表 + FTS5）与状态机矩阵 | [04-数据模型与核心状态机](docs/specs/04-数据模型与核心状态机.md) |
 | **规格 05**：界面组件契约与 C/C++/Python 独立质量评测标准 | [05-桌面界面与质量验收标准](docs/specs/05-桌面界面与质量验收标准.md) |
-| **SDD 原子开发施工单（MVP → 迭代）** | [SDD 总控台 (SPEC-001 ~ SPEC-012)](docs/sdd/README.md) |
+| **SDD 原子开发施工单（5 阶段 × ~500 行任务）** | [SDD 总控台 (S1-01 ~ S5-04)](docs/sdd/README.md) |
 | 开发阶段、通过条件与实测进度 | [完整开发计划](docs/outputs/完整开发计划.md) · [验收状态](docs/PROGRESS.md) |
 | 开源参考源码索引（仅供阅读，不参与构建） | [源码参考](docs/源码参考.md) · [openCode 清单](openCode/README.md) |
 | 工程协作规范与交接模板 | [AGENTS.md](AGENTS.md) · [HANDOFF.md](HANDOFF.md) |

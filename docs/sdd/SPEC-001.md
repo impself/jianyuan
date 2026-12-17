@@ -1,8 +1,8 @@
 # SPEC-001：Go 工程骨架、SQLite 单写底座与原件仓
 
-- **状态**：`ready`
+- **状态**：`done`（已验收签收；对应 5 阶段微原子体系中的 `S1-01 + S1-02`）
 - **里程碑**：M0 最小闭环 MVP（第 1 / 3 步）
-- **前置依赖**：无（本机具备 Go 1.24+ 与 MinGW-w64 `gcc`，支持 `CGO_ENABLED=1`）
+- **前置依赖**：无（本机具备 Go 1.27+ 与 MinGW-w64 `gcc`，支持 `CGO_ENABLED=1`）
 - **对应总规格**：[规格 04：数据模型与核心状态机](../specs/04-数据模型与核心状态机.md)
 
 ---
@@ -25,7 +25,7 @@
 
 ### 3.1 新增目录与文件
 ```text
-go.mod                                    # module yuanjian, go 1.24, github.com/mattn/go-sqlite3, ulid
+go.mod                                    # module yuanjian, go 1.27, github.com/mattn/go-sqlite3, ulid
 internal/store/
 ├── db.go                                 # Open(dataDir), Close(), WriteTx(), ReadDB(), CheckIntegrity()
 ├── migrate.go                            # //go:embed migrations/*.sql，按 schema_migrations 顺序执行

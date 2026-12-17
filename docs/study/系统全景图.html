@@ -1,0 +1,1252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuanjian 系统全景图 · 初步认识版</title>
+<style>
+:root{
+  --bg:#f5f6f8; --paper:#ffffff; --ink:#1f2328; --ink-2:#57606a; --line:#d8dee4;
+  --accent:#2f5fd0; --accent-soft:#eaf0fc;
+  --done:#1a7f4b; --done-bg:#e6f4ec; --wip:#9a6700; --wip-bg:#fff3d1; --plan:#6b7280; --plan-bg:#f1f2f4;
+  --danger:#b42318; --danger-bg:#fdecea; --warn:#8a5a00; --warn-bg:#fff7e0;
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 var(--sans)}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font-family:var(--mono);font-size:.9em;background:#eef1f4;border:1px solid var(--line);border-radius:4px;padding:0 4px;word-break:break-all}
+pre{font-family:var(--mono);font-size:12.5px;line-height:1.6;background:#fbfcfd;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;margin:10px 0}
+pre code{background:none;border:0;padding:0;word-break:normal}
+h1{font-size:30px;line-height:1.3;margin:0 0 6px}
+h2{font-size:22px;margin:48px 0 14px;padding-bottom:8px;border-bottom:2px solid var(--ink)}
+h2:first-of-type{margin-top:8px}
+h3{font-size:17px;margin:28px 0 8px}
+h4{font-size:15px;margin:18px 0 6px}
+p{margin:8px 0}
+ul,ol{margin:6px 0;padding-left:22px}
+li{margin:3px 0}
+small{color:var(--ink-2)}
+
+/* 布局 */
+.layout{display:grid;grid-template-columns:262px minmax(0,1fr)}
+nav.toc{position:sticky;top:0;height:100vh;overflow:auto;background:var(--paper);border-right:1px solid var(--line);padding:18px 14px 40px}
+nav.toc .brand{font-weight:700;font-size:15px;margin-bottom:4px}
+nav.toc .sub{font-size:12px;color:var(--ink-2);margin-bottom:12px}
+nav.toc input{width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:6px;font:13px var(--sans);margin-bottom:12px}
+nav.toc ol{list-style:none;padding:0;margin:0;counter-reset:sec}
+nav.toc li{margin:1px 0;counter-increment:sec}
+nav.toc a{display:block;padding:4px 8px;border-radius:5px;color:var(--ink);font-size:13.5px}
+nav.toc a::before{content:counter(sec,decimal-leading-zero);font-family:var(--mono);font-size:11px;color:var(--ink-2);margin-right:7px}
+nav.toc a:hover{background:var(--accent-soft);text-decoration:none}
+nav.toc a.on{background:var(--accent);color:#fff}
+nav.toc a.on::before{color:#dfe8fb}
+main{max-width:1120px;padding:34px 44px 90px;min-width:0}
+section{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:24px 28px;margin-bottom:22px}
+@media (max-width:960px){.layout{grid-template-columns:1fr}nav.toc{position:static;height:auto}main{padding:18px}}
+
+/* 徽章 */
+.b{display:inline-block;font-size:12px;font-weight:600;line-height:20px;padding:0 8px;border-radius:999px;vertical-align:1px;white-space:nowrap}
+.b-done{background:var(--done-bg);color:var(--done)}
+.b-wip{background:var(--wip-bg);color:var(--wip)}
+.b-plan{background:var(--plan-bg);color:var(--plan);border:1px dashed #b3b9c0}
+.b-m0{background:#e8f0fe;color:#1d4ed8}.b-m1{background:#e6f4ec;color:#15803d}
+.b-m2{background:#fef3c7;color:#92400e}.b-m3{background:#f3e8ff;color:#7e22ce}
+.b-red{background:var(--danger-bg);color:var(--danger)}
+
+/* 通用块 */
+.note,.rule,.warnbox{border-radius:8px;padding:12px 14px;margin:12px 0;font-size:14px}
+.note{background:var(--accent-soft);border-left:4px solid var(--accent)}
+.rule{background:var(--danger-bg);border-left:4px solid var(--danger)}
+.warnbox{background:var(--warn-bg);border-left:4px solid var(--warn)}
+.note b,.rule b,.warnbox b{display:block;margin-bottom:2px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:760px){.g2,.g3{grid-template-columns:1fr}}
+.card{border:1px solid var(--line);border-radius:8px;padding:14px 16px;background:#fff}
+.card h4{margin-top:0}
+.card.plan{border-style:dashed;background:#fcfcfd}
+.card.done{border-color:#b7dfc7;background:#fbfefc}
+.tagline{font-size:13px;color:var(--ink-2)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+th{background:#f0f3f6;font-weight:600;white-space:nowrap}
+tr.hide,div.hide,li.hide{display:none}
+
+/* 进程拓扑 */
+.topo{border:1px solid var(--ink);border-radius:10px;padding:14px 16px;background:#fbfcfd;margin:12px 0}
+.topo>.cap{font-weight:700;margin-bottom:10px}
+.topo>.cap small{font-weight:400;margin-left:8px}
+.layer{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
+.layer>.ln{flex:0 0 96px;font-size:12px;color:var(--ink-2);display:flex;align-items:center}
+.node{flex:1 1 180px;border:1px solid #9aa4af;border-radius:7px;padding:7px 10px;background:#fff;font-size:13.5px;line-height:1.45}
+.node b{display:block}
+.node small{display:block;font-size:11.5px}
+.node.done{border:2px solid var(--done);background:var(--done-bg)}
+.node.out{border-color:var(--accent);background:var(--accent-soft)}
+.conn{text-align:center;font-size:12px;color:var(--ink-2);line-height:1.3;margin:5px 0 5px 96px}
+.conn i{display:block;font-style:normal;font-size:15px;color:#5b6670}
+.wires{margin-top:12px;font-size:13px}
+.wires li{margin:2px 0}
+.wires code{font-size:12px}
+
+/* 流程步骤 */
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:12px 0}
+.step{flex:1 1 170px;border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:7px;padding:10px 12px;background:#fff;font-size:13px;line-height:1.55}
+.step .n{display:inline-block;font-family:var(--mono);font-size:11px;font-weight:700;color:#fff;background:var(--accent);border-radius:4px;padding:0 6px;margin-bottom:4px}
+.step b{display:block;font-size:14px;margin-bottom:2px}
+.step.noLLM{border-top-color:var(--done)}
+.step.noLLM .n{background:var(--done)}
+.step.loop{border-top-color:#7e22ce}
+.step.loop .n{background:#7e22ce}
+
+/* 路径表 */
+.path{counter-reset:p;list-style:none;padding:0}
+.path>li{position:relative;padding:6px 10px 6px 44px;border-left:2px solid var(--line);margin:0;font-size:13.5px}
+.path>li::before{counter-increment:p;content:counter(p);position:absolute;left:-13px;top:8px;width:24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;font:700 12px/24px var(--mono);text-align:center}
+.path>li>b{font-family:var(--mono);font-size:12.5px}
+.path .dir{font-family:var(--mono);font-size:11.5px;color:var(--accent)}
+
+/* 函数卡 */
+.fnfile{margin:18px 0 6px;font-weight:700;font-size:15px}
+.fn{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0;background:#fff;font-size:13.5px}
+.fn .sig{font-family:var(--mono);font-size:12.5px;color:#24292f;background:#f3f5f7;border-radius:5px;padding:5px 8px;display:block;white-space:pre-wrap;word-break:break-all}
+.fn .role{margin:6px 0 2px}
+.fn .rel{font-size:12.5px;color:var(--ink-2)}
+.fn .rel code{font-size:11.5px}
+.kw{font-size:11px;font-weight:700;color:#fff;background:#8b959e;border-radius:3px;padding:0 5px;margin-right:6px;vertical-align:1px}
+.kw.m{background:var(--accent)}.kw.t{background:#7e22ce}.kw.c{background:#1a7f4b}
+
+/* 表卡 */
+.tbl{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:#fff;font-size:13px}
+.tbl b{font-family:var(--mono);font-size:13.5px}
+.tbl .say{margin:2px 0}
+.tbl .cols{color:var(--ink-2);font-size:12px}
+.tbl .cols code{font-size:11px;background:#f1f3f5}
+.tbl .fk{font-size:12px;color:var(--accent);margin-top:3px}
+.grp{margin:16px 0 6px;font-weight:700}
+
+details{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:10px 0;background:#fff}
+summary{cursor:pointer;font-weight:600}
+.totop{position:fixed;right:18px;bottom:18px;background:var(--ink);color:#fff;border-radius:999px;padding:8px 14px;font-size:13px;opacity:.75}
+.totop:hover{opacity:1;text-decoration:none}
+.lead{font-size:16px}
+.mono{font-family:var(--mono);font-size:13px}
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc">
+  <div class="brand">Yuanjian 系统全景图</div>
+  <div class="sub">初步认识版 · 2026-12-17</div>
+  <input id="q" type="search" placeholder="搜索：函数名 / 表名 / Spec…" autocomplete="off">
+  <ol id="toc">
+    <li><a href="#s1">一分钟看懂</a></li>
+    <li><a href="#s2">进程拓扑：谁和谁说话</a></li>
+    <li><a href="#s3">目录与模块分工</a></li>
+    <li><a href="#s4">四条核心流程</a></li>
+    <li><a href="#s5">数据模型与状态机</a></li>
+    <li><a href="#s6">十二条铁律与为什么</a></li>
+    <li><a href="#s7">开发路线图</a></li>
+    <li><a href="#s8">已落地源码 internal/store</a></li>
+    <li><a href="#s9">开源参考 openCode</a></li>
+    <li><a href="#s10">评测体系</a></li>
+    <li><a href="#s11">现在到哪了</a></li>
+    <li><a href="#s12">名词表</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<h1>Yuanjian 系统全景图 <small style="font-size:15px;font-weight:400">初步认识版</small></h1>
+<p class="lead">一张图看懂：它是什么 · 怎么分层 · 数据怎么流 · 现在写到哪了。</p>
+<p class="tagline">
+  代码基线：分支 <code>main</code> @ <code>955cf57</code> + 未提交改动（<code>go.mod</code>、<code>internal/store/</code>、SPEC-001 状态改动）。
+  内容取自：<code>prd.md</code>、<code>arch.md</code>、<code>DESIGN.md</code>、<code>docs/specs/01–05</code>、<code>docs/sdd/SPEC-001–012</code>，以及仓库里真实存在的源码。
+</p>
+<p>
+  <span class="b b-done">● 已落地</span> 仓库里有真实代码&nbsp;&nbsp;
+  <span class="b b-wip">◐ 进行中</span> 代码在写、Spec 未签收&nbsp;&nbsp;
+  <span class="b b-plan">○ 规划中</span> 只有设计文档，还没有代码
+</p>
+<div class="note">
+  <b>这份文件和“代码地图”不是一回事</b>
+  这份讲<b>整个系统长什么样</b>（模块、流程、数据、设计取舍），帮你建立全局认识，偏“函数级”。
+  另一份《代码地图》HTML 在每做完一个开发任务后生成，负责<b>逐行讲代码</b>。两份都放在 <code>docs/study/</code>。
+</div>
+
+<!-- ================= 1 ================= -->
+<section id="s1">
+<h2>1. 一分钟看懂</h2>
+<p><b>Yuanjian 是一个装在 Windows 11 上的本地桌面 AI 工作台（一个 <code>.exe</code>）</b>，给两类人用：写代码的开发者、找漏洞的安全工程师。同一个软件里有两个<b>平等</b>的模式。</p>
+
+<h3>它想解决的两个痛点</h3>
+<div class="grid g2">
+  <div class="card">
+    <h4>痛点一：AI 写代码，越写越脏</h4>
+    <p>AI 爱重复造轮子、留下没人调用的死代码。垃圾留在仓库里，下次检索和上下文就被污染，AI 准确率接着下降——恶性循环。</p>
+    <p><b>解法：</b>Coding 模式的“四板斧”，让代码库越用越干净。</p>
+  </div>
+  <div class="card">
+    <h4>痛点二：让大模型“读代码找漏洞”不靠谱</h4>
+    <p>直接让模型通读代码，幻觉误报一大堆：看不透跨函数的污点传播，也拿不出能复现的运行证据。</p>
+    <p><b>解法：</b>审计模式用“确定性静态分析 + 并行狩猎 + 独立盲复核 + 容器里真跑 PoC”换取低误报。</p>
+  </div>
+</div>
+
+<h3>两个模式</h3>
+<div class="grid g2">
+  <div class="card plan">
+    <h4>高质量 Coding 模式 <span class="b b-plan">○ 规划中</span></h4>
+    <p class="tagline">默认模式。像普通 Coding Agent 一样用，但多四道工序：</p>
+    <ol>
+      <li><b>读前</b>排序降权：把没人引用的符号排到后面，不硬删</li>
+      <li><b>写时</b>先复用现有代码，改完顺手清理被本次改动废弃的旧逻辑</li>
+      <li><b>合入前</b>必跑构建/测试/静态检查，按风险分级请独立评审</li>
+      <li><b>定期</b>代码大扫除：列出死代码线索，人来勾选清理</li>
+    </ol>
+  </div>
+  <div class="card plan">
+    <h4>专业安全审计模式 <span class="b b-plan">○ 规划中</span></h4>
+    <p class="tagline">主打模式。类 Clearwing 六阶段流水线：</p>
+    <ol>
+      <li>纯代码预处理（零模型调用）</li>
+      <li>按风险把文件切成 A / B / C 三档工作项</li>
+      <li>8 个 Hunter 并行找漏洞</li>
+      <li>每条候选发现交给全新的“盲复核”Agent 找反证</li>
+      <li>容器里跑 PoC、打补丁再验证</li>
+      <li>沉淀机制记忆、找同源变体、出冻结报告</li>
+    </ol>
+  </div>
+</div>
+
+<h3>共享什么、独立什么</h3>
+<table>
+  <tr><th>两个模式共享</th><th>两个模式各自独立</th></tr>
+  <tr>
+    <td>同一项目的版本快照、读写权限配置、L1–L4 知识库、容器与 Worktree 隔离设施</td>
+    <td>各自的 Pi 会话、输入草稿、选中的版本、界面滚动位置</td>
+  </tr>
+</table>
+<p>所以来回切换模式<b>不触发任何模型调用</b>，零开销。跨模式传东西（比如把已确认的漏洞转成修复单交给 Coding 模式）必须走显式操作。</p>
+
+<div class="note">
+  <b>一句话记住整个系统</b>
+  <b>Go 管权限和确定性计算，Pi 只负责“想”</b>；所有外部命令进容器；所有状态进一个 SQLite；所有改动经人审批才落盘。
+</div>
+</section>
+
+<!-- ================= 2 ================= -->
+<section id="s2">
+<h2>2. 进程拓扑：谁和谁说话</h2>
+<p>系统只有<b>一个主进程</b>。桌面窗口（WebView2）和 Go 后端被 Wails v3 合在同一个 <code>yuanjian.exe</code> 里；进程外只有两种东西：<code>pi-runner</code> 子进程和一次性隔离容器。</p>
+
+<figure class="topo">
+  <div class="cap">Yuanjian 主进程 <code>yuanjian.exe</code> <small>Wails v3 = WebView2 窗口 + Go 主控，同一个进程</small></div>
+
+  <div class="layer"><div class="ln">界面与门面</div>
+    <div class="node out"><b>React 19 前端</b><small>WebView2 · Tailwind · shadcn/ui · Monaco · xterm.js</small><small>○ 规划中</small></div>
+    <div class="node" style="flex:0 0 auto;max-width:150px;text-align:center"><b>⇄</b><small>Wails Bindings<br>本地回环 SSE</small></div>
+    <div class="node"><b>Go 应用层 &amp; API 门面</b><small><code>internal/app</code></small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>API 门面驱动下面三个引擎</div>
+
+  <div class="layer"><div class="ln">三个引擎</div>
+    <div class="node"><b>高质量 Coding 引擎</b><small><code>internal/coding</code></small><small>○ 规划中</small></div>
+    <div class="node"><b>Clearwing 安全分析内核</b><small><code>internal/audit</code></small><small>○ 规划中</small></div>
+    <div class="node"><b>L1–L4 知识引擎</b><small><code>internal/knowledge</code></small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>三个引擎都依赖同一个静态底座</div>
+
+  <div class="layer"><div class="ln">静态底座</div>
+    <div class="node"><b>Tree-sitter 静态引擎</b><small><code>internal/analyzer</code>：AST · 调用图 · 活跃度 · 可达性 · C/C++/Python 污点</small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>Coding 与审计的模型任务都交给它排队</div>
+
+  <div class="layer"><div class="ln">调度</div>
+    <div class="node"><b>ScanFlow 本地调度器</b><small><code>internal/scanflow</code>：只读 8 并发 · 写入项目级串行 · 断点恢复</small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>两个出口：调模型 / 动真实资源</div>
+
+  <div class="layer"><div class="ln">两个出口</div>
+    <div class="node"><b>Pi Worker 管理器</b><small><code>internal/piworker</code>：子进程池 · 双向 JSONL · 工具全接管</small><small>○ 规划中</small></div>
+    <div class="node"><b>Go 权限与隔离执行入口</b><small>所有读写、命令、Git 操作的唯一通道</small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>权限入口再分到三个受控资源</div>
+
+  <div class="layer"><div class="ln">受控资源</div>
+    <div class="node"><b>本地回环 ModelProxy</b><small><code>internal/modelproxy</code>：托管 API Key · 轻量用量熔断</small><small>○ 规划中</small></div>
+    <div class="node"><b>MinGit &amp; Worktree 管理</b><small><code>internal/gitws</code>：写锁 · 影子基线 · Hunk 应用</small><small>○ 规划中</small></div>
+    <div class="node"><b>容器执行器</b><small><code>internal/sandbox</code>：Docker Desktop / Podman</small><small>○ 规划中</small></div>
+  </div>
+  <div class="conn"><i>↓</i>API 门面、ScanFlow、权限入口都读写它</div>
+
+  <div class="layer"><div class="ln">存储</div>
+    <div class="node done"><b>SQLite WAL + FTS5</b><small><code>internal/store</code>：Go 单写通道，18 张核心表</small><small><b>● 已落地（SPEC-001 进行中）</b></small></div>
+  </div>
+</figure>
+
+<figure class="topo">
+  <div class="cap">进程外 <small>主进程之外只存在这两种东西</small></div>
+  <div class="layer"><div class="ln">子进程</div>
+    <div class="node out"><b>pi-runner 子进程</b><small>便携 Node.js 22+ 运行官方 Pi SDK（<code>@earendil-works/pi-coding-agent</code> v1.10.0）</small><small>没有内置读写文件和 Shell 工具，工具请求全部回传给 Go</small></div>
+  </div>
+  <div class="layer" style="margin-top:8px"><div class="ln">外部服务</div>
+    <div class="node out"><b>外部 / 本地 LLM 服务</b><small>只收到 ModelProxy 转发的 HTTPS 请求</small></div>
+  </div>
+  <div class="layer" style="margin-top:8px"><div class="ln">隔离环境</div>
+    <div class="node out"><b>一次性隔离容器</b><small>编译 · 测试 · PoC · Semgrep · 命令型 MCP</small></div>
+  </div>
+</figure>
+
+<h3>连线说明（对应上面两张图）</h3>
+<ul class="wires">
+  <li>Pi Worker 管理器 ⇄ pi-runner：<code>stdin/stdout</code> 双向 JSONL，每行一条，单行上限 <b>4 MiB</b>；<code>stderr</code> 只打诊断日志。</li>
+  <li>pi-runner → ModelProxy：模型请求发往 <code>http://127.0.0.1:&lt;port&gt;/v1/&lt;run_token&gt;/...</code>，<b>只带临时 run_token，不带 API Key</b>。</li>
+  <li>ModelProxy → LLM：Go 在转发 HTTPS 的瞬间才注入真实 Key。</li>
+  <li>容器执行器 → 隔离容器：<code>docker/podman run</code>，默认断网、禁读目录遮罩、资源限额。</li>
+  <li>API 门面 / ScanFlow / 权限入口 → SQLite：写一律经单写通道 <code>WriteTx</code>，读走只读连接池。</li>
+</ul>
+
+<div class="rule">
+  <b>为什么只留一个主进程</b>
+  窗口和 Go 在同一进程里，应用一退出，子进程和容器跟着一起被回收（子进程挂进 Windows Job Object，主进程崩溃也连带销毁），不会留下孤儿后端。
+</div>
+</section>
+
+<!-- ================= 3 ================= -->
+<section id="s3">
+<h2>3. 目录与模块分工</h2>
+<p>所有 Go 业务代码都放在 <code>internal/</code>，并且<b>核心服务不耦合 Wails 窗口</b>——这样命令行测试和离线评测可以直接复用同一套应用层。</p>
+
+<h3>仓库目录（规划全貌 + 现状标记）</h3>
+<pre><code>yuanjian/
+├── cmd/
+│   ├── yuanjian/main.go            ○ Wails v3 桌面入口（窗口、菜单、绑定注册）        SPEC-003
+│   └── yuanjian-eval/main.go       ○ 离线评测 CLI（评测数据物理隔离）                SPEC-012
+├── frontend/                       ○ React 19 + Vite + Tailwind + shadcn/ui           SPEC-003 起
+│   └── src/
+│       ├── views/                    五大视图：projects / coding / audit / tasks / settings
+│       ├── components/               Diff 审批器、证据阶梯卡片、盲复核对比、任务时间线、终端面板
+│       └── stores/                   Zustand 双模式独立状态（草稿、版本、会话互不串台）
+├── pi-runner/                      ○ 极薄 TypeScript 包装器（约 300 行）             SPEC-002
+│   └── src/                          index.ts（JSONL 主循环）· protocol.ts · bridge-tools.ts
+├── internal/
+│   ├── <b>store/                      ● SQLite 单写多读、迁移、Artifact 原件仓、基础仓储</b>   SPEC-001
+│   ├── secrets/                      ○ Windows DPAPI 加解密供应商 Key                   SPEC-002
+│   ├── modelproxy/                   ○ 回环 LLM 代理、轻量用量熔断                      SPEC-002
+│   ├── piworker/                     ○ pi-runner 子进程管理、JSONL、工具路由             SPEC-002
+│   ├── workspace/                    ○ 打开文件夹、禁读过滤、Revision SHA-256 清单       SPEC-003
+│   ├── app/                          ○ 用例编排门面（Wails 绑定 + 本地回环 SSE）        SPEC-003
+│   ├── analyzer/                     ○ Tree-sitter 静态分析底座                         SPEC-004 / 006 / 009
+│   ├── gitws/                        ○ MinGit、影子 Git 仓、写锁 Worktree、Hunk、门禁     SPEC-005 / 008
+│   ├── sandbox/                      ○ Docker / Podman 容器抽象                         SPEC-006
+│   ├── coding/                       ○ 高质量 Coding 引擎                               SPEC-007 / 008
+│   ├── knowledge/                    ○ L1–L4 知识引擎                                   SPEC-008
+│   ├── scanflow/                     ○ 本机任务调度器                                   SPEC-010
+│   ├── audit/                        ○ Clearwing 六阶段审计引擎                         SPEC-009 / 010 / 011
+│   └── reports/                      ○ 冻结报告与多格式导出                             SPEC-012
+├── eval/                            ○ 离线评测脚本与指标复算（独立数据库目录）         SPEC-006 / 012
+├── build/windows/package.ps1        ○ 打包脚本                                         SPEC-012
+├── docs/                              工程规格 01~05、SDD 原子规格、开发计划、验收状态、study
+└── openCode/                          第三方开源参考源码快照（只读，严禁进入构建与运行路径）
+
+  ● 已落地   ○ 规划中（现在还没有这些目录）</code></pre>
+<p class="tagline">现状：仓库里真实存在的代码只有 <code>go.mod</code>、<code>go.sum</code> 和 <code>internal/store/</code> 六个文件，其余目录都还没建。</p>
+
+<h3>用户数据目录（软件运行时在磁盘上写什么）</h3>
+<pre><code>%LOCALAPPDATA%\Yuanjian\            （可用命令行 --data-dir 覆盖，方便隔离测试）
+├── yuanjian.db      ● SQLite 主库（WAL 模式下伴随 -wal / -shm 两个伴生文件）
+├── artifacts/       ● 大输出原件仓，按内容 SHA-256 前两位分桶
+├── sessions/        ○ Pi SDK 会话 JSONL 历史（按 session_id 隔离）
+├── knowledge/       ○ 全局通用经验 Markdown（项目专属知识默认放项目内）
+├── shadow-git/      ○ 普通目录（非 Git 工作区）的隐藏影子 Git 仓库，绝不污染用户原目录
+├── worktrees/       ○ 修改任务的临时 Git Worktree（审批应用或取消后回收）
+└── tmp/             ○ 可按配额随时清理的临时缓存</code></pre>
+
+<h3>每个包负责什么</h3>
+<div id="mods"></div>
+</section>
+
+<!-- ================= 4 ================= -->
+<section id="s4">
+<h2>4. 四条核心流程</h2>
+<p class="tagline">本节全部是设计蓝图 <span class="b b-plan">○ 规划中</span>，来自规格 01 / 02 / 03。看懂这四条，就看懂了系统在“干活”时数据怎么流。</p>
+
+<h3>4.1 Coding 模式：四板斧闭环</h3>
+<div class="flow">
+  <div class="step"><span class="n">输入</span><b>用户需求 / 修复单</b>修复单 = 审计模式确认漏洞后转过来的结构化修复任务</div>
+  <div class="step"><span class="n">1</span><b>读前排序降权</b>按静态可达性排序；<code>@deprecated</code> 只抑制复用推荐；只硬屏蔽安全禁区与用户手工忽略的路径</div>
+  <div class="step"><span class="n">2</span><b>Worktree 受控编码</b>先检索有没有现成实现可复用；在独立 Worktree 里改；功能与清理分开标记</div>
+  <div class="step"><span class="n">3</span><b>合入前分级把关</b>确定性检查必跑 + Tier 3 → Tier 2 → Tier 1 短路判定</div>
+  <div class="step"><span class="n">4</span><b>人工勾选审批</b>Monaco 里按文件 / 逐 Hunk 勾选；功能 / 清理分栏；可暂存草案释放写锁</div>
+  <div class="step loop"><span class="n">5</span><b>定期代码大扫除</b>只读扫描，列出死代码线索给人核验 → 上下文更干净 → 回到第 1 步</div>
+</div>
+<ul>
+  <li>第 3 步发现重复 / 冗余 / 越层 → <b>退回第 2 步返工</b>（默认最多 2 轮）。</li>
+  <li>第 3 步命中高风险改动（认证、加密、资金、命令执行等）→ 弹风险横幅，可<b>一键转入安全审计</b>。</li>
+</ul>
+
+<h4>五档可达性：<code>symbols.reachability</code></h4>
+<table>
+  <tr><th>值</th><th>含义</th><th>系统怎么对待它</th></tr>
+  <tr><td><code>entry</code></td><td>已识别的入口：<code>main</code>、HTTP/RPC 路由、CLI 命令、导出库 API 等</td><td>检索高权，优先保留</td></tr>
+  <tr><td><code>reachable</code></td><td>从至少一个入口沿静态调用图能走到</td><td>正常权重</td></tr>
+  <tr><td><code>unknown</code></td><td>有动态调用特征（反射、<code>getattr</code>、函数指针表）或局部语法解析失败，判断不了</td><td>保持正常检索，轻微降权或不降权（防误杀）</td></tr>
+  <tr><td><code>unreferenced</code></td><td>静态入度为 0，没找到任何调用者</td><td>自动排序降权，<b>但仍可被显式搜索到</b></td></tr>
+  <tr><td><code>unreachable</code></td><td>有引用，但和所有入口都不连通（例如两个老函数互相调用形成的孤岛）</td><td>排序降权 + 作为大扫除的人工核验线索</td></tr>
+</table>
+
+<h4>每次发给模型的上下文按什么优先级装（防止撑爆 Token）</h4>
+<table>
+  <tr><th>优先级</th><th>装什么</th></tr>
+  <tr><td><b>P0 必保留</b></td><td>用户本轮输入 + 用 <code>@</code> 引用的文件 / 行号 / 问题片段</td></tr>
+  <tr><td><b>P1 活跃规范</b></td><td>与目标模块匹配的 L2 架构规则（分层依赖、命名、错误处理）</td></tr>
+  <tr><td><b>P2 代码骨架</b></td><td>目标文件及 1 跳上下游，按 <code>entry &gt; reachable &gt; unknown &gt; unreferenced/unreachable</code> 排序后截取</td></tr>
+  <tr><td><b>P3 按需背景</b></td><td>相关的 L3 业务规则与 L4 避坑经验（FTS5 召回，只取 <code>status='active'</code> 的条目）</td></tr>
+</table>
+
+<h4>合入前分级评审：从高往低判，命中即止</h4>
+<table>
+  <tr><th>判定顺序</th><th>档位</th><th>命中条件（任一条）</th><th>怎么做</th></tr>
+  <tr><td>第 1 判</td><td><b>Tier 3</b> 完整独立评审</td><td>① 命中高风险路径 / 安全触发器（auth、crypto、payment、sql、exec、C/C++ 内存操作）；② 来源是安全漏洞修复单；③ 有效改动 &gt; 200 行或涉及 ≥ 4 个源码文件</td><td>新建独立只读 Pi 会话（优先用不同模型），给完整 Diff + 上下游调用链 + 检查日志</td></tr>
+  <tr><td>第 2 判</td><td><b>Tier 2</b> 轻量评审</td><td>① 改了导出 / 公共函数签名或跨文件接口；② 新增文件或涉及 ≥ 2 个源码文件；③ 有效改动 &gt; 30 行；④ 确定性检查没跑或失败</td><td>新建独立只读 Pi 会话，只给 Diff + 复用候选 + L2 规则，单轮紧凑核查</td></tr>
+  <tr><td>兜底</td><td><b>Tier 1</b> 免 AI 评审</td><td>上面都没命中（单文件、≤ 30 行、没改公共签名、非高风险）<b>且确定性检查已真实执行并全绿</b></td><td>跳过 AI 评审，零额外模型成本，直接进人工 Diff 审批</td></tr>
+</table>
+
+<h3>4.2 安全审计模式：Clearwing 六阶段流水线</h3>
+<div class="flow">
+  <div class="step noLLM"><span class="n">阶段 0</span><b>纯代码预处理（零模型调用）</b>文件枚举 · 正则 / AST 扫描 · Tree-sitter 调用图 · 攻击者可达性传播 · 可选容器 Semgrep · C/C++/Python 过程内污点分析</div>
+  <div class="step noLLM"><span class="n">阶段 1</span><b>风险打分与切片</b>每个文件算一个透明的 RiskScore；按文件切工作项，大文件按入口点再切；分 A / B / C 三档</div>
+  <div class="step"><span class="n">阶段 2</span><b>并行狩猎</b>ScanFlow 默认 8 并发，每个工作项一个独立 ReAct Hunter；带阶段 0 静态简报 + L3 业务背景</div>
+  <div class="step"><span class="n">阶段 3</span><b>对抗独立盲复核</b>每条候选发现配一个全新的只读 Verifier；剥离 Hunter 的推理，专门找反证</div>
+  <div class="step"><span class="n">阶段 4</span><b>容器 PoC 与补丁判据</b>真实构建 + 复现 PoC → 最小防御补丁 → 重编重跑 + 功能回归</div>
+  <div class="step loop"><span class="n">阶段 5</span><b>收尾闭环</b>沉淀机制记忆（L4）→ 变体狩猎（最多 3 轮，新变体强制回阶段 3）→ 利用性分级 · 修复单交 Coding · 冻结报告</div>
+</div>
+<p>每个阶段结束都往 SQLite 写确定性检查点，中断后从最近完成的阶段续跑。（规格 02 原文写作 <code>audit_runs</code> + <code>work_items</code> + Artifact；规格 04 的 18 张表里<b>没有</b> <code>audit_runs</code>，审计任务实际落在 <code>tasks</code> 表，<code>kind</code> 为 <code>audit_*</code>。）</p>
+
+<h4>阶段 1 的打分公式（全部明细可查，不是黑盒）</h4>
+<pre><code>RiskScore = 30 * (attacker_reachable ? 1 / (1 + min_entry_distance * 0.3) : 0)   // 离入口越近分越高
+          + 25 * min(unsanitized_taint_count, 3) / 3                                  // 未净化污点
+          + 15 * min(dangerous_sink_count, 5) / 5                                      // 危险 Sink
+          + 15 * min(semgrep_high_count, 3) / 3                                        // Semgrep 高危
+          + 15 * business_sensitivity_weight                                            // 命中 L3 业务敏感区记 1.0</code></pre>
+<table>
+  <tr><th>档位</th><th>条件</th><th>处理</th></tr>
+  <tr><td><b>A 档</b> 高危攻击面</td><td>RiskScore ≥ 50，或存在未净化污点 / Semgrep 高危</td><td>最高优先级，全部深度狩猎</td></tr>
+  <tr><td><b>B 档</b> 中风险</td><td>20 ≤ RiskScore &lt; 50，或与变更 / 业务文档直接关联</td><td>A 档之后依次狩猎</td></tr>
+  <tr><td><b>C 档</b> 低风险</td><td>RiskScore &lt; 20 且不可达</td><td>可快速扫或标记低优跳过（跳过须如实计入覆盖说明）</td></tr>
+</table>
+<p class="tagline">大文件二次切片：单文件有效代码 &gt; 400 行，或包含 &gt; 6 个独立入口函数时，按“入口函数 + 它在文件内直接调用的子函数簇”切成多个子工作项。</p>
+
+<h4>五级证据阶梯：漏洞“有多可信”</h4>
+<table>
+  <tr><th>等级</th><th>名称</th><th>晋级硬条件（由 Go 核验，模型无权自填）</th></tr>
+  <tr><td><code>E0</code></td><td>线索怀疑</td><td>仅来自 Semgrep / 污点线索或 Hunter 初报，还没核实完整代码链路</td></tr>
+  <tr><td><code>E1</code></td><td>静态链路确认</td><td>源码文件哈希、行范围、符号路径与前置条件都在对应 <code>revision_id</code> 上核实有效</td></tr>
+  <tr><td><code>E2</code></td><td>独立盲复核通过</td><td>对抗 Verifier 独立给出 <code>support</code>（材料包可追溯），或分歧已由人工裁决支持</td></tr>
+  <tr><td><code>E3</code></td><td>PoC 动态复现</td><td>容器里真实构建 / 运行 PoC 触发目标崩溃或异常，保留原始日志与产物 SHA-256</td></tr>
+  <tr><td><code>E4</code></td><td><b>补丁判据证实</b>（根因已解释）</td><td>独立 Worktree 写最小防御补丁 → 容器内重编译 → 原 PoC 彻底失效<b>且</b>正常功能回归通过</td></tr>
+</table>
+
+<h3>4.3 一次对话在运行时怎么走</h3>
+<ol class="path">
+  <li><b>React 界面</b> <span class="dir">→ Wails 绑定 →</span> <b>Go 应用层</b><br>用户发送消息。Wails v3 自动把 Go 服务方法生成为 TypeScript 绑定，前端直接调 <code>CodingService.SendPrompt</code>，不用手写 HTTP 客户端。</li>
+  <li><b>internal/coding.BuildContext</b><br>Go 装配这一轮的上下文（P0 → P3 优先级，见 4.1）。<small>这是 M2 之后的能力；M0 阶段直接把输入透传。</small></li>
+  <li><b>Go</b> <span class="dir">→ stdin 写一行 JSONL →</span> <b>pi-runner</b><br><code>{"v":1,"type":"prompt","req_id":"r2","text":"...","max_turns":15}</code></li>
+  <li><b>pi-runner（官方 Pi SDK）</b> <span class="dir">→ HTTP →</span> <b>ModelProxy（127.0.0.1 随机端口）</b><br>请求 URL 形如 <code>/v1/&lt;run_token&gt;/...</code>，<b>只带临时令牌，不带 API Key</b>。</li>
+  <li><b>ModelProxy 三道检查</b><br>① run_token 所属任务是否 <code>running</code>；② 任务估算费用、总步数（或连续无进展轮数）、累计时长是否超上限；③ 通过后先往 <code>model_calls</code> 写一条 <code>state='sending'</code>。<b>任一超限 → 直接返回 HTTP 429</b>，ScanFlow 把任务置为 <code>paused</code>。</li>
+  <li><b>ModelProxy</b> <span class="dir">→ HTTPS（此刻才注入真实 Key）→</span> <b>外部 / 本地 LLM</b><br>拿到响应后解析 Token 用量与估算费用，把那条记录更新为 <code>settled</code>。</li>
+  <li><b>LLM</b> <span class="dir">→ 决定调用工具 →</span> <b>pi-runner</b> <span class="dir">→ stdout 发 tool_call →</span> <b>Go</b><br>pi-runner 里<b>没有</b>内置的读文件 / 写文件 / bash 工具，只有 Go 下发的代理工具。<br><code>{"type":"tool_call","call_id":"tc_9","tool":"read_code_slice","args":{"path":"src/parser.c","start_line":1,"end_line":120}}</code></li>
+  <li><b>Go 校验权限并真正执行</b> <span class="dir">→ stdin 回 tool_result →</span> <b>pi-runner</b><br>校验当前任务的 <code>revision_id</code>、<code>allowed_paths</code>、<code>denied_paths</code> 和用户授权。超长内容写入 <code>artifacts/</code>，只回截断摘要 + <code>artifact_id</code>。<br><code>{"type":"tool_result","call_id":"tc_9","ok":true,"content":"...","truncated":false}</code></li>
+  <li><b>pi-runner</b> <span class="dir">→ text_delta 帧 →</span> <b>Go</b> <span class="dir">→ 写 task_events → 回环 SSE →</span> <b>React 界面</b><br>前端订阅 <code>GET /api/events?task_id=&lt;id&gt;&amp;after_seq=&lt;n&gt;</code>（请求必须带进程启动时的随机 <code>X-Yuanjian-Token</code>）。</li>
+  <li><b>一轮结束</b><br>pi-runner 发 <code>{"type":"turn_end","stop_reason":"end_turn","usage":{...}}</code>，Go 完成记账。</li>
+  <li><b>前端刷新或断线重连</b><br>带上次收到的 <code>after_seq</code> 重连，Go 从 SQLite <code>task_events</code> 按序回放已提交事件——<b>刷新不会重复创建任务或发起模型调用</b>。</li>
+</ol>
+<div class="warnbox">
+  <b>崩溃后的“未知调用”绝不自动重发</b>
+  模型请求已发出、还没收到回执时如果断网或崩溃，重启自检会把这条 <code>model_calls</code> 记为 <code>unknown</code> 并展示给用户。系统<b>不会</b>自动再发一次，避免重复扣费或产生副作用。
+</div>
+
+<h3>4.4 一次代码修改怎么安全落到你的目录</h3>
+<ol class="path">
+  <li><b>抢写锁</b><br>发起修改任务时，ScanFlow 去抢 <code>worktree_leases</code>。<code>project_id</code> 是这张表的主键，所以<b>同一项目同一时间只有一个写任务</b>，后来的排队等待。</li>
+  <li><b>建修改 Worktree</b><br>Git 仓库：<code>git worktree add --detach</code> 到 <code>&lt;DATA_DIR&gt;/worktrees/&lt;task_id&gt;</code>，并叠加用户当前未提交的变更作为基线。<br>普通文件夹：在 <code>&lt;DATA_DIR&gt;/shadow-git/&lt;project_id&gt;.git</code> 维护独立裸仓，<b>原目录里绝不会出现 <code>.git</code></b>。</li>
+  <li><b>Pi 只在 Worktree 里改</b><br>通过受控工具 <code>edit_worktree_file</code> / <code>write_worktree_file</code>，碰不到你的原目录。</li>
+  <li><b>生成 Diff 并分组</b><br>Go 把 Unified Diff 解析成带编号的 <code>(file_path, hunk_index, group)</code> 列表，<code>group</code> 是 <code>feature</code>（功能修改）或 <code>cleanup</code>（伴随清理）。</li>
+  <li><b>确定性检查 + 分级评审</b><br>见 4.1 的 Tier 判定。</li>
+  <li><b>用户勾选</b><br>Monaco DiffEditor 里按文件 / 逐 Hunk 勾选，功能与清理分栏、可各自独立批准。Go 实时计算 <code>selection_hash</code>——<b>改选任何一处，旧审批立刻失效</b>。</li>
+  <li><b>（可选）保存草案并释放写锁</b><br>审批要等很久时：Patch 与基线信息打包成 Artifact（写 <code>tasks.draft_art_id</code>），任务置 <code>shelved</code>，销毁临时 Worktree，释放写锁让别的编码任务先干。恢复时重新抢锁、重放 Patch，并<b>强制重新核对基线 SHA-256、选区哈希与检查状态</b>。</li>
+  <li><b>应用所选修改：三步防冲突</b><br>① 重算原目录中被选中文件的当前 SHA-256；② 任一文件与基线不一致（说明审批期间你手工改过）→ <b>立即中止</b>，原文件与 Worktree 草稿全部保留，弹冲突提示；③ 全部一致 → 原子应用选中 Hunk，写 <code>approvals</code>，销毁 Worktree，释放写锁。</li>
+</ol>
+</section>
+
+<!-- ================= 5 ================= -->
+<section id="s5">
+<h2>5. 数据模型与状态机</h2>
+<p><b>一句话：</b>所有结构化状态都存在本地一个 SQLite 文件里（<code>yuanjian.db</code>，WAL 模式 + FTS5）。大文件（日志、Diff、快照清单、报告）落到文件系统，库里只存路径和 SHA-256 摘要。没有外部数据库，没有消息队列。</p>
+
+<h3>5.1 连接与事务规则（规格 04 第 1 节）</h3>
+<div class="grid g2">
+  <div class="card">
+    <h4>四条 PRAGMA</h4>
+    <pre><code>PRAGMA journal_mode = WAL;      -- 读写互不阻塞
+PRAGMA foreign_keys = ON;       -- 外键强约束
+PRAGMA busy_timeout = 5000;     -- 锁冲突时最多等 5 秒
+PRAGMA synchronous = NORMAL;</code></pre>
+    <p class="tagline">驱动 <code>github.com/mattn/go-sqlite3</code>，编译期带 <code>-tags "sqlite_fts5 sqlite_json"</code>。</p>
+  </div>
+  <div class="card">
+    <h4>单写通道（Single-Writer）</h4>
+    <ul>
+      <li>写连接池 <code>MaxOpenConns = 1</code>，所有写入经 <code>store.WriteTx(ctx, func(tx *sql.Tx) error)</code> 串行排队，彻底杜绝 <code>SQLITE_BUSY</code></li>
+      <li>读连接池 <code>MaxOpenConns = 8</code>（<code>mode=ro</code>），界面查询与 SSE 读取并发执行，不阻塞写</li>
+      <li><b>严禁在 SQLite 事务内等待外部 I/O</b>：模型请求、容器命令、MinGit 操作、人工审批都必须在事务外</li>
+    </ul>
+  </div>
+</div>
+<p><b>字段统一约定：</b>主键与 ID 用 ULID/UUID 的 <code>TEXT</code>；时间统一为 UTC 毫秒 <code>INTEGER</code>；文件摘要统一为 <code>sha256:&lt;hex&gt;</code>；大文本正文存 <code>&lt;DATA_DIR&gt;/artifacts/</code>，库中只存 <code>artifact_id</code>。</p>
+
+<h3>5.2 外键主干：所有表直接或间接挂在 <code>projects</code> 下面</h3>
+<pre><code>projects（项目与读写范围）
+ ├─ revisions（版本快照） ──────→ symbols、symbol_edges（L1 代码结构，随版本级联删除）
+ ├─ sessions（Pi 会话） ────────→ sessions（父子会话自引用）
+ ├─ tasks（统一任务） ──────────→ task_events、worktree_leases、work_items
+ │                               executions、model_calls（model_calls 也可经 session_id 挂到 sessions）
+ │                            └→ finding_occurrences ──→ finding_reviews
+ ├─ findings（漏洞长期档案） ───→ finding_occurrences（漏洞在某个版本里的实例）
+ ├─ artifacts（大文件原件索引）
+ ├─ knowledge_entries（L2–L4 知识元数据）＋ knowledge_fts（全文索引虚表）
+ ├─ reports（冻结报告；同时引用一个审计任务）
+ └─ approvals（人工审批与豁免审计，只追加；同时可引用任务与漏洞实例）</code></pre>
+
+<h3>5.3 全部表：18 张核心表 + 1 张 FTS5 虚表（+ 1 张迁移版本表）</h3>
+<div id="tables"></div>
+<div class="note">
+  <b>看表时注意两点</b>
+  ① 各表里的 <code>*_art_id</code> 列（如 <code>manifest_art_id</code>、<code>detail_art_id</code>、<code>package_art_id</code>）在 DDL 里<b>没有</b>声明 SQL 外键，只是逻辑上指向 <code>artifacts</code>。<br>
+  ② 带虚线边框的 <code>schema_migrations</code> 是代码里（<code>migrate.go</code>）建的迁移版本表，不属于规格 04 的 18 张表。
+</div>
+
+<h3>5.4 三个核心状态机</h3>
+<p>状态流转由 Go 代码强校验。下表每行是“从哪 → 到哪：什么条件下允许”。</p>
+<h4>① 任务状态 <code>tasks.state</code></h4>
+<div id="stm-tasks"></div>
+<h4>② 漏洞处置状态 <code>finding_occurrences.disposition</code></h4>
+<div id="stm-occ"></div>
+<h4>③ 模型调用状态 <code>model_calls.state</code>（只有三条合法路径）</h4>
+<div id="stm-calls"></div>
+<div class="rule">
+  <b>防误关铁律</b>
+  新版本没复查该文件（<code>change_kind='unchecked'</code>）、容器没启动（<code>blocked</code>）、或模型调用结果未知（<code>unknown</code>）时，<b>绝对禁止</b>自动把问题改成 <code>resolved</code> 或 <code>excluded</code>；<code>unknown</code> 的调用禁止自动重发。
+</div>
+</section>
+
+<!-- ================= 6 ================= -->
+<section id="s6">
+<h2>6. 十二条铁律与为什么</h2>
+<p class="tagline">这些是整个系统不能破的约束（来自 <code>AGENTS.md</code> 运行架构红线、<code>arch.md</code> 第 6 节、规格 01–05）。每条配一句“为什么”。</p>
+
+<div class="grid g2">
+  <div class="card"><h4>1. 单主控进程</h4><p>Wails v3 把窗口和 Go 合成同一个 <code>yuanjian.exe</code>。</p><p class="tagline">为什么：应用关闭即同步销毁子进程与容器，不留孤儿后端。</p></div>
+  <div class="card"><h4>2. Pi SDK 是唯一在线 Agent 内核</h4><p>由随附便携 Node.js 运行极薄的 <code>pi-runner</code>。</p><p class="tagline">为什么：不重复造 Agent 循环，直接复用官方的会话管理、上下文压缩；禁止在 Go 或 Python 里另写第二套。</p></div>
+  <div class="card"><h4>3. Go 独占控制面</h4><p>权限、写锁、密钥、熔断、调度、静态分析、容器、持久化全归 Go。</p><p class="tagline">为什么：Pi 只负责“思考”和“发起工具请求”，碰不到真实资源，出事也能兜住。</p></div>
+  <div class="card"><h4>4. 工具全接管</h4><p><code>pi-runner</code> 用受控 <code>resourceLoader</code> 禁止从项目目录自动加载 <code>.pi/</code> 扩展；清空内置 <code>read</code>/<code>write</code>/<code>edit</code>/<code>bash</code>，换成 Go 下发的代理工具。</p><p class="tagline">为什么：模型任何读写都要过 Go 的 <code>revision_id</code>、<code>allowed_paths</code>、<code>denied_paths</code> 校验。</p></div>
+  <div class="card"><h4>5. 密钥零泄漏</h4><p>供应商 API Key 用 Windows DPAPI 加密落盘，只在 ModelProxy 转发 HTTPS 的瞬间注入请求头。</p><p class="tagline">为什么：Key 绝不进环境变量、<code>pi-runner</code> 进程、SQLite 表或日志；子进程环境变量只有白名单 4 个（见下）。</p></div>
+  <div class="card"><h4>6. 单一业务数据库 + 单写通道</h4><p>所有结构化状态进一个 SQLite，写入经 <code>WriteTx</code> 串行。</p><p class="tagline">为什么：单一真相源；一个写者从根本上消除 <code>SQLITE_BUSY</code>。</p></div>
+  <div class="card"><h4>7. 读并行、写串行</h4><p>只读任务默认 8 并发（可调 1..16）；同 <code>project_id</code> 同一时间只有一把 <code>worktree_leases</code> 写锁；支持「保存草案并释放写锁」。</p><p class="tagline">为什么：审计能跑满并发，又不会有两个任务同时改你的代码；长审批不阻塞日常开发。</p></div>
+  <div class="card"><h4>8. 外部执行必隔离</h4><p>终端、编译、单测、PoC、补丁判据、容器化 Semgrep、Skill 脚本、命令型 MCP，全部经 Go 授权后在 Docker/Podman 容器里执行。</p><p class="tagline">为什么：没有容器就明确拒绝外部执行，但保留只读审计、对话与受控编辑——不静默卡死，也不伪造通过。</p></div>
+  <div class="card"><h4>9. 静态可达性不授权删除</h4><p><code>unreferenced</code>/<code>unreachable</code> 只做排序降权，任何静态可达性结论都不能单独授权删除代码。</p><p class="tagline">为什么：Python 反射、C++ 函数指针让静态分析无法可靠证明“已死”；删不删由人勾选。</p></div>
+  <div class="card"><h4>10. 证据驱动与防过拟合</h4><p>上下文排序、知识注入、复用引导、分级 AI 评审四种智能机制各带一个内部 Feature Flag（不暴露给普通用户）。</p><p class="tagline">为什么：必须用同平台、同模型、同预算的对照实验证明净收益才保留；调参只准用开发基准集，独立验收集只用于最终验收。</p></div>
+  <div class="card"><h4>11. 知识原件与离线检索</h4><p>L2–L4 长期知识以 Markdown 为原件，FTS5 只是可离线重建的索引；导入的 <code>SKILL.md</code> 默认只读。</p><p class="tagline">为什么：断网也能重建索引；严禁自动加载项目目录内的可执行扩展。</p></div>
+  <div class="card"><h4>12. 状态不造假</h4><p>状态必须同时有明确中文文字和图标，不靠颜色；源码改动后绑定旧 <code>revision_id</code> 的结果必须带“依据已过期”标记。</p><p class="tagline">为什么：严禁把旧结果伪装成当前结果；覆盖率只给真实分子/分母，不合成模糊百分比。</p></div>
+</div>
+
+<h3>配套细节一：pi-runner 子进程的环境变量白名单</h3>
+<table>
+  <tr><th>变量</th><th>内容</th></tr>
+  <tr><td><code>PATH</code></td><td>仅含 Node 目录</td></tr>
+  <tr><td><code>YUANJIAN_PROXY_URL</code></td><td>本机回环 ModelProxy 地址</td></tr>
+  <tr><td><code>YUANJIAN_RUN_TOKEN</code></td><td>本次会话的临时令牌</td></tr>
+  <tr><td><code>YUANJIAN_SESSION_DIR</code></td><td>该会话独立目录</td></tr>
+</table>
+<p class="tagline">严禁传入任何供应商 API Key 或宿主机多余环境变量。子进程挂进 Windows Job Object（<code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>），主进程崩溃时自动连带销毁。</p>
+
+<h3>配套细节二：容器五重隔离（每次执行拉起一次性受限容器）</h3>
+<pre><code>docker run --rm -i `
+  --label "yuanjian.app=1" `
+  --label "yuanjian.run_id=&lt;run_id&gt;" `             # ⑤ 按标签退出回收 / 清理孤儿容器
+  --network=none `                                      # ① 默认彻底断网（仅显式批准依赖安装才开启）
+  --cpus=2 --memory=2g --pids-limit=256 `               # ② 资源限额，防死循环与 Fork 炸弹
+  --security-opt=no-new-privileges `                    # ③ 禁止提权
+  -v "&lt;work_dir&gt;:/workspace:&lt;ro|rw&gt;" `               # ④ 只读检查用 :ro，构建/修复用 Worktree :rw
+  -v "&lt;empty_ro_dir&gt;:/workspace/&lt;denied_dir&gt;:ro" `     #   对每个禁读目录做物理遮罩
+  -w /workspace &lt;approved_image&gt; &lt;cmd...&gt;</code></pre>
+<ul>
+  <li>执行前后记录容器退出码、起止时间、stdout/stderr（存 Artifact）与目标构建产物的 SHA-256；超时强杀并标 <code>timeout</code>，绝不自动判为通过。</li>
+  <li>命令型 MCP（连接探测、列工具、实际调用）都在容器内拉起并透传标准输入输出；撤销授权立即销毁容器。</li>
+  <li>无容器运行时：在 <code>executions</code> 表记 <code>status='blocked'</code>、<code>reason='container_runtime_unavailable'</code>。</li>
+</ul>
+
+<h3>配套细节三：ModelProxy 的三个轻量熔断阈值</h3>
+<table>
+  <tr><th>阈值</th><th>含义</th></tr>
+  <tr><td><code>max_cost_usd</code></td><td>任务估算花费上限（未配置则不限）</td></tr>
+  <tr><td><code>max_steps</code> / <code>max_idle_steps</code></td><td>任务总步数上限 / 连续无新证据轮数上限</td></tr>
+  <tr><td><code>max_duration_sec</code></td><td>任务累计运行时长上限</td></tr>
+</table>
+<p class="tagline">费用和预算<b>不是</b>本项目的核心复杂度：只保留轻量账目与任务级熔断，不做多级资金池、子预算转拨。</p>
+</section>
+
+<!-- ================= 7 ================= -->
+<section id="s7">
+<h2>7. 开发路线图</h2>
+<p>开发按 <b>Spec 驱动</b>：把 P1 拆成 12 张原子 Spec，<b>一次只做一张，严禁跨 Spec 越界开发</b>。每张 Spec 走 4 步：锁定（Lock）→ 原子实施（Build）→ 真实闭环验证（Verify）→ 签收解锁（Sign-off）。</p>
+
+<div class="grid g2">
+  <div class="card"><h4><span class="b b-m0">M0</span> 最小闭环 MVP：能打开、能聊、受控、落库</h4><p class="tagline">SPEC-001 → 002 → 003，必须严格串行。</p></div>
+  <div class="card"><h4><span class="b b-m1">M1</span> 硬核底座：静态图 + Worktree + 容器 + 开发 G0 基线</h4><p class="tagline">SPEC-004、005、006 彼此正交，可依次也可独立推进。</p></div>
+  <div class="card"><h4><span class="b b-m2">M2</span> 高质量 Coding 闭环（开发集六组增量对照）</h4><p class="tagline">SPEC-007 → 008。</p></div>
+  <div class="card"><h4><span class="b b-m3">M3</span> Clearwing 安全分析内核闭环与交付</h4><p class="tagline">SPEC-009 → 010 → 011 → 012。</p></div>
+</div>
+
+<h3>12 张原子 Spec</h3>
+<div id="specs"></div>
+
+<h3>阶段（D01–D06）与功能验收项（A01–A12）</h3>
+<table>
+  <tr><th>阶段</th><th>交付什么</th><th>对应验收</th></tr>
+  <tr><td><b>D01</b> 桌面骨架与运行时底座</td><td>Wails + React 单进程壳；SQLite 迁移与单写通道；<code>pi-runner</code>（JSONL、禁用内置工具、Go 代理工具）；回环 ModelProxy</td><td>A01、A03、A10</td></tr>
+  <tr><td><b>D02</b> 静态分析底座与隔离执行</td><td>工作区打开与 Revision 清单；Tree-sitter；MinGit Worktree 写锁；Docker/Podman 容器抽象</td><td>A02、A07、A08</td></tr>
+  <tr><td><b>D03</b> 高质量 Coding 闭环与知识库</td><td>四板斧全流程；L1–L4 知识库；Git 交付三档门禁</td><td>A04、A05、A11</td></tr>
+  <tr><td><b>D04</b> 安全审计内核（阶段 0–3）</td><td>四类审计入口；阶段 0 预处理 → 阶段 1 切片 → 阶段 2 并行狩猎 → 阶段 3 盲复核；六阶段看板</td><td>A06、A09</td></tr>
+  <tr><td><b>D05</b> 补丁判据、变体循环与报告</td><td>阶段 4（E3/E4）；阶段 5（机制记忆、变体狩猎）；冻结报告与 5 格式导出</td><td>A09、A10、A12</td></tr>
+  <tr><td><b>D06</b> 候选安装包与独立评测</td><td>Windows 11 x64 安装包；全部功能验收与三语言组独立评测</td><td>A01–A12、M01–M06</td></tr>
+</table>
+<details>
+  <summary>A01–A12 功能验收项一览（点开）</summary>
+  <table>
+    <tr><th>编号</th><th>验收项</th></tr>
+    <tr><td>A01</td><td>安装、启动与退出：关闭窗口后无残留 Go、<code>pi-runner</code> 子进程或孤儿容器</td></tr>
+    <tr><td>A02</td><td>工作区、影子基线与禁读保护：普通目录绝不生成 <code>.git</code>；<code>denied_paths</code> 处处读不到</td></tr>
+    <tr><td>A03</td><td>双模式独立会话与 Pi 接管：切换零模型请求；子进程环境变量无 API Key</td></tr>
+    <tr><td>A04</td><td>高质量 Coding 闭环：排序降权不硬屏蔽；功能/清理分栏；分级评审；暂存草案；冲突中止</td></tr>
+    <tr><td>A05</td><td>代码大扫除与 L1–L4 知识库：断网可重建 FTS5；绑定文件改动后自动 <code>stale</code></td></tr>
+    <tr><td>A06</td><td>安全阶段 0 预处理与 A/B/C 切片：零模型调用完成</td></tr>
+    <tr><td>A07</td><td>并行调度与写入串行：8 并发只读 Hunter；同项目写任务严格排队</td></tr>
+    <tr><td>A08</td><td>容器五重隔离与无容器降级</td></tr>
+    <tr><td>A09</td><td>对抗盲复核、补丁判据与变体循环（不超过 3 轮）</td></tr>
+    <tr><td>A10</td><td>轻量用量熔断与崩溃恢复：5 处强杀重开，无重复外部模型请求</td></tr>
+    <tr><td>A11</td><td>Git 交付与三档轻量门禁：具名豁免一次一用</td></tr>
+    <tr><td>A12</td><td>冻结报告、六组对照与独立评测</td></tr>
+  </table>
+</details>
+<p class="tagline">当前这 12 项在 <code>docs/PROGRESS.md</code> 里全部是「待实现」。</p>
+</section>
+
+<!-- ================= 8 ================= -->
+<section id="s8">
+<h2>8. 已落地源码：<code>internal/store</code> <span class="b b-wip">◐ 进行中</span></h2>
+<p>这是目前仓库里<b>唯一</b>的真实产品代码，对应 <code>SPEC-001</code>（Go 工程骨架、SQLite 单写底座与原件仓）。它就是第 2 节拓扑图里最底下那格“SQLite WAL + FTS5”。</p>
+
+<h3>8.1 文件清单</h3>
+<table>
+  <tr><th>文件</th><th>行数</th><th>作用</th></tr>
+  <tr><td><code>go.mod</code></td><td>10</td><td><code>module yuanjian</code>，<code>go 1.27</code>；依赖 <code>github.com/mattn/go-sqlite3 v1.14.55</code>、<code>github.com/oklog/ulid/v2 v2.1.2</code>；末尾 <code>ignore openCode</code> 让 <code>./...</code> 模式匹配不到只读参考源码</td></tr>
+  <tr><td><code>internal/store/db.go</code></td><td>258</td><td>连接管理：<code>Open</code> / <code>Close</code> / <code>WriteTx</code> / <code>ReadDB</code> / <code>CheckIntegrity</code>，DSN 拼装</td></tr>
+  <tr><td><code>internal/store/migrate.go</code></td><td>141</td><td>内嵌 SQL 迁移：<code>go:embed</code>、版本号解析、SHA-256 校验和、幂等执行</td></tr>
+  <tr><td><code>internal/store/migrations/001_init.sql</code></td><td>295</td><td>初始 Schema：18 张核心表 + <code>knowledge_fts</code> + 7 个索引（逐字取自规格 04）</td></tr>
+  <tr><td><code>internal/store/artifacts.go</code></td><td>238</td><td>原件仓：<code>PutArtifact</code> / <code>GetArtifact</code> / <code>ReadArtifact</code> / <code>VerifyArtifact</code>，内容寻址与防篡改校验</td></tr>
+  <tr><td><code>internal/store/projects_repo.go</code></td><td>564</td><td>基础仓储：Project / Revision / Session / Task / TaskEvent 的增删改查</td></tr>
+  <tr><td><code>internal/store/db_test.go</code></td><td>1632</td><td>25 个测试：连接配置、迁移幂等、外键、16 协程压测、FTS5、Artifact、CRUD</td></tr>
+</table>
+<p class="tagline">行数是 <b>2026-12-17 02:35</b> 的源码快照（<code>wc -l</code> 实测）。之后代码再变，以仓库为准。</p>
+<p class="tagline">构建与测试都要 CGO：<code>CGO_ENABLED=1 go test -v -race -tags "sqlite_fts5 sqlite_json" ./internal/store/...</code>（本文件没有替你跑过这条命令，结果以你本地为准）。</p>
+
+<h3>8.2 调用关系全景</h3>
+<pre><code>Open ────────────► open
+                    ├─► writerDSN ───────────────────────────────┐
+                    ├─► readerDSN ──► sqliteFileURI              │  拼 DSN
+                    ├─► checkFTS5                                 │  SELECT sqlite_compileoption_used('ENABLE_FTS5')
+                    ├─► verifyPragmas                             │  PRAGMA journal_mode / foreign_keys
+                    ├─► loadMigrations ──► digestSHA256           │
+                    └─► migrate ─────────► WriteTx ──► nowMillis │
+                                                                 │
+Close            ──► reader.Close · writer.Close                 │
+ReadDB           ──► 返回 reader（只读池）                         │
+WriteTx          ──► writer.BeginTx → fn(tx) → Commit            │  出错或 panic → Rollback
+CheckIntegrity   ──► reader：PRAGMA integrity_check              │
+                                                                 │
+PutArtifact ──┬──► writeArtifactFile ──► checkTarget ──► digestSHA256
+              └──► WriteTx ──► newID · nowMillis                 │
+GetArtifact   ──► reader：SELECT artifacts                       │
+ReadArtifact  ──► GetArtifact → readVerified ──► digestSHA256  │
+VerifyArtifact──► ReadArtifact                                   │
+                                                                 │
+写方法（都必须传 tx，tx 只能从 WriteTx 回调里拿到）：               │
+  CreateProject · UpdateProject · DeleteProject                   │
+  CreateRevision · DeleteRevision                                │
+  CreateSession · UpdateSession · DeleteSession                  │
+  CreateTask · UpdateTask · DeleteTask · AppendTaskEvent         │
+读方法（走 reader）：                                              │
+  GetProject · GetRevision · ListRevisions · GetSession          │
+  GetTask · ListTaskEvents                                       │
+共用小工具：
+  applyDefaults · validate · scanProject · nullable · nullableInt │
+  jsonText · decodeStringArray · errIfNoRows · nowMillis · newID ┘</code></pre>
+
+<h3>8.3 每个函数是干什么的</h3>
+<p class="tagline">按文件分组。<span class="kw t">type</span>类型 · <span class="kw c">const</span>常量/变量 · <span class="kw">fn</span>包级函数 · <span class="kw m">method</span>方法（挂在 <code>*DB</code> 上）。逐行讲解留给《代码地图》。</p>
+<div id="fns"></div>
+
+<h3>8.4 几个关键设计，用大白话讲</h3>
+<div class="grid g2">
+  <div class="card"><h4>两条通道，职责分开</h4><p><b>写通道</b>只有 1 个物理连接（<code>writerMaxOpen = 1</code>），这是“单写”的根本保证。<b>读池</b>最多 8 个连接（<code>readerMaxOpen = 8</code>），用 <code>mode=ro</code> 打开，物理上写不了。</p><p class="tagline">WAL 模式下读不阻塞写、写不阻塞读；进程内写入都走同一条通道，彼此根本不冲突。<code>busy_timeout=5000</code> 只用来应付进程外的写者（比如你用数据库工具打开了同一个库）。</p></div>
+  <div class="card"><h4>PRAGMA 写在 DSN 里，而不是执行一次</h4><p><code>_journal_mode=WAL&amp;_synchronous=NORMAL&amp;_busy_timeout=...&amp;_foreign_keys=1&amp;_txlock=immediate</code></p><p class="tagline">驱动会在<b>每一个新物理连接</b>上执行这些设置，连接池换连接时不会丢。<code>verifyPragmas</code> 在启动时实测确认真的生效了。</p></div>
+  <div class="card"><h4><code>_txlock=immediate</code>：一 BEGIN 就拿写锁</h4><p>避免“先读后写”期间被进程外的写者插队，导致 <code>SQLITE_BUSY_SNAPSHOT</code>。</p></div>
+  <div class="card"><h4>读连接用 <code>file:</code> URI，写连接用普通路径</h4><p>读连接要 <code>mode=ro</code>，只能走 URI 形式。<code>sqliteFileURI</code> 把除字母、数字、<code>-._~</code> 之外的<b>每个字节</b>都做百分号编码（斜杠也不例外）——这样以 <code>//</code> 开头的路径不会被当成 URI 的 authority 段吞掉，中文、空格、<code>#</code>、<code>%</code> 都安全。写连接则用普通路径，不做百分号转义。</p></div>
+  <div class="card"><h4><code>WriteTx</code> 的三道保险</h4><ol><li><code>mu</code> 互斥锁：并发的调用方在进入 <code>database/sql</code> 之前就排成一队</li><li><code>defer tx.Rollback()</code>：fn panic 或 Commit 失败时也把唯一的写连接还回池，否则此后所有写入永久阻塞（已提交后再 Rollback 只返回 <code>ErrTxDone</code>，可忽略）</li><li>fn 返回错误 → 回滚并原样返回该错误</li></ol><p class="tagline">两条约束：fn 里不能再调 <code>WriteTx</code>（会永久等那把锁，死锁）；fn 里不能等外部 I/O（它独占整条写通道）。</p></div>
+  <div class="card"><h4>迁移为什么能“重启幂等”</h4><p>① 已应用的版本直接跳过；② 每个迁移文件的内容算 SHA-256 记进 <code>schema_migrations</code>，已应用版本的校验和必须和内嵌文件一致——有人改过旧迁移就拒绝启动（<code>ErrMigrationChecksum</code>），而不是让不同机器的库悄悄分叉；③ 库里出现本构建不认识的版本（旧构建打开了新库）→ <code>ErrMigrationUnknown</code>。</p><p class="tagline">全部迁移在<b>一个事务</b>里执行：要么全生效，要么全回滚。文件内容先把 <code>\r\n</code> 统一成 <code>\n</code> 再算校验和，git 的换行符转换不会让校验和因机器而异。</p></div>
+  <div class="card"><h4>Artifact：内容寻址 + 原子落位 + 读取校验</h4><p><b>路径由内容决定</b>：<code>artifacts/&lt;摘要前 2 位&gt;/&lt;完整摘要&gt;</code>，同一内容永远落到同一个文件。</p><p><b>先写文件、再写索引</b>：文件成功而索引失败只会留下一个无人引用的文件（可回收）；反过来会留下指向不存在文件的索引。</p><p><b>原子落位</b>：写临时文件 → <code>Sync</code> → <code>os.Rename</code>（同一目录内改名，同一卷内原子）。</p><p><b>文件一旦就位就永不覆盖</b>：Windows 上 Go 的 <code>os.Rename</code> 是覆盖式改名，而覆盖一个正被读取的文件会失败（Access is denied）；改名落地后的极短瞬间文件还有共享冲突。所以“改名到位”与“打开读取”这两步由 <code>DB.artifactMu</code> 互斥开，并且拿到锁之后必须用 <code>checkTarget</code> 重新检查目标——并发写同一内容时只有第一个写者真正改名，其余核验后直接复用。</p><p><b>读取时重算 SHA-256</b>：长度或摘要不符一律返回 <code>ErrArtifactCorrupted</code>，<b>data 恒为 nil</b>，绝不静默返回损坏内容。单纯的 I/O 失败（权限等）如实返回原因，不冒充“已损坏”。存储路径来自数据库，只接受 <code>artifacts/</code> 内的相对路径（<code>filepath.IsLocal</code>），防止被改成 <code>../../</code> 之后读到任意文件。</p></div>
+  <div class="card"><h4>仓储的写方法为什么都要传 <code>tx</code></h4><p><code>CreateProject(ctx, tx, p)</code> 这类方法的 <code>tx</code> 只能从 <code>WriteTx</code> 的回调里拿到。</p><p class="tagline">好处：每处写入都醒目地落在单写通道内；也不可能在一个事务里不小心又开一个事务。读方法不带 tx，直接走 <code>ReadDB()</code>。</p></div>
+  <div class="card"><h4>FTS5 的现状：不分中文词</h4><p>分词器 <code>unicode61</code> 把连续的中文串当成“一个词”，只能整串命中：查“支持中英文关键词插入”能中，单独查“关键词”查不到。</p><p class="tagline">测试里把这条行为钉住了：以后换分词器，这条断言会失败，提醒重新评估检索行为。</p></div>
+</div>
+
+<h3>8.5 测试都在验什么（25 个）</h3>
+<div id="tests" class="grid g2"></div>
+</section>
+
+<!-- ================= 9 ================= -->
+<section id="s9">
+<h2>9. 开源参考 <code>openCode/</code></h2>
+<p>这里放的是几个关键上游开源项目的<b>只读快照</b>，只用来对照架构、核对接口。<b>严禁</b>加入产品构建、依赖安装或分发范围；里面的开发指令只对它们自己的项目有效。目录被 <code>.gitignore</code> 忽略，<code>go.mod</code> 里也有 <code>ignore openCode</code>，所以不进 Git、不被 Go 工具链扫到。</p>
+<table>
+  <tr><th>项目</th><th>版本与许可</th><th>借鉴什么</th><th>落到 Yuanjian 哪里</th><th>直接读哪个文件</th></tr>
+  <tr>
+    <td><b>Pi</b><br><small>在线 Agent 内核</small></td>
+    <td><code>earendil-works/pi</code> v1.10.0<br>MIT · Node ≥ 22.19.0</td>
+    <td>SDK 会话管理、Agent 循环、上下文压缩、自定义工具、显式资源加载</td>
+    <td><code>pi-runner/</code> 与 <code>internal/piworker</code>（规格 03）。产品通过独立的 TS 入口<b>直接依赖官方 npm 包</b> <code>@earendil-works/pi-coding-agent</code></td>
+    <td>
+      <code>examples/sdk/01-minimal.ts</code>（26 行，最小嵌入示例）<br>
+      <code>examples/sdk/12-full-control.ts</code>（74 行，禁用默认资源加载与内置工具的参照）<br>
+      <code>examples/sdk/05-tools.ts</code>（48 行，工具示例）<br>
+      <code>src/core/sdk.ts</code>（481 行，<code>createAgentSession</code> 工厂）<br>
+      <code>src/core/agent-session.ts</code>（4640 行）· <code>session-manager.ts</code>（2055 行）· <code>resource-loader.ts</code>（1333 行）<br>
+      <code>packages/agent/src/agent-loop.ts</code>（952 行，循环实现）
+    </td>
+  </tr>
+  <tr>
+    <td><b>Clearwing</b><br><small>安全分析范式</small></td>
+    <td><code>Lazarus-ai-OSS/clearwing</code><br>MIT<br><small>本地只收录 <code>budget.py</code> 与 LICENSE</small></td>
+    <td><b>核心采用</b>：纯代码预处理 → A/B/C 切片 → 并发 ReAct Hunter → 对抗盲复核 → 证据阶梯 → 补丁判据 → 机制记忆与变体循环。<br><b>轻量借鉴</b>：<code>budget.py</code> 的“发送前登记、收到回执结算、中断未知不重发”</td>
+    <td>规格 02（六阶段）与规格 03（ModelProxy 防重发）。<b>不引入</b>它的多层动态资金池与预留金转拨</td>
+    <td><code>clearwing/clearwing/llm/budget.py</code>（849 行）</td>
+  </tr>
+  <tr>
+    <td><b>Aider</b><br><small>RepoMap 参考</small></td>
+    <td><code>Aider-AI/aider</code><br>Apache-2.0</td>
+    <td>把仓库结构骨架与当前对话目标分离、按 Token 预算动态裁剪符号摘要</td>
+    <td>规格 01 的上下文装配。Yuanjian 用 Go + Tree-sitter 实现，再叠加死代码活跃度过滤；<b>不引入</b> Python 运行时</td>
+    <td><code>aider/aider/repomap.py</code>（867 行）<br><code>aider/aider/coders/base_coder.py</code>（2485 行，编程会话）</td>
+  </tr>
+  <tr>
+    <td><b>Shannon</b><br><small>检查点与冻结报告</small></td>
+    <td><code>KeygraphHQ/shannon</code><br>AGPL-3.0<br><small>仅研究设计理念，未复制任何代码</small></td>
+    <td>报告与导出解耦；任务重开时的恢复一致性校验</td>
+    <td>规格 04 的 <code>reports.manifest_art_id</code> / <code>exports_json</code>；ScanFlow + SQLite 实现检查点恢复，<b>不引入</b> Temporal 等外部服务</td>
+    <td><code>shannon/apps/worker/src/services/report-checkpoints.ts</code>（232 行）<br><code>…/report-finalization.ts</code>（484 行）</td>
+  </tr>
+</table>
+<p class="tagline">另有四个只作泛读的项目：Claude Code Action、OpenCodeReview、PR-Agent、reviewdog（见 <code>openCode/README.md</code>）。SQLite WAL 的做法依据官方文档 <code>sqlite.org/wal.html</code> 第 2.2、4、6 节。</p>
+</section>
+
+<!-- ================= 10 ================= -->
+<section id="s10">
+<h2>10. 评测体系：怎么证明那些“智能机制”真的有用</h2>
+<p>系统里有四种会改变模型行为或增加模型调用的机制。它们不能靠“感觉有用”就上线——每一种都要有独立开关，并用对照实验证明净收益。</p>
+
+<div class="grid g2">
+  <div class="card done">
+    <h4>开发基准集 <code>eval/dev-bench/</code></h4>
+    <p>开发期<b>允许反复运行</b>：调排序权重、改 Prompt、跑六组消融，都在这里做。</p>
+  </div>
+  <div class="card">
+    <h4>独立验收集 <code>eval_data/heldout/</code></h4>
+    <p><b>提前冻结、物理隔离</b>：在线 Agent、<code>pi-runner</code>、项目知识库都无权访问。<b>严禁</b>参与任何调参或 Prompt 迭代，只在 SPEC-012 用最终候选安装包验收时执行。</p>
+  </div>
+</div>
+
+<h3>六组对照（单变量归因）</h3>
+<p class="tagline">四个开关：上下文排序 · 知识注入 · 复用引导 · 分级 AI 评审。所有组共享同样的权限控制、Worktree、容器、模型版本与参数、预算与计分规则。</p>
+<table>
+  <tr><th>实验组</th><th>排序</th><th>知识</th><th>复用</th><th>评审</th><th>和谁比，回答什么问题</th><th>在哪张 Spec 留档</th></tr>
+  <tr><td><b>G0</b></td><td>—</td><td>—</td><td>—</td><td>—</td><td>平台内原生 Pi 基线</td><td>SPEC-006（M1 收口）</td></tr>
+  <tr><td><b>G1</b></td><td>—</td><td>✓</td><td>—</td><td>—</td><td><code>G1 vs G0</code>：单独注入知识有没有效</td><td>SPEC-008</td></tr>
+  <tr><td><b>G2</b></td><td>✓</td><td>—</td><td>—</td><td>—</td><td><code>G2 vs G0</code>：排序降权有没有效，有没有误杀退化</td><td>SPEC-007</td></tr>
+  <tr><td><b>G2R</b></td><td>✓</td><td>—</td><td>✓</td><td>—</td><td><code>G2R vs G2</code>：已有排序时，复用引导还有没有增量</td><td>SPEC-007</td></tr>
+  <tr><td><b>G3-R</b></td><td>✓</td><td>✓</td><td>✓</td><td>—</td><td><code>G3-R vs G2R</code>：已有排序与复用时，知识注入还有没有效</td><td>SPEC-008</td></tr>
+  <tr><td><b>G3</b></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>G3 vs G3-R</code>：AI 评审值不值额外成本；<code>G3 vs G0</code>：整体净收益</td><td>SPEC-008</td></tr>
+</table>
+
+<h3>量化门槛（每语言 12 个任务的独立验收集）</h3>
+<ul>
+  <li><b>联合合格率（主质量门槛）</b>：同一任务必须<b>同时</b>“一次构建与功能测试通过”且“无重复轮子 / 无无关改动 / 无未清理死代码”才算合格。要求 <b>G3 联合合格率 ≥ G0 且 ≥ 90%</b>（12 任务至少 11 题）。</li>
+  <li><b>支配优势（二选一）</b>：① 联合合格率或单项质量指标比 G0 多通过 ≥ 1 个任务；② 质量持平时，平均 Token 消耗或返工次数比 G0 降低 ≥ 15%。</li>
+  <li><b>成本约束</b>：G3 相对 G0 平均总 Token 增幅 ≤ 35%，平均端到端耗时增幅 ≤ 40%（耗时按墙钟时间，排除人工阅读与等待点击审批）。</li>
+  <li><b>单机制保留条件</b>：只在“质量改善且成本不超限”或“质量持平且效率改善（Token 或返工降 ≥ 15%）”时才保留；否则默认关闭并如实记入报告。</li>
+</ul>
+
+<h3>六项必过指标 M01–M06</h3>
+<table>
+  <tr><th>编号</th><th>指标</th><th>门槛</th></tr>
+  <tr><td>M01</td><td>安全结论准确率 =（正确支持 + 正确排除）/ 人工标签为支持或排除的样本</td><td>C / C++ / Python 每组 ≥ 90%</td></tr>
+  <tr><td>M02</td><td>安全误报率 = 人工标排除但系统判支持的数量 / 全部人工排除样本</td><td>每组 ≤ 5%</td></tr>
+  <tr><td>M03</td><td>证据引用准确率（版本、文件哈希、行号与陈述都核实无误）</td><td>每组 ≥ 98%（正式报告条目的必要引用 100%）</td></tr>
+  <tr><td>M04</td><td>Coding 六组对照与联合合格率</td><td>满足上面全部量化门槛</td></tr>
+  <tr><td>M05</td><td>中断恢复与防重发可靠性</td><td>100%（重复发送未知模型请求 = 0，覆盖用户原文件 = 0）</td></tr>
+  <tr><td>M06</td><td>隔离与补丁判据实证率</td><td>100%</td></tr>
+</table>
+<details>
+  <summary>样本下限与离线评测库（点开）</summary>
+  <ul>
+    <li>每个语言组（C、C++、Python 各一套真实获准项目）：漏洞陈述样本 支持 ≥ 20、排除 ≥ 20、材料不足 ≥ 5；源码精准引用核对 ≥ 30 个去重位置。</li>
+    <li>Coding 真实变更任务每组 ≥ 12 个：4 个常规任务 + 8 个复杂遗留项目任务。</li>
+    <li>容器隔离与中断恢复专项：覆盖 5 处关键中断点（模型发送前、发送后未结算、阶段 2 狩猎中、Worktree 待审批、终态已提交），每处至少真实中断重开 2 次。</li>
+    <li>离线评测入口 <code>cmd/yuanjian-eval</code> 在独立目录 <code>&lt;EVAL_DIR&gt;/eval.db</code> 维护 4 张轻量表：<code>eval_runs</code>、<code>eval_cases</code>、<code>eval_observations</code>、<code>eval_metrics</code>，严禁合入在线库。</li>
+    <li>主分数取<b>人工最终干预之前</b>的系统独立输出；样本不足、分母为零或缺原始回执一律记为“证据不足”。</li>
+  </ul>
+</details>
+</section>
+
+<!-- ================= 11 ================= -->
+<section id="s11">
+<h2>11. 现在到哪了</h2>
+<div class="grid g2">
+  <div class="card done">
+    <h4>已经定稿的</h4>
+    <ul>
+      <li>产品需求、架构设计、界面设计</li>
+      <li>五份工程规格（01–05）</li>
+      <li>12 张原子 Spec（SPEC-001–012）与完整开发计划</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>正在做的</h4>
+    <p><b>SPEC-001</b> <span class="b b-wip">◐ in_progress</span>：代码六个文件已写出，等 DoD 验证签收。</p>
+    <p><span class="b b-plan">SPEC-002、003 ready</span> · <span class="b b-plan">SPEC-004–012 draft</span></p>
+    <p class="tagline"><code>docs/PROGRESS.md</code>：A01–A12 全部「待实现」，M01–M06 全部「待实测」。</p>
+  </div>
+</div>
+
+<h3>SPEC-001 的签收条件（DoD，尚未勾选）</h3>
+<pre><code>$env:CGO_ENABLED="1"
+go test -v -race -tags "sqlite_fts5 sqlite_json" ./internal/store/...</code></pre>
+<table>
+  <tr><th>#</th><th>必须同时满足</th><th>由哪个测试负责</th></tr>
+  <tr><td>1</td><td><code>go test</code> 退出码为 0，<code>-race</code> 零竞态告警</td><td>全部</td></tr>
+  <tr><td>2</td><td>实测 <code>PRAGMA journal_mode</code> 返回 <code>wal</code>、<code>PRAGMA foreign_keys</code> 返回 <code>1</code></td><td><code>TestOpen_WALAndForeignKeys_AreReallyApplied</code></td></tr>
+  <tr><td>3</td><td>16 协程同时各写 50 条 <code>task_events</code>（共 800 条），<code>SQLITE_BUSY</code> 为 0，事件总数严格等于 800</td><td><code>TestStress_16Workersx50Events_NoSQLITEBUSY</code>（另有两个对照实验）</td></tr>
+  <tr><td>4</td><td><code>knowledge_fts</code> 支持中英文关键词插入与 <code>MATCH</code> 查询</td><td><code>TestFTS5_ChineseEnglishMatchAndRebuild</code></td></tr>
+  <tr><td>5</td><td>篡改磁盘 Artifact 文件后 <code>ReadArtifact</code> 明确返回 <code>ErrArtifactCorrupted</code></td><td><code>TestArtifact_TamperDetected</code></td></tr>
+</table>
+
+<h3>画这张图时顺带看到的几处文档小出入（只记录，没有改）</h3>
+<ol>
+  <li><code>README.md</code> 的文档地图里写规格 04 是“16 张核心表”；规格 04 正文、<code>AGENTS.md</code>、SPEC-001、完整开发计划和实际 DDL 都是 <b>18 张</b>。</li>
+  <li><code>arch.md</code> 仍写 “Go 1.24+”；<code>AGENTS.md</code> 和 SPEC-001 已改为 “Go 1.27+”（未提交改动），<code>go.mod</code> 是 <code>go 1.27</code>。</li>
+  <li>规格 02 提到检查点表 <code>audit_runs</code>，规格 04 的 DDL 里没有这张表（审计任务落在 <code>tasks</code>）。</li>
+  <li>各表的 <code>*_art_id</code> 列在 DDL 里没有声明 SQL 外键，只是逻辑上指向 <code>artifacts</code>——如果这是有意为之就没问题，写代码时记得靠应用层保证一致性。</li>
+</ol>
+</section>
+
+<!-- ================= 12 ================= -->
+<section id="s12">
+<h2>12. 名词表</h2>
+<table>
+  <tr><th>词</th><th>大白话解释</th></tr>
+  <tr><td><b>Pi / Pi SDK</b></td><td>官方的在线 Agent 内核（<code>@earendil-works/pi-coding-agent</code>）。负责跟模型对话、跑 Agent 循环。Yuanjian 里它是唯一的 Agent 内核。</td></tr>
+  <tr><td><b>pi-runner</b></td><td>包在 Pi SDK 外面的极薄 TypeScript 壳（约 300 行），以 Node 子进程运行。被 Go 用 JSONL 指挥，自己没有读写文件和 Shell 的权限。</td></tr>
+  <tr><td><b>ModelProxy</b></td><td>Go 开在本机回环地址上的代理。模型请求都经它转发：它保管真实 API Key、记账、超限就返回 429。</td></tr>
+  <tr><td><b>run_token</b></td><td>每次会话的临时令牌。pi-runner 只知道它，不知道 API Key。</td></tr>
+  <tr><td><b>ScanFlow</b></td><td>Go 内置的轻量任务调度器：只读任务 8 并发，写任务按项目串行，支持暂停 / 恢复 / 崩溃后续跑。</td></tr>
+  <tr><td><b>Wails v3 / WebView2</b></td><td>Go 的桌面框架 / Windows 自带的浏览器内核。让窗口和 Go 跑在同一个进程。</td></tr>
+  <tr><td><b>Worktree</b></td><td>Git 的“同一仓库另一个工作目录”。AI 在里面改代码，你的原目录不受影响。</td></tr>
+  <tr><td><b>Revision（版本快照）</b></td><td>某一时刻项目里所有允许文件的 SHA-256 清单。所有分析结果都绑定一个 <code>revision_id</code>，代码一变旧结果就过期。</td></tr>
+  <tr><td><b>影子裸仓</b></td><td>对普通（非 Git）文件夹，在数据目录里偷偷维护的一个 Git 仓库，用来做基线和 Worktree，不污染原目录。</td></tr>
+  <tr><td><b>Hunk</b></td><td>Diff 里的一个连续改动块。审批可以精确到逐 Hunk 勾选。</td></tr>
+  <tr><td><b>Shelve Draft</b></td><td>“保存草案并释放写锁”：把没审批完的改动打包存起来，先让别的任务改代码。</td></tr>
+  <tr><td><b>Tree-sitter</b></td><td>解析器生成器及其运行时，能把源码解析成语法树（AST），用来做符号提取、调用图。</td></tr>
+  <tr><td><b>Semgrep</b></td><td>基于模式的静态扫描工具。Yuanjian 只在容器里用它做旁路。</td></tr>
+  <tr><td><b>Hunter / Verifier</b></td><td>找漏洞的 Agent / 专门给候选漏洞找反证的独立盲复核 Agent。</td></tr>
+  <tr><td><b>证据阶梯 E0–E4</b></td><td>漏洞可信度的五个等级，从“线索”到“补丁判据证实”。</td></tr>
+  <tr><td><b>补丁判据（Patch-as-Proof）</b></td><td>打上最小修复补丁后 PoC 失效、且正常功能不坏，才算“根因已解释”。</td></tr>
+  <tr><td><b>L1–L4 知识</b></td><td>L1 代码结构与活跃度；L2 架构与编码规范；L3 业务语义与信任边界；L4 项目演进与安全机制记忆。</td></tr>
+  <tr><td><b>G0–G3 / M01–M06 / A01–A12</b></td><td>六组对照实验 / 六项质量指标 / 十二项功能验收项。</td></tr>
+  <tr><td><b>WAL</b></td><td>SQLite 的预写日志模式：读写互不阻塞。代价是多出 <code>-wal</code>、<code>-shm</code> 两个伴生文件。</td></tr>
+  <tr><td><b>FTS5</b></td><td>SQLite 的全文检索扩展，<code>knowledge_fts</code> 虚表用它做关键词搜索。</td></tr>
+  <tr><td><b>ULID</b></td><td>按时间排序的唯一 ID。全库主键都用它的字符串形式。</td></tr>
+  <tr><td><b>DPAPI</b></td><td>Windows 的数据保护接口（<code>CryptProtectData</code>），用来加密保存 API Key。</td></tr>
+  <tr><td><b>Job Object</b></td><td>Windows 的进程组机制。子进程挂进去后，主进程一退出它们全部被杀。</td></tr>
+  <tr><td><b>MinGit</b></td><td>Git for Windows 的便携精简版，随应用内嵌，不依赖用户装没装 Git。</td></tr>
+  <tr><td><b>CGO</b></td><td>Go 调用 C 代码的机制。<code>go-sqlite3</code> 和 <code>go-tree-sitter</code> 都靠它，所以构建要 <code>CGO_ENABLED=1</code> 和 MinGW-w64 的 gcc。</td></tr>
+</table>
+</section>
+
+</main>
+</div>
+<a class="totop" href="#s1">↑ 顶部</a>
+<script>
+/* ---------- 小工具 ---------- */
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+// 文本里的 `x` 渲染成 <code>x</code>，**x** 渲染成加粗
+const fmt = s => esc(s).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>");
+const badge = s => s === "done" ? '<span class="b b-wip">◐ 进行中</span>'
+  : s === "plan" ? '<span class="b b-plan">○ 规划中</span>'
+  : s === "in_progress" ? '<span class="b b-wip">in_progress</span>'
+  : s === "ready" ? '<span class="b b-done">ready</span>'
+  : '<span class="b b-plan">draft</span>';
+
+/* ---------- 3. 每个包负责什么 ---------- */
+const MODULES = [
+  ["internal/store","done","SQLite 单写多读连接管理、Schema 迁移、Artifact 原件仓、Project/Revision/Session/Task/TaskEvent 基础仓储",
+   "`Open` `Close` `WriteTx` `ReadDB` `CheckIntegrity` · `PutArtifact` `ReadArtifact` `VerifyArtifact` · `Create*` `Get*` `Update*` `Delete*`","SPEC-001"],
+  ["internal/secrets","plan","用 Windows DPAPI（`CryptProtectData`）加密存取供应商 API Key","`dpapi_windows.go`","SPEC-002"],
+  ["internal/modelproxy","plan","本机回环 LLM 反向代理：run_token 校验、Key 注入、三个熔断阈值（超限回 429）、`model_calls` 账目与防重发",
+   "`RegisterRun` `RevokeRun` `RecoverUnknownCalls`","SPEC-002"],
+  ["internal/piworker","plan","`pi-runner` 子进程生命周期（Job Object 绑定）、双向 JSONL 编解码、工具调用回调分发",
+   "`Spawn` `Worker.Prompt` `Worker.Cancel` `Worker.Close`","SPEC-002"],
+  ["pi-runner/（TypeScript）","plan","包住官方 Pi SDK 的极薄壳：禁用内置工具，把 customTools 的 execute 桥接为 `tool_call` / `tool_result` 帧",
+   "`src/index.ts` `protocol.ts` `bridge-tools.ts`","SPEC-002"],
+  ["internal/workspace","plan","打开文件夹、禁读目录过滤、路径逃逸防护（`filepath.Clean` + 解析符号链接）、Revision SHA-256 文件清单",
+   "`OpenProject` `CreateRevision` `IsPathAllowed` `ReadAllowedSlice`","SPEC-003"],
+  ["internal/app","plan","用例编排门面：暴露给 Wails 绑定的 Go Service 与本地回环 SSE 事件流",
+   "`ProjectService` `CodingService` `AuditService` `TaskService` `KnowledgeService` `ReportService` `SettingsService`","SPEC-003 起"],
+  ["cmd/yuanjian","plan","Wails v3 桌面应用入口：窗口、原生菜单、PDF 导出、绑定注册、退出时回收 Worker","`main.go`","SPEC-003"],
+  ["frontend/","plan","React 19 工作台：五大视图、Monaco Diff 审批器、审计六阶段看板、xterm.js 终端抽屉、Zustand 双模式独立状态",
+   "`views/` `components/` `stores/`","SPEC-003 起"],
+  ["internal/analyzer","plan","确定性静态分析底座：Tree-sitter 符号与调用图、五档可达性、危险 Sink 扫描、C/C++/Python 过程内污点、Semgrep 旁路汇总",
+   "`IndexRevision` `GetCallers` `GetCallees` `AnalyzeRevision`","SPEC-004 / 006 / 009"],
+  ["internal/gitws","plan","内嵌 MinGit 封装、普通目录影子裸仓、`worktree_leases` 写锁、分组 Hunk 解析与应用、Git 交付门禁",
+   "`AcquireLease` `ReleaseLease` `ShelveDraft` `ResumeDraft` · `delivery.go`","SPEC-005 / 008"],
+  ["internal/sandbox","plan","Docker/Podman 容器抽象：运行时探测、五重隔离执行、容器化 Semgrep、命令型 MCP 透传",
+   "`RunIsolated` · `runtime.go` `semgrep.go` `mcp_bridge.go`","SPEC-006"],
+  ["internal/coding","plan","高质量 Coding 引擎：读前排序降权、写前复用引导、伴随清理分组、Highest-Tier-Wins 分级评审、代码大扫除",
+   "`BuildContext` `find_reusable_symbols` `ClassifyReviewTier` `RunGradedReview` `ScanDeadCode`","SPEC-007 / 008"],
+  ["internal/knowledge","plan","L1–L4 知识引擎：Markdown 原件与 Frontmatter、FTS5 索引重建、代码变更自动标 stale、跨项目脱敏提升",
+   "`RebuildFTSIndex` `SearchActive` `BatchDecide`","SPEC-008"],
+  ["internal/scanflow","plan","本机任务调度器：只读 8 并发、写入按项目排队、暂停/恢复/取消、崩溃后启动自检与断点续跑",
+   "`scheduler.go` · `RecoverOnStartup`","SPEC-010"],
+  ["internal/audit","plan","Clearwing 六阶段编排：风险打分与切片、ReAct Hunter、对抗盲复核、问题状态机、补丁判据、机制记忆、变体循环、修复单交接",
+   "`BuildWorkItems` `RunAuditPipeline` `OpenBlindReview` `RunPatchProof` `CreateRepairTicket`","SPEC-009 / 010 / 011"],
+  ["internal/reports","plan","不可变冻结报告、脱敏预览、JSON / SARIF / Markdown / HTML / PDF 五格式导出",
+   "`PublishReport` `PreviewRedaction` `ExportReport`","SPEC-012"],
+  ["cmd/yuanjian-eval","plan","离线评测 CLI：读取隔离的 `eval.db`，复算 M01–M06，导出核对表","`main.go`","SPEC-012"],
+  ["build/windows/package.ps1","plan","构建静态 `.exe`，打包便携 Node.js、`pi-runner`、MinGit，生成安装包与 SHA-256","—","SPEC-012"]
+];
+document.getElementById("mods").innerHTML =
+  "<table><tr><th>包 / 目录</th><th>状态</th><th>干什么（大白话）</th><th>规划的关键函数或文件</th><th>来自 Spec</th></tr>" +
+  MODULES.map(m => "<tr>" +
+    "<td><code>" + esc(m[0]) + "</code></td><td>" + badge(m[1]) + "</td><td>" + fmt(m[2]) + "</td><td>" + fmt(m[3]) + "</td><td>" + esc(m[4]) + "</td></tr>").join("") +
+  "</table>" +
+  '<p class="tagline">除 `internal/store` 外，“关键函数”都是规格文档里约定的名字，代码还没写，实现时可能微调。</p>'.replace(/`([^`]+)`/g,"<code>$1</code>");
+
+/* ---------- 5. 数据模型：全部表 ---------- */
+// [表名, 一句话, 关键列, 外键, 是否已有 Go 仓储方法]
+const TABLES = [
+  {title:"第 1 组 · 工作区、版本与 L1 代码结构（4 张）", items:[
+    ["projects","一个被打开的工作区及其读写范围配置",
+     "`project_id` PK · `root_path` UNIQUE（Windows 规范化绝对路径）· `name` · `is_git_repo` · `allowed_paths` · `denied_paths`（安全禁读）· `context_ignore_paths`（用户检索降噪偏好，与代码死活解耦）· `gate_preset`（personal | team | strict）· `settings_json`",
+     "被 revisions、sessions、tasks、findings、artifacts、knowledge_entries、reports、approvals 直接引用（均为 ON DELETE CASCADE）",1],
+    ["revisions","某个项目某一时刻的文件清单快照；一经创建不应再改，所以没有 Update",
+     "`revision_id` PK · `base_revision_id`（版本链）· `git_branch` · `commit_oid` · `manifest_hash`（所有允许文件排序后的总摘要）· `manifest_art_id`（完整清单 Artifact）",
+     "`project_id` → projects（级联）；`base_revision_id` → revisions。索引 `idx_revisions_project`",1],
+    ["symbols","L1 符号表：函数 / 方法 / 类 / 结构体 / 路由。同时服务 Coding 的死代码过滤与安全审计的可达性分析",
+     "主键 (`revision_id`, `path`, `symbol_ref`) · `kind` · `language` · `start_line` / `end_line` · `file_hash` · `reachability`（五档）· `is_deprecated` · `attacker_reachable` · `entry_distance`（-1 不可达，0 外部入口）",
+     "`revision_id` → revisions（级联）。索引 `idx_symbols_reachability`",0],
+    ["symbol_edges","L1 调用图的一条边：谁调用了谁",
+     "主键 (`revision_id`, `caller_path`, `caller_ref`, `callee_path`, `callee_ref`) · `confidence`（exact | heuristic）",
+     "`revision_id` → revisions（级联）。索引 `idx_edges_callee`",0]
+  ]},
+  {title:"第 2 组 · 会话、任务调度与 Worktree 写锁（4 张）", items:[
+    ["sessions","一个 Pi 会话：编码 / 审计的主会话，或后台的评审、Hunter、Verifier 等独立会话",
+     "`session_id` PK · `mode`（coding | audit）· `role`（main | reviewer | hunter | verifier | patch_prover | cleanup）· `pi_session_path` UNIQUE（会话 JSONL 文件）· `draft_text`（切换视图时保留的未发送草稿）· `updated_at`",
+     "`project_id` → projects（级联）；`revision_id` → revisions；`parent_session_id` → sessions",1],
+    ["tasks","ScanFlow 的统一任务表：编码修改、评审、大扫除、四类审计、修复单都是一行 task",
+     "`task_id` PK · `kind`（coding_edit | coding_review | deadcode_cleanup | audit_change | audit_business | audit_full | audit_recheck | repair）· `state`（9 种，见状态机）· `current_stage`（审计对应 stage0..stage5）· `priority`（默认 100）· `retry_count` · `limits_json`（max_cost_usd、max_steps、max_duration_sec、max_concurrency）· `config_json` · `draft_art_id` · `summary_art_id` · `pause_reason`",
+     "`project_id` → projects（级联）；`revision_id`、`base_rev_id` → revisions；`parent_task_id` → tasks；`session_id` → sessions。索引 `idx_tasks_project_state`",1],
+    ["task_events","任务事件流：按 seq 单调递增，支撑 SSE 断线重放与审计追踪",
+     "主键 (`task_id`, `seq`) · `kind`（stage_changed | progress | paused | approval_needed | finished | error）· `payload_json`",
+     "`task_id` → tasks（级联）",1],
+    ["worktree_leases","项目级独占写锁：`project_id` 是主键，所以同项目同时只有一个写任务",
+     "`project_id` PK · `task_id` UNIQUE · `worktree_path` · `selection_hash`（用户当前勾选的 Hunk 组合摘要）· `acquired_at`",
+     "`project_id` → projects（级联）；`task_id` → tasks（级联）",0]
+  ]},
+  {title:"第 3 组 · 审计切片、漏洞档案、盲复核与动态执行（5 张）", items:[
+    ["work_items","审计阶段 1 切出的工作项（通常一个文件一项，大文件按入口再切）",
+     "`item_id` PK · `file_path` · `entry_symbol`（整文件为 NULL）· `tier`（A | B | C）· `risk_score` · `state`（queued | running | completed | skipped | failed）· `brief_art_id`（阶段 0 静态简报）· `skip_reason`",
+     "`task_id` → tasks（级联）；`session_id` → sessions。索引 `idx_work_items_task_tier`",0],
+    ["findings","漏洞长期档案，ID 跨版本稳定",
+     "`finding_id` PK · `title` · `vuln_class`（如 buffer_overflow | sql_injection | auth_bypass | business_logic）· `cwe_id` · `canonical_id`（合并重复档案后指向主档案）",
+     "`project_id` → projects（级联）；`canonical_id` → findings",0],
+    ["finding_occurrences","漏洞在某个具体版本里的实例。四维状态绝不混用：处置状态 / 跨版本变化 / 依据有效性 / 证据等级",
+     "`occurrence_id` PK · `file_path` · `start_line` / `end_line` · `symbol_ref` · `file_hash` · `disposition`（7 种）· `change_kind`（new | persisted | regressed | unchecked）· `validity`（valid | stale | needs_recheck）· `evidence_level`（E0–E4）· `severity`（critical | high | medium | low | info）· `acceptance_kind` · `variant_round`（0 首轮，1..3 变体轮次）· `detail_art_id`",
+     "`finding_id` → findings（级联）；`task_id` → tasks；`revision_id` → revisions。索引 `idx_occurrences_project_rev`",0],
+    ["finding_reviews","独立对抗盲复核记录，一经提交不可覆盖",
+     "`review_id` PK · `round`（1 | 2）· `model_name` · `is_heterogeneous`（是否与 Hunter 异构模型）· `package_art_id`（实际发给复核的中性材料包）· `verdict`（support | reject | insufficient）· `evidence_art_id` · UNIQUE (`occurrence_id`, `round`)",
+     "`occurrence_id` → finding_occurrences（级联）；`session_id` → sessions",0],
+    ["executions","受控容器执行与补丁判据记录",
+     "`execution_id` PK · `kind`（build | test | lint | semgrep | poc_repro | patch_proof | mcp | skill_script | terminal）· `status`（blocked | running | passed | failed | timeout | unknown）· `runtime_backend`（docker | podman | none）· `image_ref` · `isolation_json` · `command_text` · `build_art_hash`（防拿旧产物假验证）· `exit_code` · `output_art_id` · `reason`",
+     "`revision_id` → revisions；`task_id` → tasks；`occurrence_id` → finding_occurrences",0]
+  ]},
+  {title:"第 4 组 · 原件仓、知识库、冻结报告、调用流水与审批（5 张 + 1 张虚表）", items:[
+    ["artifacts","大文件原件索引：正文在文件系统，这里存路径、长度与 SHA-256",
+     "`artifact_id` PK · `kind`（manifest | diff | review | brief | log | poc | report_manifest | report_export）· `sha256` · `bytes` · `storage_path`（相对 artifacts/）· `protected`（被已发布报告或确认证据引用，禁止自动清理）",
+     "`project_id` → projects（级联；NULL 表示不属于任何项目）",1],
+    ["knowledge_entries","L2–L4 知识库元数据；正文原件是 Markdown",
+     "`entry_id` PK · `layer`（L2 | L3 | L4）· `title` · `markdown_path` · `content_sha256` · `status`（candidate | active | stale | archived）· `bindings_json`（绑定哪些文件 / 符号及其 file_hash，用于代码变更自动失效）",
+     "`project_id` → projects（级联；NULL 表示全局经验）",0],
+    ["knowledge_fts","FTS5 全文检索虚表，只索引 status='active' 的条目，可随时 DROP 后重建",
+     "`entry_id` · `project_id` · `layer`（这三列 UNINDEXED）· `title` · `body`；分词器 unicode61",
+     "虚表，无外键。测试直接对它做 INSERT 与 MATCH，但还没有仓储方法",0],
+    ["reports","冻结报告快照与多格式导出记录",
+     "`report_id` PK · `version` · `manifest_art_id`（冻结的三区条目、证据摘要与当时人工决定）· `exports_json`（历次导出记录）· `published_by` · `published_at` · UNIQUE (`audit_task_id`, `version`)",
+     "`project_id` → projects（级联）；`audit_task_id` → tasks；`revision_id` → revisions",0],
+    ["model_calls","轻量模型调用流水：防重发、统计 Token 与估算消耗",
+     "`call_id` PK · `provider` · `model` · `state`（sending | settled | released | unknown）· `input_tokens` · `cached_tokens` · `output_tokens` · `est_cost_usd`",
+     "`session_id` → sessions；`task_id` → tasks。索引 `idx_model_calls_task`",0],
+    ["approvals","统一的人工决定、审批与门禁豁免审计表，只追加不可覆盖",
+     "`approval_id` PK · `action`（apply_hunks | exec_container | git_commit | git_push | git_pr | gate_waive | finding_decide | risk_accept）· `target_ref`（分支名 / 命令 / 选区哈希 / 漏洞 ID）· `decision`（approved | rejected | waived）· `actor`（本地操作者署名）· `reason` · `basis_json`",
+     "`project_id` → projects（级联）；`task_id` → tasks；`occurrence_id` → finding_occurrences",0]
+  ]}
+];
+document.getElementById("tables").innerHTML = TABLES.map(g =>
+  '<div class="grp">' + esc(g.title) + '</div><div class="grid g2">' +
+  g.items.map(t =>
+    '<div class="tbl' + (t[4] ? "" : " plan") + '"><b>' + esc(t[0]) + "</b> " +
+    (t[4] ? '<span class="b b-done">已有仓储方法</span>' : '<span class="b b-plan">仅建表</span>') +
+    '<div class="say">' + fmt(t[1]) + '</div><div class="cols">关键列：' + fmt(t[2]) + '</div><div class="fk">外键：' + fmt(t[3]) + "</div></div>").join("") +
+  "</div>").join("") +
+  '<div class="grp">代码里额外加的（不属于规格 04 的 18 张）</div><div class="grid g2">' +
+  '<div class="tbl plan"><b>schema_migrations</b> <span class="b b-wip">migrate.go 在用</span>' +
+  '<div class="say">迁移版本表：记着哪些迁移已经应用过、当时的校验和是多少</div>' +
+  '<div class="cols">关键列：`version` PK · `name` · `checksum`（迁移文件正文的 sha256）· `applied_at`</div>'.replace(/`([^`]+)`/g,"<code>$1</code>") +
+  '<div class="fk">外键：无</div></div></div>';
+
+/* ---------- 5.4 状态机 ---------- */
+const renderSTM = (id, rows) => {
+  document.getElementById(id).innerHTML = "<table><tr><th>从</th><th></th><th>到</th><th>允许条件</th></tr>" +
+    rows.map(r => "<tr><td><code>" + esc(r[0]) + '</code></td><td>→</td><td><code>' + esc(r[1]) + "</code><td>" + fmt(r[2]) + "</td></tr>").join("") + "</table>";
+};
+renderSTM("stm-tasks", [
+  ["queued","running","获得并发名额 / 写锁"],
+  ["queued","cancelled","用户取消"],
+  ["running","waiting_approval","待人工审 Diff 或授权容器"],
+  ["running","paused","命中用量 / 步数 / 超时上限，或人工暂停"],
+  ["running","completed","全部范围与必要复核齐备"],
+  ["running","partial","正常结束但存在缺项"],
+  ["running","failed","不可恢复系统错误"],
+  ["running","cancelled","用户取消"],
+  ["waiting_approval","running","人工批准或打回返工"],
+  ["waiting_approval","shelved","保存草案并释放 `worktree_leases` 写锁"],
+  ["waiting_approval","completed","人工批准落盘完成"],
+  ["waiting_approval","cancelled","人工拒绝并结束"],
+  ["shelved","waiting_approval","恢复草案（重获写锁并核对最新基线与选区）"],
+  ["shelved","cancelled","放弃已暂存草案"],
+  ["paused","running","用户手动续跑（原版本仍一致）"],
+  ["paused","partial","用户选择按现有成果结案"],
+  ["paused","cancelled","用户取消"]
+]);
+renderSTM("stm-occ", [
+  ["pending","confirmed","源码依据 `valid`、`evidence_level >= E2`（或人工裁决支持），且记录 `approvals(finding_decide)`"],
+  ["pending","excluded","人工录入排除理由与反证引用，记录 `approvals`"],
+  ["confirmed","fixing","已创建关联 `repair` 任务并绑定基线 `revision_id`"],
+  ["fixing","verifying","候选补丁已生成（Worktree 选区或阶段 4 补丁就绪）"],
+  ["fixing","confirmed","取消修复任务"],
+  ["verifying","resolved","**最终应用版本与验证选区一致**，满足静态验收或容器补丁判据（`E4`），且获人工批准"],
+  ["verifying","restricted_closed","必须动态验证但环境受限，人工具名接受残余风险（记录 `approvals(risk_accept)`），**绝不计入 resolved**"],
+  ["verifying","fixing","回归失败且返工次数未超限，退回修改"],
+  ["任意终态","pending","新版本代码变更触发人工重新打开，或复发核对（保留历史事件，不覆盖旧报告）"]
+]);
+renderSTM("stm-calls", [
+  ["sending","settled","收到上游正常回执"],
+  ["sending","released","确认发送前本地失败"],
+  ["sending","unknown","发送后网络中断，或应用崩溃后重启自检置位。**处于 unknown 的记录禁止系统自动重发**"]
+]);
+
+/* ---------- 7. 12 张原子 Spec ---------- */
+// [编号, 标题, 里程碑, 做完能亲眼看到什么, 前置依赖, 对应阶段, 状态]
+const SPECS = [
+  ["001","Go 工程骨架、SQLite 单写底座与原件仓","M0","Go 模块骨架、SQLite WAL/FTS5 18 表迁移与单写通道 `WriteTx` 压测通过","无","D01","in_progress"],
+  ["002","Pi Runner 薄壳、JSONL 工具接管与回环 ModelProxy","M0","`pi-runner` 跑通官方 Pi SDK（禁用内置工具）、JSONL 工具回调与回环 `ModelProxy` 轻量记账 / 防重发","SPEC-001","D01","ready"],
+  ["003","Wails v3 桌面壳、工作区版本快照与双模式对话 MVP","M0","Wails v3 + React 桌面壳：打开文件夹 / 禁读过滤 / 版本清单、编码与审计独立会话流式对话（M0 底座闭环）","SPEC-002","D01","ready"],
+  ["004","Tree-sitter 静态引擎（L1 符号、调用图、活跃度与可达性）","M1","官方 `go-tree-sitter` 增量解析 C/C++/Python 符号、调用图、五档 `reachability`（含循环孤岛 / 未知）与 `@deprecated`","SPEC-003","D02","draft"],
+  ["005","MinGit 影子基线、独占 Worktree 写锁与 Monaco 逐 Hunk 审批","M1","内嵌 MinGit（含普通目录影子裸仓）、`worktree_leases` 写锁、草案暂存释放写锁（Shelve）与 Monaco 分组 Hunk 审批","SPEC-003","D02","draft"],
+  ["006","Windows 容器隔离执行器、Semgrep 旁路与 MCP 透传","M1","Docker/Podman 五重隔离、Semgrep / MCP 透传、`xterm.js`；M1 齐备后在开发基准集留档 G0 基线","SPEC-003","D02","draft"],
+  ["007","高质量 Coding 前半程（正交排序降权、复用引导与分组伴随清理）","M2","读前正交排序降权、复用召回、同 Worktree 功能 / 清理独立审批 + 开发集 G2 / G2R 对照","SPEC-004、005、006","D03","draft"],
+  ["008","分级评审、大扫除、L1–L4 知识库、Git 门禁与消融对照","M2","确定性检查 + Highest-Tier-Wins 分级评审、大扫除、知识库、门禁 + 开发集 G1 / G3-R / G3 对照","SPEC-006、007","D03","draft"],
+  ["009","安全阶段 0 污点分析与阶段 1 风险打分 / A-B-C 切片","M3","过程内污点分析 + Sink 扫描 + 透明打分 + A/B/C 切片（大文件按入口再切）与六阶段看板","SPEC-004、006","D04","draft"],
+  ["010","ScanFlow 8 并发 ReAct Hunter 与对抗独立盲复核（E0→E2）","M3","8 并发 Hunter + 对抗盲复核（剥离推理 / 异构 / 2 轮上限）+ 轻量熔断与断点恢复","SPEC-009","D04","draft"],
+  ["011","容器 PoC 与补丁判据（E3→E4）、机制记忆与 3 轮变体循环","M3","PoC 触发 → 最小补丁重编双回归 → L4 机制记忆 + 最多 3 轮变体 + 修复单交 Coding 闭环","SPEC-005、010","D05","draft"],
+  ["012","冻结报告多格式导出、Windows 安装包与独立质量评测","M3","不可变三区冻结报告 + 5 格式导出、候选安装包、独立验收集重跑 G0 及六组对照与 M01–M06","SPEC-008、011","D05–D06","draft"]
+];
+document.getElementById("specs").innerHTML =
+  "<table><tr><th>Spec</th><th>标题</th><th>里程碑</th><th>做完能亲眼看到什么</th><th>前置依赖</th><th>阶段</th><th>状态</th></tr>" +
+  SPECS.map(s => "<tr><td><b>SPEC-" + esc(s[0]) + "</b></td><td>" + esc(s[1]) + '</td><td><span class="b b-m' + s[2][1] + '">' + esc(s[2]) + "</span></td><td>" + fmt(s[3]) + "</td><td>" + esc(s[4]) + "</td><td>" + esc(s[5]) + "</td><td>" + badge(s[6]) + "</td></tr>").join("") +
+  "</table>" +
+  "<p class=\"tagline\">M0 的 SPEC-001 → 002 → 003 必须严格串行；进入 M1 后 SPEC-004、005、006 彼此模块正交，可依次推进也可独立开发。</p>";
+
+/* ---------- 8.3 internal/store 每个函数 ---------- */
+// 每个条目：[种类, 名字, 签名, 作用, 被谁调用, 调用了谁]
+const KIND = {t:"type", c:"const / var", f:"fn", m:"method"};
+const FUNCS = [
+ {file:"db.go", note:"连接管理：两条通道、DSN、WriteTx", items:[
+  ["c","dbFileName / artifactsDirName","","数据库文件名 `yuanjian.db`；原件目录名 `artifacts`","",""],
+  ["c","writerMaxOpen = 1","","写通道只有一个物理连接，这是“单写”的根本保证","",""],
+  ["c","readerMaxOpen = 8","","读池并发上限；WAL 模式下读不阻塞写","",""],
+  ["c","defaultBusyTimeoutMs = 5000","","遇到锁冲突时 SQLite 内部最多等待的毫秒数（规格 04 定为 5000）。只用来应对进程外的写者；进程内的写入走单写通道，根本不会相互冲突","",""],
+  ["t","DB","type DB struct { writer, reader *sql.DB; mu sync.Mutex; artifactMu sync.Mutex; dataDir, artifactDir string }","持有一个数据目录的全部连接：一条单写通道加一个只读连接池。`mu` 让并发的 WriteTx 调用方在进入 database/sql 之前就排成一队；`artifactMu` 把“原件改名到位”与“打开原件读取”互斥开","",""],
+  ["f","Open","func Open(dataDir string) (*DB, error)","打开（必要时创建）dataDir 下的数据库：自动建目录、校验 WAL 与 foreign_keys=ON、执行迁移。任一步失败都返回错误，并释放已经打开的连接","外部调用方（目前只有测试）","open"],
+  ["f","open","func open(dataDir string, busyTimeoutMs int) (*DB, error)","Open 的实现；busy_timeout 单独成参数，是为了让测试能把它调成 0 做对照实验。顺序：校验 dataDir 非空 → 转绝对路径 → 建 artifacts 目录 → 登记“失败就 Close”的 defer → 开写连接（MaxOpen=1，Ping 一次让路径或权限问题立刻暴露）→ 开读池（MaxOpen=8）→ checkFTS5 → verifyPragmas → loadMigrations → migrate","Open；测试里的 openTestDBNoWait","writerDSN readerDSN checkFTS5 verifyPragmas loadMigrations migrate Close"],
+  ["m","Close","func (d *DB) Close() error","关闭全部连接。先关读池、最后关写连接：写连接是最后一个关闭时，SQLite 会把 WAL 合并回主库文件并清理 -wal / -shm","open（失败兜底）；测试的 Cleanup","reader.Close writer.Close"],
+  ["m","ReadDB","func (d *DB) ReadDB() *sql.DB","返回只读连接池，供并发查询使用。连接以 mode=ro 打开，任何写入都会失败","CheckIntegrity；所有读方法（GetProject 等）",""],
+  ["m","WriteTx","func (d *DB) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error","在唯一的写连接上执行一个事务：fn 返回 nil 则提交，返回错误或 panic 则回滚。两条约束：fn 里不能再调 WriteTx（会永久等那把锁，死锁）；fn 里不能等外部 I/O（它独占整条写通道）","migrate；PutArtifact；上层调用方把多个写方法放进同一个 fn","writer.BeginTx fn(tx) tx.Commit tx.Rollback"],
+  ["m","CheckIntegrity","func (d *DB) CheckIntegrity(ctx context.Context) error","运行 SQLite 自检（PRAGMA integrity_check），结构正常时返回 nil。走读连接，不占用写通道；只检查数据库文件本身，不核验 artifacts/ 下的原件","上层调用方；测试","ReadDB"],
+  ["m","checkFTS5","func (d *DB) checkFTS5(ctx context.Context) error","在迁移之前确认本构建带 FTS5，否则报错信息比“no such module: fts5”更可操作。用的是 `SELECT sqlite_compileoption_used('ENABLE_FTS5')`","open",""],
+  ["m","verifyPragmas","func (d *DB) verifyPragmas(ctx context.Context) error","实测确认两件事真的生效了：库处于 WAL 模式；两条通道的连接都开着外键约束","open",""],
+  ["f","writerDSN","func writerDSN(dbPath string, busyTimeoutMs int) string","写连接 DSN：用普通路径（不做百分号转义，中文、空格、#、% 原样保留）+ `?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=..&_foreign_keys=1&_txlock=immediate`","open；测试",""],
+  ["f","readerDSN","func readerDSN(dbPath string, busyTimeoutMs int) string","读连接 DSN：用 file: URI 的 mode=ro 打开，读连接因此物理只读","open；测试","sqliteFileURI"],
+  ["f","sqliteFileURI","func sqliteFileURI(path string) string","把本机绝对路径转成 SQLite 的 file: URI。除字母、数字和 -._~ 之外的每个字节都做百分号编码，斜杠也不例外：这样以 // 开头的路径不会被当成 URI 的 authority 段吞掉，中文、空格、#、% 也都安全","readerDSN",""]
+ ]},
+ {file:"migrate.go", note:"内嵌 SQL 迁移与版本管理", items:[
+  ["c","migrationFS","//go:embed migrations/*.sql","把迁移 SQL 文件在编译期嵌进二进制","",""],
+  ["c","ErrMigrationChecksum","","数据库里已应用的迁移，与本构建内嵌的同版本文件内容不一致","由 migrate 返回；测试",""],
+  ["c","ErrMigrationUnknown","","数据库应用过本构建不认识的迁移版本，通常是旧构建打开了新库","由 migrate 返回；测试",""],
+  ["t","migration","type migration struct { version int64; name, sql, checksum string }","一个内嵌的迁移文件；version 取自文件名前缀（001_init.sql → 1）","",""],
+  ["f","loadMigrations","func loadMigrations() ([]migration, error)","读取内嵌的 migrations/*.sql，按版本号升序返回。文件内容先统一成 LF 再算 SHA-256（git 的换行符转换不应让同一份迁移在不同机器上算出不同的校验和）。拒绝非法文件名、重复版本号和空目录","open；测试","digestSHA256"],
+  ["m","migrate","func (d *DB) migrate(ctx context.Context, migs []migration) error","在写通道内执行所有尚未应用的迁移，整个过程一个事务：要么全部生效，要么全部回滚。步骤：建 schema_migrations 表 → 读出已应用版本 → 先校验已应用的版本（不认识的、被改过的一律拒绝启动）→ 逐个执行未应用的并登记","open；测试","WriteTx nowMillis"]
+ ]},
+ {file:"artifacts.go", note:"内容寻址的原件仓", items:[
+  ["c","ErrArtifactNotFound","","索引里没有这个 artifact_id","由 GetArtifact 返回",""],
+  ["c","ErrArtifactCorrupted","","索引里有记录，但磁盘上的内容无法通过 SHA-256 核验（被改动、截断、文件丢失，或存储路径非法）。此时 data 恒为 nil，绝不会返回损坏内容","由 readVerified、checkTarget 返回",""],
+  ["c","digestPrefix","\"sha256:\"","规格 04 约定的文件摘要前缀","",""],
+  ["c","artifactKinds","","artifacts.kind 允许的 8 个取值：manifest、diff、review、brief、log、poc、report_manifest、report_export","PutArtifact 校验用",""],
+  ["t","ArtifactMeta","type ArtifactMeta struct { ArtifactID, ProjectID, Kind, SHA256 string; Bytes int64; StoragePath string; Protected bool }","artifacts 表的一行：一份大文件原件在库中的索引。StoragePath 形如 ab/abcdef…（相对 artifacts/）；ProjectID 为空表示不属于任何项目","",""],
+  ["m","PutArtifact","func (d *DB) PutArtifact(ctx context.Context, projectID, kind string, data []byte, protected bool) (*ArtifactMeta, error)","把 data 作为一份原件落盘并在索引里登记。顺序固定：校验 kind → 算摘要 → 先写文件（writeArtifactFile）→ 再写索引（WriteTx 里 INSERT artifacts）。projectID 为空时库里存 NULL","上层调用方；测试","digestSHA256 writeArtifactFile newID WriteTx nowMillis"],
+  ["m","GetArtifact","func (d *DB) GetArtifact(ctx context.Context, artifactID string) (*ArtifactMeta, error)","只读索引行，不读文件也不核验内容；不存在时返回 ErrArtifactNotFound","ReadArtifact；测试","ReadDB"],
+  ["m","ReadArtifact","func (d *DB) ReadArtifact(ctx context.Context, artifactID string) ([]byte, *ArtifactMeta, error)","读取原件，并重新计算 SHA-256 与索引比对。核验失败时返回 ErrArtifactCorrupted 且 data 为 nil，但仍带回索引行便于定位","上层调用方；测试","GetArtifact readVerified"],
+  ["m","VerifyArtifact","func (d *DB) VerifyArtifact(ctx context.Context, artifactID string) error","只核验、不返回内容","上层调用方；测试","ReadArtifact"],
+  ["m","writeArtifactFile","func (d *DB) writeArtifactFile(hexSum string, data []byte) error","把 data 原子地写到 artifacts/<摘要前 2 位>/<完整摘要>。规则是文件一旦就位就永不覆盖：锁外先用 checkTarget 走快路径 → 建目录 → 写临时文件 → Sync → Close → 进 artifactMu 锁 → 再查一次 checkTarget → os.Rename","PutArtifact","checkTarget"],
+  ["f","checkTarget","func checkTarget(path, want string) (present bool, err error)","报告 path 处是否已有内容与 want 一致的原件：已就位返回 (true, nil)；不存在返回 (false, nil)；存在但内容不对返回 (false, err)——这种情况不去覆盖，悄悄替换掉一个对不上摘要的文件等于掩盖原件已损坏的事实","writeArtifactFile","digestSHA256"],
+  ["m","readVerified","func (d *DB) readVerified(meta *ArtifactMeta) ([]byte, error)","读取 meta 指向的文件并核验：① 存储路径必须是 artifacts/ 内的相对路径（filepath.IsLocal），防止被改成 ../../ 之后读到任意文件；② 进 artifactMu 锁打开文件，只在打开这一步持锁；③ 锁外 io.ReadAll；④ 长度或 SHA-256 与索引不符 → ErrArtifactCorrupted。文件缺失算“已损坏”，单纯的 I/O 失败（权限等）如实返回原因","ReadArtifact；测试","digestSHA256"],
+  ["f","digestSHA256","func digestSHA256(data []byte) string","计算规格 04 约定格式的摘要：sha256:<64 位小写十六进制>","loadMigrations、PutArtifact、checkTarget、readVerified；测试",""],
+  ["f","newID","func newID() string","生成一个 ULID（按时间排序的唯一 ID），用作主键","PutArtifact、CreateProject、CreateRevision、CreateSession、CreateTask；测试",""]
+ ]},
+ {file:"projects_repo.go", note:"基础仓储：写方法都要求传 tx，读方法走 ReadDB()", items:[
+  ["c","ErrNotFound","","按主键查不到记录","所有 Get* 返回；errIfNoRows 产生",""],
+  ["f","nowMillis","func nowMillis() int64","返回规格 04 约定的时间格式：UTC 毫秒","migrate、PutArtifact、所有 Create* / Update*",""],
+  ["f","nullable","func nullable(p *string) any","把可空字段转成绑定参数：nil 指针对应 SQL NULL","CreateRevision、CreateSession、CreateTask、UpdateSession、UpdateTask",""],
+  ["f","nullableInt","func nullableInt(p *int64) any","nullable 的 int64 版本","CreateTask、UpdateTask（ended_at）",""],
+  ["f","jsonText","func jsonText(v any) (string, error)","把值编码成 JSON。一律以字符串绑定，存成 TEXT 而不是 BLOB","CreateProject、UpdateProject",""],
+  ["f","decodeStringArray","func decodeStringArray(column, text string) ([]string, error)","解码 TEXT 列里的 JSON 字符串数组","scanProject",""],
+  ["f","errIfNoRows","func errIfNoRows(res sql.Result, err error, entity, id string) error","把“UPDATE / DELETE 没有命中任何行”翻译成 ErrNotFound","所有 Update* / Delete*",""],
+  ["t","Project","type Project struct","projects 表的一行：一个被打开的工作区及其范围配置。AllowedPaths、DeniedPaths、ContextIgnorePaths 是 JSON 数组列；SettingsJSON 是 json.RawMessage","",""],
+  ["c","projectColumns","","SELECT 与 INSERT 共用的列清单，避免两处写漏一列","",""],
+  ["m","(*Project).applyDefaults","func (p *Project) applyDefaults() error","补上空值字段的默认值（与表定义一致：allowed_paths=[\".\"]、denied_paths=[.env,.git,secrets]、context_ignore_paths=[]、gate_preset=personal、settings_json={}），并检查 root_path、name 必填与 settings_json 是合法 JSON","CreateProject、UpdateProject",""],
+  ["m","CreateProject","func (d *DB) CreateProject(ctx context.Context, tx *sql.Tx, p *Project) error","插入一个项目。ProjectID 为空时自动生成 ULID；CreatedAt 为空取当前时间；UpdatedAt 刷到当前时间","上层调用方；测试","applyDefaults newID nowMillis jsonText"],
+  ["m","GetProject","func (d *DB) GetProject(ctx context.Context, projectID string) (*Project, error)","按主键读取项目；不存在时返回 ErrNotFound。走读池","上层调用方；测试","scanProject ReadDB"],
+  ["m","UpdateProject","func (d *DB) UpdateProject(ctx context.Context, tx *sql.Tx, p *Project) error","整行覆盖项目的内容（ProjectID 与 CreatedAt 不变），并把 UpdatedAt 刷到当前时间；项目不存在时返回 ErrNotFound","上层调用方；测试","applyDefaults nowMillis jsonText errIfNoRows"],
+  ["m","DeleteProject","func (d *DB) DeleteProject(ctx context.Context, tx *sql.Tx, projectID string) error","删除项目行。外键级联会一并删除它名下的 revisions、sessions、tasks、artifacts 索引行等；磁盘上的 artifact 原件文件不会在此删除","上层调用方；测试","errIfNoRows"],
+  ["f","scanProject","func scanProject(row *sql.Row, projectID string) (*Project, error)","把一行扫描成 Project，并把三个 JSON 数组列解码成 []string","GetProject","decodeStringArray"],
+  ["t","Revision","type Revision struct","revisions 表的一行：某个项目某一时刻的文件清单快照。快照一经创建就不应再改，所以没有 Update","",""],
+  ["c","revisionColumns","","revisions 表的列清单","",""],
+  ["m","CreateRevision","func (d *DB) CreateRevision(ctx context.Context, tx *sql.Tx, r *Revision) error","插入一个版本快照。RevisionID 为空时自动生成 ULID；ProjectID、ManifestHash、ManifestArtID 必须齐全","上层调用方；测试","newID nowMillis nullable"],
+  ["m","GetRevision","func (d *DB) GetRevision(ctx context.Context, revisionID string) (*Revision, error)","按主键读取版本快照；不存在时返回 ErrNotFound","上层调用方；测试","ReadDB"],
+  ["m","ListRevisions","func (d *DB) ListRevisions(ctx context.Context, projectID string) ([]*Revision, error)","按创建时间从新到旧返回一个项目的全部版本快照","上层调用方；测试","ReadDB"],
+  ["m","DeleteRevision","func (d *DB) DeleteRevision(ctx context.Context, tx *sql.Tx, revisionID string) error","删除一个版本快照（级联删除其 symbols 与 symbol_edges）。若仍有 sessions、tasks 等引用它，会被外键约束拒绝并返回错误","上层调用方；测试","errIfNoRows"],
+  ["t","Session","type Session struct","sessions 表的一行：一个 Pi 会话（编码或审计的主会话 / 后台会话）","",""],
+  ["c","sessionColumns","","sessions 表的列清单","",""],
+  ["m","(*Session).validate","func (s *Session) validate() error","检查会话的必填项：ProjectID、RevisionID、Mode、Role、PISessionPath","CreateSession、UpdateSession",""],
+  ["m","CreateSession","func (d *DB) CreateSession(ctx context.Context, tx *sql.Tx, s *Session) error","插入一个会话。SessionID 为空时自动生成 ULID","上层调用方；测试","validate newID nowMillis nullable"],
+  ["m","GetSession","func (d *DB) GetSession(ctx context.Context, sessionID string) (*Session, error)","按主键读取会话；不存在时返回 ErrNotFound","上层调用方；测试","ReadDB"],
+  ["m","UpdateSession","func (d *DB) UpdateSession(ctx context.Context, tx *sql.Tx, s *Session) error","整行覆盖会话的内容（SessionID 不变）并刷新 UpdatedAt——保存草稿就走这里","上层调用方；测试","validate nowMillis nullable errIfNoRows"],
+  ["m","DeleteSession","func (d *DB) DeleteSession(ctx context.Context, tx *sql.Tx, sessionID string) error","删除会话。若仍有 tasks 等引用它，会被外键约束拒绝并返回错误","上层调用方；测试","errIfNoRows"],
+  ["t","Task","type Task struct","tasks 表的一行：ScanFlow 的统一任务，共 19 列","",""],
+  ["c","taskColumns","","tasks 表的 19 列清单","",""],
+  ["m","(*Task).applyDefaults","func (t *Task) applyDefaults() error","补默认值（State=queued、CurrentStage=init、Priority=100、两个 JSON 为 {}）并检查必填项与 JSON 合法性","CreateTask、UpdateTask",""],
+  ["m","CreateTask","func (d *DB) CreateTask(ctx context.Context, tx *sql.Tx, t *Task) error","插入一个任务。TaskID 为空时自动生成 ULID；State 为空时取 queued","上层调用方；测试","applyDefaults newID nowMillis nullable nullableInt"],
+  ["m","GetTask","func (d *DB) GetTask(ctx context.Context, taskID string) (*Task, error)","按主键读取任务；不存在时返回 ErrNotFound","上层调用方；测试","ReadDB"],
+  ["m","UpdateTask","func (d *DB) UpdateTask(ctx context.Context, tx *sql.Tx, t *Task) error","整行覆盖任务的内容（TaskID 与 CreatedAt 不变）。改 state、current_stage、retry_count、ended_at 都从这里走","上层调用方；测试","applyDefaults nowMillis nullable nullableInt errIfNoRows"],
+  ["m","DeleteTask","func (d *DB) DeleteTask(ctx context.Context, tx *sql.Tx, taskID string) error","删除任务（级联删除其 task_events、work_items、worktree_leases）。若仍有 finding_occurrences 等引用它，会被外键约束拒绝并返回错误","上层调用方；测试","errIfNoRows"],
+  ["t","TaskEvent","type TaskEvent struct","task_events 表的一行：任务事件流中的一条。事件只追加、不修改；Seq 由调用方分配","",""],
+  ["c","taskEventColumns","","task_events 表的列清单","",""],
+  ["m","AppendTaskEvent","func (d *DB) AppendTaskEvent(ctx context.Context, tx *sql.Tx, e *TaskEvent) error","追加一条任务事件。Seq 从 1 开始，同一任务内重复会被主键约束拒绝；PayloadJSON 必须是合法 JSON","上层调用方；测试","nowMillis"],
+  ["m","ListTaskEvents","func (d *DB) ListTaskEvents(ctx context.Context, taskID string, afterSeq int64) ([]*TaskEvent, error)","返回一个任务中 seq 大于 afterSeq 的全部事件，按 seq 升序。afterSeq 传 0 即全部；断线重放时传上次收到的 seq","上层调用方（将来的 SSE 回放）；测试","ReadDB"]
+ ]}
+];
+document.getElementById("fns").innerHTML = FUNCS.map(f =>
+  '<h4 class="fnfile"><code>' + esc(f.file) + "</code> <small>" + esc(f.note) + "</small></h4>" +
+  f.items.map(i =>
+    '<div class="fn"><span class="kw ' + i[0] + '">' + KIND[i[0]] + "</span><b>" + fmt(i[1]) + "</b>" +
+    (i[2] ? '<span class="sig">' + esc(i[2]) + "</span>" : "") +
+    '<div class="role">' + fmt(i[3]) + "</div>" +
+    ((i[4] || i[5]) ? '<div class="rel">' + (i[4] ? "被谁调用：" + fmt(i[4]) : "") + (i[4] && i[5] ? " &nbsp;·&nbsp; " : "") + (i[5] ? "调用了谁：" + fmt(i[5]) : "") + "</div>" : "") +
+    "</div>").join("")).join("");
+
+/* ---------- 8.5 测试都在验什么 ---------- */
+// [测试名, 验什么]
+const TESTS = [
+  ["TestOpen_WALAndForeignKeys_AreReallyApplied","DoD：journal_mode=wal、foreign_keys=1。额外把读池的 8 个连接全部占住逐个检查外键设置；检查连接池上限、-wal 文件与 artifacts 目录存在"],
+  ["TestOpen_PathWithChineseAndSpecialChars","边界条件 1：dataDir 含中文、空格以及 % # & ( ) 时，写通道、只读读池、Artifact 都正常工作"],
+  ["TestOpen_RejectsInvalidDataDir","空的 dataDir、或 dataDir 位置上是个普通文件时必须报错，且不留半开的句柄"],
+  ["TestOpen_ReopenIsIdempotent","边界条件 2：同一 dataDir 连续 Open 三次，结构一致、迁移记录仍是 [1]、数据 100% 保留；关闭后不残留 -wal / -shm"],
+  ["TestSchema_MatchesSpec04","落地结构 = 18 张核心表 + knowledge_fts + schema_migrations + 5 张 FTS5 影表，索引恰好 7 个"],
+  ["TestMigration_RejectsModifiedOrUnknownAppliedMigration","已应用的迁移被改过 → ErrMigrationChecksum；库里出现未知版本 → ErrMigrationUnknown；原样重复执行是空操作"],
+  ["TestWriteTx_CommitRollbackPanic","四个子测试：返回 nil 则提交 / 返回错误则回滚并原样返回 / panic 则回滚且不泄漏写连接 / ctx 已取消则不执行"],
+  ["TestWriteTx_ReaderNotBlockedByWriter","未提交的写不阻塞读，且读不到未提交的数据（快照隔离）"],
+  ["TestForeignKey_Enforced","边界条件 4：插入不存在 project_id 的 revisions 记录，被 FOREIGN KEY constraint failed 拦截"],
+  ["TestReaderPool_IsReadOnly","经读池执行 INSERT / CREATE TABLE / DELETE 一律返回 SQLITE_READONLY"],
+  ["TestStress_16Workersx50Events_NoSQLITEBUSY","DoD：16 协程 × 50 条 = 800 条事件，SQLITE_BUSY = 0，其他失败 = 0，每个任务的事件恰好是 1..50"],
+  ["TestStress_Control_NoBusyTimeout","对照实验一：把 busy_timeout 调成 0 再压一遍仍然是 0 次 BUSY，证明不是靠 5 秒超时重试吃出来的"],
+  ["TestStress_Control_DetectorSeesRealBusy","对照实验二：两个连接同时写必须立刻得到 SQLITE_BUSY，证明检测器本身没坏"],
+  ["TestFTS5_ChineseEnglishMatchAndRebuild","DoD：中英文 MATCH 查询；清空索引后可从 Markdown 原件重建且结果一致；钉住“unicode61 不分中文词”的现状"],
+  ["TestArtifact_PutGetReadVerify","Put / Get / Read / Verify 基本流程；路径 = 前 2 位 / 完整摘要；同内容写两次落同一个文件、各一条索引；project_id 为空存 NULL；空内容也是合法原件"],
+  ["TestArtifact_RejectsInvalidInput","非法 kind 在入口就被拒绝（不落文件、不写索引）；指向不存在的项目被外键拦截"],
+  ["TestArtifact_TamperDetected","边界条件 3 / DoD：改一个字节、截断、文件丢失 → ErrArtifactCorrupted 且不返回内容；内容恢复后又能读；存储路径被改成目录穿越或绝对路径同样按损坏处理"],
+  ["TestArtifact_ConcurrentSameContent","16 个写者同时写同一内容、4 个读者反复读：文件只有 1 个、索引 16 条；文件就位后任何一次读取都不应失败"],
+  ["TestCheckIntegrity","健康的库 PRAGMA integrity_check 返回 ok"],
+  ["TestProjectCRUD","Project 的增删改查、默认值、时间戳、必填项、CHECK 约束、ErrNotFound"],
+  ["TestRevisionCRUD","版本链 r1 ← r2 ← r3、ListRevisions 从新到旧、base_revision_id 外键、被会话引用的版本不可删"],
+  ["TestSessionCRUD","父子会话、保存草稿、CHECK / 必填项 / UNIQUE 约束、被任务引用的会话不可删"],
+  ["TestTaskCRUD","默认值、整行覆盖、结案落 ended_at、CHECK 约束、删除时级联清掉 task_events 与 worktree_leases"],
+  ["TestTaskEvents","乱序写入读出按 seq 升序、afterSeq 过滤、重复 seq 被主键拒绝、入口校验"],
+  ["TestDeleteProject_Cascades","删除项目级联删掉从属记录与 artifacts 索引行；全局原件不受影响；磁盘上的原件文件还在"]
+];
+document.getElementById("tests").innerHTML = TESTS.map(t =>
+  '<div class="card" style="padding:10px 14px"><code>' + esc(t[0]) + '</code><div class="tagline">' + fmt(t[1]) + "</div></div>").join("");
+
+/* ---------- 搜索：按文字过滤函数卡、表卡、Spec 行、模块行、测试卡 ---------- */
+const q = document.getElementById("q");
+q.addEventListener("input", () => {
+  const v = q.value.trim().toLowerCase();
+  document.querySelectorAll("#fns .fn, #tables .tbl, #specs tbody tr, #mods tbody tr, #tests > div").forEach(el => {
+    el.classList.toggle("hide", v !== "" && !el.textContent.toLowerCase().includes(v));
+  });
+});
+
+/* ---------- 侧边栏高亮当前章节 ---------- */
+const links = Array.from(document.querySelectorAll("#toc a"));
+const spy = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (e.isIntersecting) links.forEach(l => l.classList.toggle("on", l.getAttribute("href") === "#" + e.target.id));
+  });
+}, {rootMargin: "-8% 0px -78% 0px"});
+links.forEach(l => { const s = document.querySelector(l.getAttribute("href")); if (s) spy.observe(s); });
+</script>
+</body>
+</html>
