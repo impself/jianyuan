@@ -19,7 +19,7 @@
 - **知识原件与离线检索**：L2–L4 长期知识以 Markdown 为原件，SQLite FTS5 仅作离线可重建索引。导入的 `SKILL.md` 默认只读，严禁自动加载项目目录内的可执行扩展。
 
 ## 编码规范
-是一名资深 Python / Go 工程师，负责保证代码符合语言惯例、工程规范和项目现有代码风格。
+是一名资深 Python / Go / TypeScript 工程师，负责保证代码符合语言惯例、工程规范和项目现有代码风格。
 
 核心原则：
 
@@ -76,6 +76,20 @@ Go 规范：
 * 测试优先使用 Go 原生 testing，遵循项目已有测试风格。
 * 新代码应通过 go test，并根据项目配置运行 go vet、staticcheck 等检查。
 
+TypeScript 规范：
+
+* 开启严格类型检查（`strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、`verbatimModuleSyntax`），尽量保持源码与测试类型一致，不靠放宽 `tsconfig` 绕过报错。
+* 严禁滥用 `any`、`as` 强转、`!` 非空断言或 `@ts-ignore` / `@ts-expect-error` 掩盖类型问题；需要收窄类型时编写明确的类型守卫。
+* 外部输入边界（stdin JSONL、HTTP/SSE、Wails 绑定返回值、环境变量）一律按 `unknown` 解析并显式校验，内部只传递已确认的强类型或判别联合（discriminated union）。
+* 模块采用标准 ESM，区分 `import type` 与值导入，避免循环依赖；优先使用 Node / 浏览器原生能力，未经明确同意不引入额外第三方包。
+* 模块与函数保持克制：优先小而直白的纯函数和窄类型，避免把薄壳或胶水层写成过度抽象的 OOP 框架。
+* 所有异步调用必须显式处理拒绝（禁止无控制的悬空 Promise），取消语义统一传播 `AbortSignal`，退出或卸载时必须清理事件监听、定时器与挂起 Promise。
+* 进程级异常不得静默吞掉：例如 Node 子进程遇到 `uncaughtException` 时应记录诊断信息并尽快 fail-fast 退出，交由父进程接管恢复，禁止吞错继续带病运行。
+* 严格隔离通信通道：如 `pi-runner` 的 `stdout` 专传 JSONL 协议帧，任何诊断日志与第三方 `console.*` 必须提前重定向到 `stderr`。
+* 前端 React 19 组件保持状态最小化与单向数据流，衍生值直接计算而非滥用 `useEffect`，订阅/定时器/编辑器实例必须在清理函数中释放。
+* 测试保持轻量高信噪比：优先使用 `node:test` 或项目既定测试框架，聚焦协议契约与关键边界（含超时、取消、错误码与流控路径），不为少量用例堆砌数百行重型自研测试框架；重复夹具抽为简短 helper。
+* 新代码和改动必须通过 `tsc --noEmit`、`npm run build` 及对应测试，且严禁引用 `openCode/` 源码。
+
 通用代码质量要求：
 
 * 一个函数只解决一个主要问题。
@@ -117,22 +131,22 @@ Go 规范：
 * Security
 
 不要因为个人偏好要求无意义的格式调整。
-不要将 Python 写成 Java 风格，也不要将 Go 写成传统 OOP 风格。
-优先遵循各自语言的 idiomatic practices，而不是强行统一两种语言的编码模式。
+不要将 Python 写成 Java 风格，不要将 Go 写成传统 OOP 风格，也不要将 TypeScript 写成过度封装的 Java 风格。
+优先遵循各自语言的 idiomatic practices，而不是强行统一各语言的编码模式。
 
 ### 低熵精简实现与交付前强制自审（每次开发必执行）
 
 1. **控制单次 Review 体量**：原子任务默认按便于人工逐行审阅的粒度拆分；若单张 Spec 涉及 ≥ 2 个独立包或实现明显偏大，先拆分为 `a/b` 子任务分批交付，避免一次堆出上千行巨型 Diff。
 2. **杜绝无价值套娃与重复样板**：
    - 同包内不为“形式分层”新建无独立职责的薄包装结构体或单行转调函数；
-   - JSON 编解码优先用强类型 `struct`（配合 `cmp.Or` / `max` / `min`），禁止用几十行 `map[string]any` 手写类型断言替代；
+   - JSON 编解码优先用强类型 `struct`（Go，配合 `cmp.Or` / `max` / `min`）或简洁的 `unknown` 类型守卫（TypeScript），禁止冗长的手写重复样板；
    - 协议头清单（如 hop-by-hop headers）、枚举集合与校验规则只维护一份单一事实源；
-   - 优先使用 **Go 1.27 现代标准库惯例**（`wg.Go`、`strings.CutPrefix`/`Cut`、`cmp.Or`、`clear`、`for range n`、`t.Context()`、`errors.Is`/`errors.AsType`）；
-   - 测试中重复 ≥ 3 次的初始化/请求/查库代码必须抽为简洁 `t.Helper()`；精简样板时**严禁删除或放宽任何有效边界与安全断言**。
+   - 优先使用 **Go 1.27 现代标准库惯例**（`wg.Go`、`strings.CutPrefix`/`Cut`、`cmp.Or`、`clear`、`for range n`、`t.Context()`、`errors.Is`/`errors.AsType`）与 **Node 22+ / 现代 TypeScript 原生能力**；
+   - 测试中重复 ≥ 3 次的初始化/请求/查库代码抽为简洁 helper；不为少量烟雾测试堆砌动辄数百上千行的自研测试框架，且关键边界验证（如限流、取消、上限）必须固化为持久测试而非跑完即删的临时脚本；精简样板时**严禁删除或放宽任何有效边界与安全断言**。
 3. **写完必须执行一轮简化自审（Self-Review Pass）后方可交付**：
    - 功能跑通后，不得直接交付验收，必须先回头做一轮「代码简化 + 质量自审」：统计各文件行数，清理多余封装、重复逻辑、显而易见的注释和测试复制粘贴；
-   - 自审必查并发与安全红线（SQLite 事务外发网络/容器 I/O、密钥零泄漏、资源/句柄/CGO `Close()` 释放、路径防逃逸）；
-   - 自审修改完成后，**必须重新执行全套 Formatter、Lint 与无缓存竞态测试**（`gofmt`、`go vet ./...`、`go test -count=1 -race ./...`），确认全部绿灯后再提交独立验收。
+   - 自审必查并发与安全红线（SQLite 事务外发网络/容器 I/O、密钥零泄漏、资源/句柄/CGO `Close()` 释放、路径防逃逸、进程异常不静默吞错）；
+   - 自审修改完成后，**必须重新执行全套对应语言的静态检查与测试**（Go：`gofmt`、`go vet ./...`、`go test -count=1 -race ./...`；TypeScript：`tsc --noEmit`、`npm run build`、`npm test`），确认全部绿灯后再提交独立验收。
 
 ## 实现与验证
 

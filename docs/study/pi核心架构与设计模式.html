@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi 核心架构与设计模式 · 学习页</title>
+<style>
+:root{
+  --bg:#f5f6f8; --paper:#ffffff; --ink:#1f2328; --ink-2:#57606a; --line:#d8dee4;
+  --accent:#2f5fd0; --accent-soft:#eaf0fc;
+  --green:#1a7f4b; --green-bg:#e6f4ec;
+  --amber:#9a6700; --amber-bg:#fff3d1;
+  --red:#b42318; --red-bg:#fdecea;
+  --violet:#6b3fa0; --violet-bg:#f1eafb;
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 var(--sans)}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font-family:var(--mono);font-size:.9em;background:#eef1f4;border:1px solid var(--line);border-radius:4px;padding:0 4px;word-break:break-all}
+pre{font-family:var(--mono);font-size:12.5px;line-height:1.65;background:#fbfcfd;border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow:auto;margin:12px 0}
+pre code{background:none;border:0;padding:0;word-break:normal;white-space:pre}
+.hero{background:var(--paper);border-bottom:1px solid var(--line);padding:40px 0 30px}
+.eyebrow{font-size:12px;letter-spacing:.12em;color:var(--accent);font-weight:600;margin-bottom:8px}
+h1{font-size:32px;line-height:1.3;margin:0 0 10px}
+.lead{font-size:16px;color:var(--ink-2);margin:0 0 14px;max-width:760px}
+.meta{font-size:12.5px;color:var(--ink-2)}
+.toc{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.toc .wrap{display:flex;flex-wrap:wrap;gap:4px 6px;padding-top:9px;padding-bottom:9px}
+.toc a{font-size:12.5px;color:var(--ink-2);padding:3px 9px;border-radius:999px;border:1px solid transparent}
+.toc a:hover{color:var(--accent);background:var(--accent-soft);border-color:#cfdcf7;text-decoration:none}
+main{padding:10px 0 60px}
+section{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:26px 30px 28px;margin:22px 0}
+h2{font-size:21px;margin:0 0 6px;line-height:1.4}
+h2 .no{display:inline-block;min-width:30px;color:var(--accent);font-family:var(--mono);font-size:16px}
+.sub{color:var(--ink-2);font-size:13.5px;margin:0 0 16px}
+h3{font-size:15.5px;margin:22px 0 8px}
+p{margin:9px 0}
+ul,ol{margin:8px 0;padding-left:22px}
+li{margin:4px 0}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#f3f5f8;font-weight:600;white-space:nowrap}
+td code{font-size:.88em}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(2,1fr)}
+.g3{grid-template-columns:repeat(3,1fr)}
+.g4{grid-template-columns:repeat(4,1fr)}
+@media(max-width:860px){.g2,.g3,.g4{grid-template-columns:1fr}}
+.tile{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:#fbfcfd}
+.tile .k{font-size:11.5px;letter-spacing:.06em;color:var(--ink-2);font-weight:600;margin-bottom:4px}
+.tile .t{font-size:15px;font-weight:600;margin-bottom:4px}
+.tile .d{font-size:13px;color:var(--ink-2);line-height:1.65}
+.callout{border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0;padding:11px 15px;margin:14px 0;font-size:13.5px}
+.callout.warn{border-color:var(--amber);background:var(--amber-bg)}
+.callout.key{border-color:var(--green);background:var(--green-bg)}
+.callout.fix{border-color:var(--red);background:var(--red-bg)}
+.callout b{font-weight:600}
+.tag{display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--ink-2);background:#f6f8fa;margin-right:4px;white-space:nowrap}
+.tag.b{color:var(--accent);border-color:#c8d8f5;background:var(--accent-soft)}
+.tag.g{color:var(--green);border-color:#bfe0cd;background:var(--green-bg)}
+.tag.a{color:var(--amber);border-color:#ecd9a0;background:var(--amber-bg)}
+.tag.r{color:var(--red);border-color:#f2c4bf;background:var(--red-bg)}
+.tag.v{color:var(--violet);border-color:#d9c8ef;background:var(--violet-bg)}
+.diagram{border:1px solid var(--line);border-radius:10px;background:#fbfcfd;padding:14px 10px;margin:14px 0;overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:720px;height:auto}
+.diagram .cap{font-size:12px;color:var(--ink-2);text-align:center;margin-top:8px}
+.pattern{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:#fbfcfd}
+.pattern h4{margin:0 0 6px;font-size:14.5px}
+.pattern p{margin:4px 0;font-size:13.5px;color:var(--ink-2)}
+.pattern .src{font-family:var(--mono);font-size:11.5px;color:var(--ink-2);margin-top:6px}
+.steps{counter-reset:s;list-style:none;padding:0;margin:12px 0}
+.steps li{position:relative;padding:6px 0 6px 34px;font-size:13.8px}
+.steps li::before{counter-increment:s;content:counter(s);position:absolute;left:0;top:7px;width:22px;height:22px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center}
+details{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0;background:#fbfcfd}
+summary{cursor:pointer;font-weight:600;font-size:14px}
+details p{font-size:13.5px;color:var(--ink-2);margin:8px 0 2px}
+footer{border-top:1px solid var(--line);padding:20px 0 40px;color:var(--ink-2);font-size:12.5px}
+@media print{
+  body{background:#fff}
+  .toc{display:none}
+  section{border:0;padding:8px 0;break-inside:avoid}
+  .hero{padding:10px 0}
+  a{color:var(--ink)}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">YUANJIAN · 学习笔记 01</div>
+    <h1>Pi 核心架构与设计模式</h1>
+    <p class="lead">读懂 <code>@earendil-works/pi-coding-agent</code> 的分层、循环、会话树与扩展点，并看清 Yuanjian 如何在它外面套一层“受控外壳”，让 Pi 只负责思考，不直接碰磁盘和密钥。</p>
+    <div class="meta">依据：<code>openCode/pi</code> 参考源码（SDK 1.10.0） · 对应施工单 S1-04 / S1-05 · 2026-12-17</div>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="wrap">
+    <a href="#s0">先记四句话</a>
+    <a href="#s1">包分层</a>
+    <a href="#s2">架构总览</a>
+    <a href="#s3">设计模式</a>
+    <a href="#s4">一轮对话</a>
+    <a href="#s5">会话树</a>
+    <a href="#s6">工具与收口开关</a>
+    <a href="#s7">Yuanjian 接入</a>
+    <a href="#s8">安全对照</a>
+    <a href="#s9">源码路线</a>
+    <a href="#s10">自测题</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<section id="s0">
+  <h2><span class="no">00</span>先记住四句话</h2>
+  <p class="sub">如果只带走四点，就是下面这些。</p>
+  <div class="grid g4">
+    <div class="tile">
+      <div class="k">ONE KERNEL</div>
+      <div class="t">一个内核，多种外壳</div>
+      <div class="d">CLI、TUI、Print、JSON、RPC、SDK 六种用法，共用同一套 Agent 循环和会话机制，不存在两套逻辑。</div>
+    </div>
+    <div class="tile">
+      <div class="k">TREE</div>
+      <div class="t">会话是一棵树</div>
+      <div class="d">所有消息、工具调用、压缩摘要都追加在 JSONL 里，靠 id / parent 串成树；当前分支 = 当前叶子节点往上回溯。</div>
+    </div>
+    <div class="tile">
+      <div class="k">TOOLS AS DATA</div>
+      <div class="t">工具只是定义</div>
+      <div class="d">工具 = 名称 + 描述 + 参数模式 + execute 函数。内置工具可以整体关掉，换成由 Go 下发的代理工具。</div>
+    </div>
+    <div class="tile">
+      <div class="k">EXPLICIT</div>
+      <div class="t">一切可注入</div>
+      <div class="d"><code>createAgentSession</code> 的模型运行时、会话存储、资源加载器、设置、工具集全部可以显式传入。</div>
+    </div>
+  </div>
+</section>
+
+<section id="s1">
+  <h2><span class="no">01</span>Pi 是什么：几个包，各管一层</h2>
+  <p class="sub">Pi 仓库是一个 monorepo，Yuanjian 只会直接用到其中两个包，但理解分层很关键。</p>
+  <table>
+    <tr><th>包</th><th>源码目录</th><th>职责</th><th>Yuanjian 是否直接用</th></tr>
+    <tr><td><code>@earendil-works/pi-ai</code></td><td><code>packages/ai</code></td><td>模型抽象：<code>Model</code> 类型、<code>ModelRuntime</code>、各家 provider 的流式适配、消息与工具声明类型、<code>EventStream</code></td><td>间接用（经 coding-agent）</td></tr>
+    <tr><td><code>@earendil-works/pi-agent-core</code></td><td><code>packages/agent</code></td><td>Agent 循环本体：<code>agent-loop.ts</code> 的 turn 循环、工具调用执行、事件发射；不关心 UI 也不关心会话文件</td><td>间接用（经 coding-agent）</td></tr>
+    <tr><td><code>@earendil-works/pi-coding-agent</code></td><td><code>packages/coding-agent</code></td><td>把循环包成可用产品：<code>AgentSession</code>、<code>SessionManager</code>、<code>ResourceLoader</code>、内置工具、扩展系统、SDK 与 CLI</td><td><strong>直接用</strong>（S1-04）</td></tr>
+    <tr><td><code>@earendil-works/pi-tui</code></td><td><code>packages/tui</code></td><td>终端界面组件，只在交互模式使用</td><td>不用</td></tr>
+    <tr><td>其余（mcp / codemode / telemetry 等）</td><td><code>packages/*</code></td><td>MCP 接入、代码模式、遥测、评测等扩展能力</td><td>不用</td></tr>
+  </table>
+  <div class="callout key"><b>一句话理解：</b><code>pi-ai</code> 管“怎么跟模型说话”，<code>agent-core</code> 管“怎么一轮一轮想和做”，<code>coding-agent</code> 管“怎么记住会话、管理工具和扩展”。Yuanjian 只把第三层当库来用。</div>
+</section>
+
+<section id="s2">
+  <h2><span class="no">02</span>架构总览：四层 + 三个旁挂模块</h2>
+  <p class="sub">请求从上往下走，事件从下往上冒；右边三个模块由 AgentSession 持有，不直接出现在请求链路上。</p>
+  <div class="diagram">
+    <svg viewBox="0 0 900 612" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pi 分层架构图">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M2 1L8 5L2 9" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+      <!-- 接口层 -->
+      <rect x="20" y="20" width="650" height="96" rx="12" fill="#eaf0fc" stroke="#c8d8f5"/>
+      <text x="36" y="42" font-size="13" font-weight="600" fill="#2f5fd0" font-family="Segoe UI, Microsoft YaHei, sans-serif">接口层 · 同一内核的不同外壳</text>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#1f2328" text-anchor="middle">
+        <rect x="40" y="52" width="140" height="48" rx="8" fill="#ffffff" stroke="#c8d8f5"/>
+        <text x="110" y="72">CLI / TUI</text>
+        <text x="110" y="89" font-size="11.5" fill="#57606a">交互模式</text>
+        <rect x="196" y="52" width="140" height="48" rx="8" fill="#ffffff" stroke="#c8d8f5"/>
+        <text x="266" y="72">Print / JSON</text>
+        <text x="266" y="89" font-size="11.5" fill="#57606a">一次性输出</text>
+        <rect x="352" y="52" width="140" height="48" rx="8" fill="#ffffff" stroke="#c8d8f5"/>
+        <text x="422" y="72">RPC · JSONL</text>
+        <text x="422" y="89" font-size="11.5" fill="#57606a">stdin / stdout</text>
+        <rect x="508" y="52" width="146" height="48" rx="8" fill="#ffffff" stroke="#2f5fd0" stroke-width="1.5"/>
+        <text x="581" y="72" font-weight="600">TypeScript SDK</text>
+        <text x="581" y="89" font-size="11.5" fill="#2f5fd0">Yuanjian 走这条</text>
+      </g>
+      <line x1="345" y1="116" x2="345" y2="150" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah)"/>
+      <!-- AgentSession -->
+      <rect x="20" y="152" width="650" height="108" rx="12" fill="#f1eafb" stroke="#d9c8ef"/>
+      <text x="36" y="174" font-size="13" font-weight="600" fill="#6b3fa0" font-family="Segoe UI, Microsoft YaHei, sans-serif">AgentSession · coding-agent · 一个会话的完整状态</text>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#1f2328" text-anchor="middle">
+        <rect x="40" y="186" width="140" height="56" rx="8" fill="#ffffff" stroke="#d9c8ef"/>
+        <text x="110" y="207">会话状态</text>
+        <text x="110" y="224" font-size="11" fill="#57606a">消息 · 队列 · 模型</text>
+        <rect x="196" y="186" width="140" height="56" rx="8" fill="#ffffff" stroke="#d9c8ef"/>
+        <text x="266" y="207">上下文装配</text>
+        <text x="266" y="224" font-size="11" fill="#57606a">系统提示 + 活跃分支</text>
+        <rect x="352" y="186" width="140" height="56" rx="8" fill="#ffffff" stroke="#d9c8ef"/>
+        <text x="422" y="207">工具注册表</text>
+        <text x="422" y="224" font-size="11" fill="#57606a">内置 / customTools</text>
+        <rect x="508" y="186" width="146" height="56" rx="8" fill="#ffffff" stroke="#d9c8ef"/>
+        <text x="581" y="207">事件订阅</text>
+        <text x="581" y="224" font-size="11" fill="#57606a">subscribe(event)</text>
+      </g>
+      <line x1="345" y1="260" x2="345" y2="294" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah)"/>
+      <!-- Agent loop -->
+      <rect x="20" y="296" width="650" height="100" rx="12" fill="#e6f4ec" stroke="#bfe0cd"/>
+      <text x="36" y="318" font-size="13" font-weight="600" fill="#1a7f4b" font-family="Segoe UI, Microsoft YaHei, sans-serif">Agent Loop · pi-agent-core · agent-loop.ts</text>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#1f2328" text-anchor="middle">
+        <rect x="40" y="330" width="188" height="48" rx="8" fill="#ffffff" stroke="#bfe0cd"/>
+        <text x="134" y="351">构建请求 · 流式接收</text>
+        <text x="134" y="367" font-size="11" fill="#57606a">文本增量 / tool call</text>
+        <rect x="240" y="330" width="188" height="48" rx="8" fill="#ffffff" stroke="#bfe0cd"/>
+        <text x="334" y="351">执行工具调用</text>
+        <text x="334" y="367" font-size="11" fill="#57606a">串行或并行</text>
+        <rect x="440" y="330" width="214" height="48" rx="8" fill="#ffffff" stroke="#bfe0cd"/>
+        <text x="547" y="351">追加结果 · 决定是否下一轮</text>
+        <text x="547" y="367" font-size="11" fill="#57606a">直到没有待办</text>
+      </g>
+      <line x1="345" y1="396" x2="345" y2="424" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah)"/>
+      <!-- pi-ai -->
+      <rect x="20" y="426" width="650" height="92" rx="12" fill="#fff3d1" stroke="#ecd9a0"/>
+      <text x="36" y="448" font-size="13" font-weight="600" fill="#9a6700" font-family="Segoe UI, Microsoft YaHei, sans-serif">pi-ai · 模型抽象层</text>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#1f2328" text-anchor="middle">
+        <rect x="40" y="460" width="188" height="44" rx="8" fill="#ffffff" stroke="#ecd9a0"/>
+        <text x="134" y="479">ModelRuntime · getModel</text>
+        <text x="134" y="494" font-size="11" fill="#57606a">模型目录与鉴权</text>
+        <rect x="240" y="460" width="188" height="44" rx="8" fill="#ffffff" stroke="#ecd9a0"/>
+        <text x="334" y="479">streamFn · Provider 适配</text>
+        <text x="334" y="494" font-size="11" fill="#57606a">OpenAI / Anthropic / …</text>
+        <rect x="440" y="460" width="214" height="44" rx="8" fill="#ffffff" stroke="#ecd9a0"/>
+        <text x="547" y="479">消息 / 工具类型 / EventStream</text>
+        <text x="547" y="494" font-size="11" fill="#57606a">只在调用边界转成 LLM 消息</text>
+      </g>
+      <line x1="345" y1="518" x2="345" y2="546" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah)"/>
+      <rect x="235" y="548" width="220" height="44" rx="10" fill="#ffffff" stroke="#d8dee4"/>
+      <text x="345" y="568" font-size="13" fill="#1f2328" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif">上游 LLM 服务</text>
+      <text x="345" y="584" font-size="11" fill="#57606a" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif">Yuanjian 中这里是本机 ModelProxy</text>
+      <!-- 右侧模块 -->
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#1f2328">
+        <rect x="706" y="152" width="174" height="92" rx="10" fill="#ffffff" stroke="#d8dee4"/>
+        <text x="720" y="176" font-weight="600">SessionManager</text>
+        <text x="720" y="195" font-size="11.5" fill="#57606a">会话树 · JSONL 持久化</text>
+        <text x="720" y="212" font-size="11.5" fill="#57606a">活跃分支 / 压缩</text>
+        <text x="720" y="229" font-size="11.5" fill="#57606a">create / open / inMemory</text>
+
+        <rect x="706" y="262" width="174" height="92" rx="10" fill="#ffffff" stroke="#d8dee4"/>
+        <text x="720" y="286" font-weight="600">ResourceLoader</text>
+        <text x="720" y="305" font-size="11.5" fill="#57606a">扩展 / 技能 / 提示词</text>
+        <text x="720" y="322" font-size="11.5" fill="#57606a">主题 / AGENTS 文件</text>
+        <text x="720" y="339" font-size="11.5" fill="#57606a">Yuanjian 传全空实现</text>
+
+        <rect x="706" y="372" width="174" height="92" rx="10" fill="#ffffff" stroke="#d8dee4"/>
+        <text x="720" y="396" font-weight="600">SettingsManager</text>
+        <text x="720" y="415" font-size="11.5" fill="#57606a">压缩 / 重试 / 默认工具</text>
+        <text x="720" y="432" font-size="11.5" fill="#57606a">可用 inMemory 覆盖</text>
+        <text x="720" y="449" font-size="11.5" fill="#57606a">不读写用户设置文件</text>
+      </g>
+      <g stroke="#57606a" stroke-width="1" stroke-dasharray="4 4" fill="none">
+        <line x1="670" y1="198" x2="706" y2="198"/>
+        <line x1="670" y1="308" x2="706" y2="308"/>
+        <line x1="670" y1="418" x2="706" y2="418"/>
+      </g>
+    </svg>
+    <div class="cap">图 1 · Pi 的分层结构。虚线表示“被 AgentSession 持有、按需读取”，不在每次请求的主链路上。</div>
+  </div>
+</section>
+
+<section id="s3">
+  <h2><span class="no">03</span>八个值得学的设计模式</h2>
+  <p class="sub">这些模式不只是“Pi 怎么写的”，也是 Yuanjian 能安全把它装进来的前提。</p>
+  <div class="grid g2">
+    <div class="pattern">
+      <h4><span class="tag b">模式 1</span>薄外壳 + 厚内核</h4>
+      <p>CLI、TUI、JSON、RPC、SDK 都只是“入口适配器”，真正干活的只有 AgentSession 和 Agent Loop。加一种交互方式，不用改循环。</p>
+      <p class="src">docs/how-pi-works.md → Interfaces</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag b">模式 2</span>观察者 / 事件流</h4>
+      <p>调用方 <code>session.subscribe(cb)</code> 订阅事件；内部用 <code>EventStream</code> 一边 push 一边消费。文本增量、工具执行、轮次结束都是事件，不靠轮询。</p>
+      <p class="src">agent-session.ts · subscribe · agent-loop.ts · emit</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag g">模式 3</span>追加日志 + 树形会话</h4>
+      <p>会话文件只追加不修改，每条记录带 <code>id</code> 和 <code>parentId</code>；分支、压缩都只是新增节点，历史永远可回溯。</p>
+      <p class="src">session-manager.ts · docs/how-pi-works.md → Sessions</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag g">模式 4</span>上下文是“投影”</h4>
+      <p>模型上下文不是存出来的，而是每次从活跃分支现算：活跃分支 → LLM 消息；压缩摘要替换旧消息；系统提示由基础指令 + 上下文文件拼成。</p>
+      <p class="src">how-pi-works.md → Context · compaction</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag a">模式 5</span>工具即数据</h4>
+      <p><code>ToolDefinition = { name, description, parameters, execute }</code>。谁都可以造工具，内置工具和自定义工具在循环眼里没有区别。</p>
+      <p class="src">sdk.ts · customTools · packages/coding-agent/src/core/tools</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag a">模式 6</span>依赖注入 / 可替换边界</h4>
+      <p><code>createAgentSession</code> 把模型运行时、会话管理、设置、资源加载、工具集全做成参数。不给就用默认发现，给了就完全听你的。</p>
+      <p class="src">sdk.ts · CreateAgentSessionOptions · examples/sdk/12-full-control.ts</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag v">模式 7</span>资源加载器抽象（端口与适配器）</h4>
+      <p><code>ResourceLoader</code> 是一组“取扩展、取技能、取提示词、取系统提示”的方法。默认实现会扫磁盘，自定义实现可以全返空——这就是切断项目内自动加载的开关。</p>
+      <p class="src">resource-loader.ts · 12-full-control.ts 第 36–49 行</p>
+    </div>
+    <div class="pattern">
+      <h4><span class="tag r">模式 8</span>插件即进程内代码（安全边界 = 进程）</h4>
+      <p>扩展是加载进 Pi 进程的 TypeScript 模块，拥有和进程一样的系统权限。Pi 只做到“项目信任后再加载”，所以真正隔离必须靠外层进程边界。</p>
+      <p class="src">docs/how-pi-works.md → Trust and permissions</p>
+    </div>
+  </div>
+  <div class="callout warn"><b>为什么模式 8 对 Yuanjian 最关键：</b>Pi 的扩展能直接读写文件、执行命令，靠 Pi 自己是拦不住的。Yuanjian 的做法是把 pi-runner 放进独立 Node 子进程，只传最小环境变量、用 Job Object 兜底回收，并且用空的 ResourceLoader 根本不给扩展加载机会。</div>
+</section>
+
+<section id="s4">
+  <h2><span class="no">04</span>一轮对话是怎么跑完的</h2>
+  <p class="sub">把图 1 的循环展开成时序，同时标出 Yuanjian 的每一帧对应哪一步。</p>
+  <div class="diagram">
+    <svg viewBox="0 0 900 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="一轮对话时序图">
+      <defs>
+        <marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M2 1L8 5L2 9" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#1f2328" text-anchor="middle">
+        <rect x="25" y="14" width="150" height="40" rx="8" fill="#eaf0fc" stroke="#c8d8f5"/>
+        <text x="100" y="39" font-weight="600">Go · piworker</text>
+        <rect x="225" y="14" width="150" height="40" rx="8" fill="#f1eafb" stroke="#d9c8ef"/>
+        <text x="300" y="39" font-weight="600">pi-runner</text>
+        <rect x="445" y="14" width="150" height="40" rx="8" fill="#e6f4ec" stroke="#bfe0cd"/>
+        <text x="520" y="39" font-weight="600">Pi SDK · AgentSession</text>
+        <rect x="665" y="14" width="150" height="40" rx="8" fill="#fff3d1" stroke="#ecd9a0"/>
+        <text x="740" y="39" font-weight="600">ModelProxy</text>
+      </g>
+      <g stroke="#b6bec7" stroke-width="1" stroke-dasharray="4 4">
+        <line x1="100" y1="54" x2="100" y2="520"/>
+        <line x1="300" y1="54" x2="300" y2="520"/>
+        <line x1="520" y1="54" x2="520" y2="520"/>
+        <line x1="740" y1="54" x2="740" y2="520"/>
+      </g>
+      <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11.5" fill="#1f2328">
+        <line x1="300" y1="78" x2="104" y2="78" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="200" y="72" text-anchor="middle">ready · sdk_version · pid</text>
+
+        <line x1="100" y1="112" x2="296" y2="112" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="198" y="106" text-anchor="middle">init · model / proxy_url / allowed_tools</text>
+
+        <line x1="300" y1="146" x2="516" y2="146" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="408" y="140" text-anchor="middle">createAgentSession(显式配置)</text>
+
+        <line x1="100" y1="188" x2="296" y2="188" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="198" y="182" text-anchor="middle">prompt · req_id · text</text>
+
+        <line x1="300" y1="222" x2="516" y2="222" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="408" y="216" text-anchor="middle">session.prompt(text)</text>
+
+        <line x1="520" y1="262" x2="736" y2="262" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="628" y="256" text-anchor="middle">POST /v1/&lt;run_token&gt;/…</text>
+
+        <line x1="740" y1="296" x2="524" y2="296" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="632" y="290" text-anchor="middle">SSE 流式响应（已记 sending）</text>
+
+        <line x1="520" y1="330" x2="304" y2="330" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="412" y="324" text-anchor="middle">message_update · text_delta</text>
+
+        <line x1="300" y1="360" x2="104" y2="360" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="202" y="354" text-anchor="middle">text_delta 帧</text>
+
+        <line x1="520" y1="398" x2="304" y2="398" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="412" y="392" text-anchor="middle">tool call → execute(params)</text>
+
+        <line x1="300" y1="428" x2="104" y2="428" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="202" y="422" text-anchor="middle">tool_call · call_id · tool · args</text>
+
+        <line x1="100" y1="460" x2="296" y2="460" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="198" y="454" text-anchor="middle">tool_result · ok · content（Go 已执行）</text>
+
+        <line x1="300" y1="490" x2="516" y2="490" stroke="#57606a" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text x="408" y="484" text-anchor="middle">Promise resolve → 工具结果</text>
+      </g>
+      <text x="520" y="520" font-size="11.5" fill="#57606a" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif">有工具结果就再来一轮，否则 turn_end / agent_end</text>
+    </svg>
+    <div class="cap">图 2 · 一次 prompt 的完整往返。模型请求不经过 Go，直接由 Pi SDK 发往本机 ModelProxy，账本与密钥都在代理里。</div>
+  </div>
+  <ol class="steps">
+    <li><b>入队：</b>用户消息被追加到活跃分支末尾（<code>session.prompt</code>）。</li>
+    <li><b>装配请求：</b>系统提示 + 活跃分支转成的 LLM 消息 + 工具定义 + 模型设置，一起交给 provider 流式请求。</li>
+    <li><b>流式接收：</b>assistant 消息里可能有文本，也可能有 <code>toolCall</code> 块；文本增量通过 <code>message_update</code> 事件实时发出。</li>
+    <li><b>执行工具：</b>循环按配置串行或并行执行每个工具调用，结果写回分支。</li>
+    <li><b>决定下一轮：</b>只要有工具结果或排队消息，就再发一次模型请求；否则本轮结束，发 <code>turn_end</code>，run 结束发 <code>agent_end</code>。</li>
+  </ol>
+  <div class="callout"><b>三个控制语义：</b><code>steer()</code> 插到当前 assistant 轮次和工具调用之后；<code>followUp()</code> 等当前 run 全部干完再进入；<code>abort()</code> 立刻中止当前 run。Yuanjian 的 <code>cancel</code> 帧对应 <code>session.abort()</code>。</div>
+</section>
+
+<section id="s5">
+  <h2><span class="no">05</span>会话是一棵只追加的树</h2>
+  <p class="sub">这是 Pi 最优雅的设计，也是“分支对话”“压缩上下文”能同时成立的原因。</p>
+  <div class="diagram">
+    <svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pi 会话树示意图">
+      <g font-family="Consolas, Microsoft YaHei, monospace" font-size="12" text-anchor="middle">
+        <g>
+          <rect x="24" y="112" width="86" height="46" rx="8" fill="#ffffff" stroke="#d8dee4"/>
+          <text x="67" y="131" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600">e1</text>
+          <text x="67" y="148" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#57606a">会话头</text>
+        </g>
+        <g>
+          <rect x="140" y="112" width="86" height="46" rx="8" fill="#ffffff" stroke="#d8dee4"/>
+          <text x="183" y="131" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600">e2</text>
+          <text x="183" y="148" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#57606a">user 消息</text>
+        </g>
+        <g>
+          <rect x="262" y="40" width="92" height="46" rx="8" fill="#ffffff" stroke="#d8dee4"/>
+          <text x="308" y="59" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600">e3</text>
+          <text x="308" y="76" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#57606a">assistant</text>
+        </g>
+        <g>
+          <rect x="384" y="40" width="92" height="46" rx="8" fill="#ffffff" stroke="#d8dee4"/>
+          <text x="430" y="59" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600">e4</text>
+          <text x="430" y="76" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#57606a">tool result</text>
+        </g>
+        <g>
+          <rect x="506" y="40" width="96" height="46" rx="8" fill="#e6f4ec" stroke="#1a7f4b" stroke-width="1.5"/>
+          <text x="554" y="59" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600" fill="#1a7f4b">e5 ★</text>
+          <text x="554" y="76" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#1a7f4b">assistant</text>
+        </g>
+        <g>
+          <rect x="640" y="40" width="120" height="46" rx="8" fill="#fff3d1" stroke="#ecd9a0"/>
+          <text x="700" y="59" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600">e6 compaction</text>
+          <text x="700" y="76" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#9a6700">摘要节点</text>
+        </g>
+        <g>
+          <rect x="262" y="196" width="120" height="46" rx="8" fill="#f6f8fa" stroke="#b6bec7" stroke-dasharray="4 3"/>
+          <text x="322" y="215" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-weight="600" fill="#57606a">e7 旧分支</text>
+          <text x="322" y="232" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#57606a">保留，不进上下文</text>
+        </g>
+      </g>
+      <g stroke="#b6bec7" stroke-width="1.5" fill="none">
+        <line x1="110" y1="135" x2="140" y2="135"/>
+        <path d="M226 128 C 244 128, 244 63, 262 63"/>
+        <line x1="354" y1="63" x2="384" y2="63"/>
+        <line x1="476" y1="63" x2="506" y2="63"/>
+        <line x1="602" y1="63" x2="640" y2="63"/>
+        <path d="M226 142 C 244 142, 244 219, 262 219" stroke-dasharray="4 3"/>
+      </g>
+      <g stroke="#1a7f4b" stroke-width="2" fill="none">
+        <path d="M226 128 C 244 128, 244 63, 262 63"/>
+        <line x1="354" y1="63" x2="384" y2="63"/>
+        <line x1="476" y1="63" x2="506" y2="63"/>
+      </g>
+      <text x="620" y="170" font-size="12" fill="#57606a" font-family="Segoe UI, Microsoft YaHei, sans-serif">绿色粗线 = 当前活跃分支（从叶子 e5 往上回溯）</text>
+      <text x="620" y="190" font-size="12" fill="#57606a" font-family="Segoe UI, Microsoft YaHei, sans-serif">分支、压缩都只是追加新节点，旧记录永不删除</text>
+    </svg>
+    <div class="cap">图 3 · 会话树。e5 是当前叶子，从 e1 → e2 → e3 → e4 → e5 就是下一次模型请求的历史；e7 是另一条被放弃的分支。</div>
+  </div>
+  <p>落盘格式是 JSONL，每行一条 entry，类似：</p>
+<pre><code>{"type":"message","id":"e2","parentId":"e1","role":"user","content":"帮我看看 parser.c 第 42 行"}
+{"type":"message","id":"e3","parentId":"e2","role":"assistant","content":[{"type":"toolCall","name":"read_code_slice","arguments":{...}}]}
+{"type":"message","id":"e4","parentId":"e3","role":"toolResult","content":"..."}
+{"type":"message","id":"e5","parentId":"e4","role":"assistant","content":"第 42 行存在越界读……"}
+{"type":"compaction","id":"e6","parentId":"e5","summary":"……"}</code></pre>
+  <ul>
+    <li><b>为什么用树而不是数组：</b>分支对话不需要复制整份历史，只要从某个旧节点继续追加，就自然多出一条分支；切换分支只是移动“当前叶子”指针。</li>
+    <li><b>压缩不丢历史：</b>上下文超长时，插入一条 summary entry，后续请求从 summary 之后算起；原始消息还在文件里，可回溯、可审计。</li>
+    <li><b>对 Yuanjian 的意义：</b>双模式各自独立会话文件（<code>sessions/&lt;session_id&gt;.jsonl</code>），切换模式零模型开销；压缩、分支能力可以直接复用，不需要自己实现。</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2><span class="no">06</span>工具与收口：<code>createAgentSession</code> 的开关</h2>
+  <p class="sub">这是 Yuanjian 接入 Pi 时真正要按的按钮，全部来自 <code>sdk.ts</code> 的 <code>CreateAgentSessionOptions</code>。</p>
+  <table>
+    <tr><th>选项</th><th>作用</th><th>Yuanjian 怎么用</th></tr>
+    <tr><td><code>model</code> / <code>modelRuntime</code></td><td>用哪个模型、从哪拿鉴权</td><td>模型 <code>baseUrl</code> 指向本机 <code>proxy_url</code>；API Key 填占位符（如 <code>yj-placeholder</code>）</td></tr>
+    <tr><td><code>resourceLoader</code></td><td>扩展、技能、提示词、主题、AGENTS 文件的来源</td><td>传一个全部返回空数组的实现（照抄 <code>12-full-control.ts</code>）</td></tr>
+    <tr><td><code>sessionManager</code></td><td>会话历史存哪</td><td><code>SessionManager.open(pi_session_file)</code>，落在会话独立目录</td></tr>
+    <tr><td><code>settingsManager</code></td><td>压缩、重试、默认工具等设置</td><td><code>SettingsManager.inMemory({...})</code>，不读用户全局设置</td></tr>
+    <tr><td><code>tools</code> / <code>noTools</code> / <code>excludeTools</code></td><td>启用哪些内置工具</td><td>清空内置工具（<code>tools: []</code> 或 <code>noTools: "builtin"</code>），最终以 <code>session.getActiveToolNames()</code> 实测为准</td></tr>
+    <tr><td><code>customTools</code></td><td>直接注册自定义工具定义数组</td><td>把 <code>init.allowed_tools</code> 逐个包成代理工具，<code>execute</code> 只做 JSONL 往返</td></tr>
+    <tr><td><code>thinkingLevel</code></td><td>推理强度</td><td>按角色设定，例如 Hunter 用 <code>off</code> 或按模型能力调整</td></tr>
+  </table>
+
+  <div class="callout fix"><b>勘误（相对上一节口述）：</b>之前说“自定义工具只能通过扩展的 <code>pi.registerTool()</code> 注册”不准确。<code>sdk.ts</code> 第 94 行明确有 <code>customTools?: ToolDefinition[]</code>，可直接传给 <code>createAgentSession</code>；两种方式都可行，<code>customTools</code> 更直接，S1-04 优先用它。</div>
+
+  <h3>一个最小的受控会话长这样</h3>
+<pre><code>import { getModel } from "@earendil-works/pi-ai/compat";
+import {
+  createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
+  type ResourceLoader, type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+
+// 1) 资源加载器全部返回空：不给项目目录 .pi/ 任何加载机会
+const resourceLoader: ResourceLoader = {
+  getExtensions: () =&gt; ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
+  getSkills:     () =&gt; ({ skills: [], diagnostics: [] }),
+  getPrompts:    () =&gt; ({ prompts: [], diagnostics: [] }),
+  getThemes:     () =&gt; ({ themes: [], diagnostics: [] }),
+  getAgentsFiles:() =&gt; ({ agentsFiles: [] }),
+  getSystemPrompt: () =&gt; systemPrompt,
+  getSystemPromptSource: () =&gt; undefined,
+  getAppendSystemPrompt: () =&gt; [],
+  getAppendSystemPromptSources: () =&gt; [],
+  extendResources: () =&gt; {},
+  reload: async () =&gt; {},
+};
+
+// 2) 模型指向本机 ModelProxy，Key 只填占位符
+const runtime = await ModelRuntime.create({ authPath, modelsPath });
+await runtime.setRuntimeApiKey(provider, "yj-placeholder");
+const base = getModel(provider, modelId);
+if (!base) throw new Error("model not found");
+const model = { ...base, baseUrl: proxyUrl };
+
+// 3) 代理工具：execute 不碰磁盘，只把调用发回 Go 并等结果
+const proxyTools: ToolDefinition[] = allowedTools.map((name) =&gt; ({
+  name,
+  label: name,
+  description: toolDescriptions[name] ?? name,
+  parameters: toolSchemas[name],
+  execute: async (_callId, params, _signal) =&gt; {
+    const text = await callGoTool(name, params); // 发 tool_call，等 tool_result
+    return { content: [{ type: "text", text }], details: {} };
+  },
+}));
+
+const { session } = await createAgentSession({
+  cwd: sessionDir,
+  agentDir: sessionDir,
+  model,
+  modelRuntime: runtime,
+  thinkingLevel: "off",
+  resourceLoader,
+  settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
+  sessionManager: SessionManager.open(piSessionFile),
+  tools: [],          // 内置 read / write / edit / bash 全部不启用
+  customTools: proxyTools,
+});</code></pre>
+  <div class="callout"><b>开工第一步：</b>先按 1.10.0 的实际类型声明核对 <code>ToolDefinition</code> 的 <code>execute</code> 签名与 <code>parameters</code> 类型（示例里用的是 TypeBox <code>Type.Object</code>）；签名以 <code>node_modules/@earendil-works/pi-coding-agent</code> 里的 <code>.d.ts</code> 为准，别照抄旧例子。</div>
+</section>
+
+<section id="s7">
+  <h2><span class="no">07</span>Yuanjian 如何把 Pi 装进自己的系统</h2>
+  <p class="sub">Pi 负责“想”，Go 负责“管”。两边通过 S1-04 的 v=1 JSONL 协议对接，边界非常清楚。</p>
+  <table>
+    <tr><th>Pi 概念</th><th>在 Yuanjian 里变成</th><th>落点</th></tr>
+    <tr><td>AgentSession</td><td>一次会话 = 一个 pi-runner 进程 + 一个 <code>sessions/&lt;id&gt;.jsonl</code></td><td>S1-04 / S1-05</td></tr>
+    <tr><td><code>session.prompt()</code></td><td>Go 发 <code>prompt</code> 帧；流式事件回传 <code>text_delta</code> / <code>turn_end</code></td><td>pi-runner/index.ts</td></tr>
+    <tr><td><code>ToolDefinition.execute</code></td><td>发 <code>tool_call</code> 帧 → Go 校验权限并执行 → 回 <code>tool_result</code></td><td>pi-runner/bridge-tools.ts + Go 工具路由</td></tr>
+    <tr><td><code>session.abort()</code></td><td><code>cancel</code> 帧；同时 reject 所有挂起的工具 Promise</td><td>pi-runner/index.ts</td></tr>
+    <tr><td><code>session.dispose()</code></td><td><code>shutdown</code> 帧或 stdin EOF 后退出码 0</td><td>pi-runner/index.ts</td></tr>
+    <tr><td>Provider 的 API Key</td><td>不存在于 pi-runner，只在 ModelProxy 里；Pi 只看到 <code>proxy_url</code> 和占位符</td><td>internal/modelproxy</td></tr>
+    <tr><td>扩展 / 技能 / .pi 目录</td><td>资源加载器全空，项目目录里的任何脚本都不会被加载</td><td>S1-04 安全收口</td></tr>
+    <tr><td>进程权限</td><td>独立 Node 子进程 + 最小环境变量 + Windows Job Object 兜底回收</td><td>S1-05</td></tr>
+  </table>
+
+  <h3>边界口诀</h3>
+  <div class="grid g3">
+    <div class="tile">
+      <div class="k">Go 管</div>
+      <div class="t">权限、进程、账本、密钥</div>
+      <div class="d">校验路径与 <code>revision</code>、拉起/回收子进程、ModelProxy 记账熔断、DPAPI 金库。</div>
+    </div>
+    <div class="tile">
+      <div class="k">pi-runner 管</div>
+      <div class="t">翻译，不管执行</div>
+      <div class="d">帧 ↔ SDK 调用；工具执行函数只转发；不碰文件、不跑命令、不存 Key。</div>
+    </div>
+    <div class="tile">
+      <div class="k">Pi SDK 管</div>
+      <div class="t">思考与编排</div>
+      <div class="d">Agent 循环、上下文装配、会话树、压缩、事件流。它是唯一的在线 Agent 内核。</div>
+    </div>
+  </div>
+
+  <div class="callout key"><b>和 S1-03 接上的地方：</b>图 2 里 Pi SDK 发出的 <code>POST /v1/&lt;run_token&gt;/…</code> 就是 S1-03 的 <code>ModelProxy</code>。S1-03 负责验 token、查限额、记 <code>model_calls</code>、注入真实 Key；S1-04 的 <code>init.proxy_url</code> 就填 S1-03 <code>RegisterRun</code> 返回的那个地址。两块代码在这里汇合。</div>
+</section>
+
+<section id="s8">
+  <h2><span class="no">08</span>安全收口对照表</h2>
+  <p class="sub">Pi 的默认行为是“方便开发者”，Yuanjian 的需求是“受控执行”，所以每一条默认能力都要对应一个收口动作。</p>
+  <table>
+    <tr><th>能力</th><th>Pi 默认</th><th>Yuanjian 收口</th><th>为什么</th></tr>
+    <tr><td>内置工具</td><td>启用 <code>read / bash / edit / write</code></td><td>清空内置，只注册代理工具</td><td>所有读写必须经 Go 校验授权与 <code>revision</code></td></tr>
+    <tr><td>项目扩展</td><td>信任项目后从 <code>.pi/</code> 加载扩展</td><td>资源加载器全空</td><td>项目目录可能不可信，禁止自动加载可执行扩展</td></tr>
+    <tr><td>API Key</td><td>从环境变量或 auth 文件读</td><td>只给占位符，真实 Key 在 ModelProxy</td><td>Key 不能进入子进程、会话、数据库、日志</td></tr>
+    <tr><td>模型端点</td><td>直连供应商</td><td>baseUrl 指向本机回环代理</td><td>统一记账、熔断、防重发</td></tr>
+    <tr><td>进程生命周期</td><td>用户手动退出</td><td>EOF 自退 + Job Object 杀进程树</td><td>主进程崩溃不留僵尸子进程</td></tr>
+    <tr><td>输出通道</td><td>控制台可混打日志</td><td>stdout 只走协议帧，日志进 stderr</td><td>JSONL 一行脏了整条链路就解析失败</td></tr>
+  </table>
+</section>
+
+<section id="s9">
+  <h2><span class="no">09</span>源码阅读路线（建议按顺序）</h2>
+  <p class="sub">都在 <code>openCode/pi/</code> 下，只读参考，不进构建。每读一个文件先问自己“它属于哪一层”。</p>
+  <ol>
+    <li><code>packages/coding-agent/docs/how-pi-works.md</code> —— 先建立循环、上下文、会话、扩展的全局图景，10 分钟。</li>
+    <li><code>packages/coding-agent/docs/sdk.md</code> —— 看清 <code>createAgentSession</code> 的可注入边界与 <code>subscribe</code> 事件模型。</li>
+    <li><code>packages/coding-agent/examples/sdk/12-full-control.ts</code> —— 对照 <code>ResourceLoader</code> 的空实现和显式配置写法。</li>
+    <li><code>packages/coding-agent/src/core/sdk.ts</code>（第 55–130 行）—— 逐个字段读 <code>tools / noTools / excludeTools / customTools</code> 的语义注释。</li>
+    <li><code>packages/agent/src/agent-loop.ts</code>（第 180–300 行）—— 看 <code>while(true)</code> 里的 turn 循环与 <code>turn_end</code> 事件。</li>
+    <li><code>packages/coding-agent/src/core/session-manager.ts</code> —— 只看 <code>create / open / inMemory</code> 三个入口和树节点结构。</li>
+    <li><code>packages/coding-agent/src/core/resource-loader.ts</code> —— 对照 <code>ResourceLoader</code> 接口的每个方法，确认空实现不会漏掉某个入口。</li>
+  </ol>
+</section>
+
+<section id="s10">
+  <h2><span class="no">10</span>自测题</h2>
+  <p class="sub">能用自己的话答上来，这页就算学完了。</p>
+  <details>
+    <summary>1. 为什么说“加一种交互方式不用改循环”？</summary>
+    <p>因为 CLI、TUI、Print、JSON、RPC、SDK 都只是入口适配器，最终都调用同一个 AgentSession 与 Agent Loop；循环不关心输入从哪来、事件给谁看。</p>
+  </details>
+  <details>
+    <summary>2. 压缩（compaction）之后，旧消息去哪了？</summary>
+    <p>还在 JSONL 会话树里，一条都不会删。压缩只是插入一条 summary entry，后续模型请求从摘要开始算，旧消息不再进入上下文但可回溯。</p>
+  </details>
+  <details>
+    <summary>3. 如果 <code>resourceLoader</code> 用默认实现，会有什么风险？</summary>
+    <p>默认实现会扫描 <code>~/.pi</code> 和项目 <code>.pi/</code> 并加载扩展、技能、提示词，甚至 <code>AGENTS.md</code>。这些是进程内可执行代码，项目目录不可信时等于把任意代码放进 Pi 进程，所以必须传全空实现。</p>
+  </details>
+  <details>
+    <summary>4. 工具调用的“阻塞等待”在 pi-runner 里是怎么实现的？</summary>
+    <p><code>execute()</code> 返回一个 Promise，按 <code>call_id</code> 存进 Map 并发送 <code>tool_call</code> 帧；Go 回 <code>tool_result</code> 时按 <code>call_id</code> 找到并 resolve。收到 <code>cancel</code> 或会话结束时，要把所有挂起的 Promise reject，否则永远挂住。</p>
+  </details>
+  <details>
+    <summary>5. 为什么 Pi SDK 的模型请求不经过 Go，而是直接打到 ModelProxy？</summary>
+    <p>Go 只需要管住“入口”和“金库”：ModelProxy 是唯一持有真实 Key 的地方，也是记账、熔断、防重发的关口。Pi 拿到的只是带 <code>run_token</code> 的回环地址，请求直接由 Pi 进程发往代理，少一跳转发，同时安全边界不变。</p>
+  </details>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    Yuanjian · docs/study · Pi 核心架构与设计模式 · 参考源码仅用于阅读，不参与构建与分发。
+  </div>
+</footer>
+
+</body>
+</html>
