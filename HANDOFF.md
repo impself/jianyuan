@@ -20,6 +20,14 @@
 3. 编写 `pi-runner/`（锁定 `@earendil-works/pi-coding-agent@1.10.0`），打通 Go ↔ `pi-runner` 双向 JSONL、禁用内置直连工具与本机回环 `ModelProxy`；
 4. 验证：冷启动打开窗口 → 发送真实对话 → 观察代理工具调用与 `model_calls` 记录 → 关闭窗口确认零残留子进程。
 
+## 本地配置与密钥（`.env`）
+
+需要本机配置的测试（目前是 `S1-05` 的真实模型端到端验收，构建标签 `real_llm`）读取仓库根目录的 `.env`：
+
+1. `Copy-Item .env.example .env` 后填写。`.env` 已被 Git 忽略，绝不提交；进程环境变量里的同名变量优先。
+2. **密钥不写进 `.env`**：API Key 只在当前终端会话里用 `$env:YUANJIAN_REAL_LLM_API_KEY` 临时设置一次，测试会用 DPAPI 加密存入 `%LOCALAPPDATA%\yuanjian\real-llm\`，之后不再需要。不要用 `setx` 永久化。
+3. `.env` 里出现 API Key 时测试直接失败；配置不齐时测试跳过，跳过不算通过。
+
 ## 单项交付登记模板
 
 | 字段 | 必填内容 |

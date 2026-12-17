@@ -36,3 +36,4 @@
 | 开发阶段、通过条件与实测进度 | [完整开发计划](docs/outputs/完整开发计划.md) · [验收状态](docs/PROGRESS.md) |
 | 开源参考源码索引（仅供阅读，不参与构建） | [源码参考](docs/源码参考.md) · [openCode 清单](openCode/README.md) |
 | 工程协作规范与交接模板 | [AGENTS.md](AGENTS.md) · [HANDOFF.md](HANDOFF.md) |
+| 本地开发配置模板（`.env` 已被 Git 忽略；密钥只进 DPAPI 密钥库，不落明文） | [.env.example](.env.example) |
