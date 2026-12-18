@@ -341,6 +341,51 @@ func TestResolveSafePath_LinksCannotEscape(t *testing.T) {
 	})
 }
 
+func TestRegisteredRootChangeDeniesScanAndRead(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t)
+	root := filepath.Join(t.TempDir(), "registered")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scope := newScope(t, root, nil, nil)
+	project := &store.Project{RootPath: scope.RootPath(), Name: "registered"}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateProject(ctx, tx, project) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateRevision(ctx, db, project); err != nil {
+		t.Fatalf("scan registered directory: %v", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	makeJunction(t, root, t.TempDir())
+
+	if _, err := ScopeOf(project); !errors.Is(err, ErrRootChanged) {
+		t.Errorf("reopening registered scope = %v, want ErrRootChanged", err)
+	}
+	if rev, err := CreateRevision(ctx, db, project); rev != nil || !errors.Is(err, ErrRootChanged) {
+		t.Errorf("refresh with changed root = (%v, %v), want no revision and ErrRootChanged", rev, err)
+	}
+	if manifest, err := scan(ctx, scope); manifest != nil || !errors.Is(err, ErrRootChanged) {
+		t.Errorf("scan from existing scope = (%v, %v), want no manifest and ErrRootChanged", manifest, err)
+	}
+	if entries, err := ListAllowedDir(scope, "."); entries != nil || !errors.Is(err, ErrRootChanged) {
+		t.Errorf("list from existing scope = (%v, %v), want no entries and ErrRootChanged", entries, err)
+	}
+	if content, _, err := ReadAllowedSlice(scope, "notes.txt", 0, 0); content != "" || !errors.Is(err, ErrRootChanged) {
+		t.Errorf("read from existing scope = (%q, %v), want no content and ErrRootChanged", content, err)
+	}
+	var revisions, artifacts int
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM revisions), (SELECT COUNT(*) FROM artifacts)`).Scan(&revisions, &artifacts); err != nil {
+		t.Fatal(err)
+	}
+	if revisions != 1 || artifacts != 1 {
+		t.Fatalf("denied scan changed the database: revisions=%d artifacts=%d, want one each", revisions, artifacts)
+	}
+	t.Log("registered root change denied new and existing scopes; revisions=1 artifacts=1")
+}
+
 func TestListAllowedDir(t *testing.T) {
 	root, _ := seedProject(t)
 	scope := newScope(t, root, nil, nil)
@@ -532,6 +577,56 @@ func TestCreateRevision(t *testing.T) {
 			}
 		}
 	})
+}
+
+// 分支与提交号是展示用的附加信息：读得到就记进版本，读不到也不能拖垮扫描。
+func TestCreateRevisionGitState(t *testing.T) {
+	// createRevision 登记一个以 root 为根目录的项目并生成版本快照。
+	createRevision := func(t *testing.T, root string) *store.Revision {
+		t.Helper()
+		db := openTestDB(t)
+		ctx := t.Context()
+		project := &store.Project{RootPath: root, Name: "git"}
+		if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateProject(ctx, tx, project) }); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		revision, err := CreateRevision(ctx, db, project)
+		if err != nil {
+			t.Fatalf("CreateRevision: %v", err)
+		}
+		if files := readManifest(t, db, revision); len(files) != 1 || files[0].Path != "hello.txt" {
+			t.Fatalf("manifest = %+v, want only hello.txt", files)
+		}
+		return revision
+	}
+
+	t.Run("records the branch and commit of a real repository", func(t *testing.T) {
+		root := t.TempDir()
+		writeFileAt(t, root, "hello.txt", "hello\n")
+		want := initGitRepo(t, root)
+		revision := createRevision(t, root)
+		if revision.GitBranch == nil || *revision.GitBranch != "main" || revision.CommitOID == nil || *revision.CommitOID != want {
+			t.Fatalf("git state = (%v, %v), want (main, %s)", revision.GitBranch, revision.CommitOID, want)
+		}
+	})
+
+	for name, arrange := range map[string]func(t *testing.T, root string){
+		"pointer without a target": func(t *testing.T, root string) {
+			writeFileAt(t, root, ".git", "not a gitdir pointer\n")
+		},
+		"HEAD that is not a commit": func(t *testing.T, root string) {
+			writeFileAt(t, root, ".git/HEAD", "garbage\n")
+		},
+	} {
+		t.Run("keeps scanning when .git cannot be read: "+name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFileAt(t, root, "hello.txt", "hello\n")
+			arrange(t, root)
+			if revision := createRevision(t, root); revision.GitBranch != nil || revision.CommitOID != nil {
+				t.Errorf("unreadable .git still produced git state: %v %v", revision.GitBranch, revision.CommitOID)
+			}
+		})
+	}
 }
 
 func readManifest(t *testing.T, db *store.DB, revision *store.Revision) []FileManifest {

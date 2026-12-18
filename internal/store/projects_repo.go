@@ -160,7 +160,9 @@ func (d *DB) GetProject(ctx context.Context, projectID string) (*Project, error)
 }
 
 func (d *DB) ListRecentProjects(ctx context.Context) ([]*Project, error) {
-	rows, err := d.ReadDB().QueryContext(ctx, `SELECT `+projectColumns+` FROM projects ORDER BY updated_at DESC, project_id DESC`)
+	rows, err := d.ReadDB().QueryContext(ctx, `SELECT `+projectColumns+` FROM projects
+		WHERE EXISTS (SELECT 1 FROM revisions WHERE revisions.project_id = projects.project_id)
+		ORDER BY updated_at DESC, project_id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +311,22 @@ func (d *DB) ListRevisions(ctx context.Context, projectID string) ([]*Revision, 
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// LatestRevision 返回项目最近创建的版本快照；还没有快照时返回 ErrNotFound。
+func (d *DB) LatestRevision(ctx context.Context, projectID string) (*Revision, error) {
+	r := &Revision{}
+	err := d.ReadDB().QueryRowContext(ctx, `SELECT `+revisionColumns+`
+		FROM revisions WHERE project_id = ? ORDER BY created_at DESC, revision_id DESC LIMIT 1`, projectID).
+		Scan(&r.RevisionID, &r.ProjectID, &r.BaseRevisionID, &r.GitBranch, &r.CommitOID,
+			&r.ManifestHash, &r.ManifestArtID, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: latest revision of project %s", ErrNotFound, projectID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: scan latest revision: %w", err)
+	}
+	return r, nil
 }
 
 // DeleteRevision 删除一个版本快照（级联删除其 symbols 与 symbol_edges）。

@@ -966,6 +966,10 @@ func TestSpawn_FailsCleanlyWhenRunnerNeverBecomesReady(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Spawn error = %v, want it to mention %q", err, tc.want)
 			}
+			// 启动超时要带上进程用掉的 CPU 时间：它能把“没跑起来”和“跑得慢”区分开。
+			if tc.timeout > 0 && !strings.Contains(err.Error(), "runner CPU time ") {
+				t.Errorf("startup timeout must report the runner's CPU time: %v", err)
+			}
 			if pid := parsePID(t, err.Error()); pidAlive(pid) {
 				t.Errorf("runner pid %d survived a failed Spawn", pid)
 			}

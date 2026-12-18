@@ -25,8 +25,8 @@
 | `S1-03` | Windows DPAPI 密钥托管 + 回环 `ModelProxy` 轻量账本与 `httptest` 故障单测 | ~450 行 | `S1-02` | [S1-03](S1-03.md) | **`done`** |
 | `S1-04` | `pi-runner` 薄壳（TypeScript 锁定 Pi SDK 1.10.0、禁用内置工具、JSONL 桥接） | ~350 行 | `S1-02` | [S1-04](S1-04.md) | **`done`** |
 | `S1-05` | Go `piworker` 进程管理（JobObject 防僵尸、JSONL 路由）+ **真实模型端到端验收** | ~450 行 | `S1-03`, `S1-04` | [S1-05](S1-05.md) | `ready` |
-| `S1-06` | 工作区扫描/路径防逃逸（`workspace/`）+ Go 应用层 Service 与回环 SSE | ~500 行 | `S1-05` | [S1-06](S1-06.md) | `ready` |
-| `S1-07` | Wails v3 桌面壳 + React 19 双模式最小对话界面（打开目录/双草稿/流式回复） | ~550 行 | `S1-06` | [S1-07](S1-07.md) | `ready` |
+| `S1-06` | 工作区扫描/路径防逃逸（`workspace/`）+ Go 应用层 Service 与回环 SSE | ~500 行 | `S1-05` | [S1-06](S1-06.md) | **`done`** |
+| `S1-07` | Wails v3 桌面壳 + React 19 双模式最小对话界面（打开目录/双草稿/流式回复） | ~550 行 | `S1-06` | [S1-07](S1-07.md) | **`待验收`** |
 
 ---
 

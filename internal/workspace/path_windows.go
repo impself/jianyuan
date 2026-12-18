@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -32,6 +34,30 @@ func canonicalPath(name string) (string, error) {
 		return "", err
 	}
 	defer syscall.CloseHandle(handle)
+	return pathByHandle(handle)
+}
+
+// openRoot 核对实际打开的目录句柄，防止根路径在构造 Scope 后改变指向。
+func (s Scope) openRoot() (*os.Root, error) {
+	root, err := os.OpenRoot(s.real)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	actual, err := pathByHandle(syscall.Handle(dir.Fd()))
+	if err := errors.Join(err, dir.Close()); err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	if actual != s.real {
+		return nil, errors.Join(ErrRootChanged, root.Close())
+	}
+	return root, nil
+}
+
+func pathByHandle(handle syscall.Handle) (string, error) {
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {
 		n, _, callErr := getFinalPathName.Call(uintptr(handle), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)

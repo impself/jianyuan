@@ -215,7 +215,9 @@ func Spawn(ctx context.Context, cfg SpawnConfig, db *store.DB, tools ToolHandler
 	case <-w.exited:
 		return fail(fmt.Errorf("piworker: runner exited before ready: %v\nstderr: %s", w.ExitError(), w.stderr))
 	case <-time.After(cfg.StartupTimeout):
-		return fail(fmt.Errorf("piworker: no ready frame within %s\nstderr: %s", cfg.StartupTimeout, w.stderr))
+		_, err := fail(fmt.Errorf("piworker: no ready frame within %s", cfg.StartupTimeout))
+		// 进程用掉的 CPU 时间能区分“根本没跑起来”（例如被安全软件拦在创建阶段）和“跑起来了但很慢”。
+		return nil, fmt.Errorf("%w (runner CPU time %s)\nstderr: %s", err, cpuTime(w.cmd.ProcessState), w.stderr)
 	}
 	// init 没有确认帧：失败会以 EventError 异步上报，随后第一轮 prompt 拿到 NOT_INITIALIZED。
 	err = w.send(initFrame{
@@ -329,6 +331,14 @@ func (w *Worker) teardown() error {
 	<-w.exited
 	w.wg.Wait()
 	return errors.Join(err, w.job.close())
+}
+
+// cpuTime 汇报已退出的 runner 一共用掉的 CPU 时间；拿不到进程状态时如实说明。
+func cpuTime(state *os.ProcessState) string {
+	if state == nil {
+		return "unknown"
+	}
+	return (state.UserTime() + state.SystemTime()).Round(time.Millisecond).String()
 }
 
 // send 串行写入一帧。进程退出后再写只会得到 ErrRunnerExited，不会 panic。

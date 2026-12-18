@@ -1,6 +1,13 @@
 openCode/
 .workbuddy/
 
+# 桌面构建产物与前端依赖（frontend/dist/.gitkeep 要保留：Go 的 embed 需要它才能在没有前端产物时编译）
+bin/
+.task/
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+
 # 本地配置与密钥：永不提交（模板见 .env.example）
 .env
 .env.*

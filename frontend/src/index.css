@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+/*
+ * 源鉴的视觉基调：墨青色的底、偏暖的纸白文字。两个主模式各有专属色——编码是“青”，审计是“朱批”的朱；
+ * 青同时表示通过，朱同时表示失败，黄铜色表示被拒绝或需要注意。状态永远配图标与文字，不单靠颜色。
+ */
+@theme {
+  --color-ink-950: #0a0c11;
+  --color-ink-900: #0f1218;
+  --color-ink-850: #141821;
+  --color-ink-800: #1b2029;
+  --color-ink-700: #272e3a;
+  --color-ink-500: #5c6577;
+
+  --color-paper-50: #ecebe6;
+  --color-paper-300: #b4b7bf;
+  --color-paper-500: #838996;
+
+  --color-jade-300: #6fe3cb;
+  --color-jade-400: #34d3b3;
+  --color-jade-500: #19b795;
+
+  --color-cinnabar-300: #f89b83;
+  --color-cinnabar-400: #f47458;
+  --color-cinnabar-500: #e2543a;
+
+  --color-brass-300: #ecc27a;
+  --color-brass-400: #e0a94f;
+
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+
+/* 模式色：当前视图决定 --accent，导航高亮、输入框焦点环与发送按钮都跟着它走。 */
+@layer base {
+  :root,
+  [data-mode="neutral"] {
+    --accent: var(--color-paper-300);
+    --accent-strong: var(--color-paper-50);
+    --accent-ink: #0a0c11;
+  }
+
+  [data-mode="coding"] {
+    --accent: var(--color-jade-400);
+    --accent-strong: var(--color-jade-300);
+    --accent-ink: #04231d;
+  }
+
+  [data-mode="audit"] {
+    --accent: var(--color-cinnabar-400);
+    --accent-strong: var(--color-cinnabar-300);
+    --accent-ink: #2b0b06;
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--color-ink-950);
+    color: var(--color-paper-50);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 32%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-700) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background: var(--color-ink-700);
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

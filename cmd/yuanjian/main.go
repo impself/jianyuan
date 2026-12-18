@@ -1,0 +1,201 @@
+// Command yuanjian 是源鉴桌面应用的入口：Wails v3 单进程承载窗口，绑定 internal/app 的服务，
+// 并在退出时回收 pi-runner 子进程、模型代理、事件服务与 SQLite 连接。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"yuanjian"
+	"yuanjian/internal/app"
+	"yuanjian/internal/modelproxy"
+	"yuanjian/internal/secrets"
+	"yuanjian/internal/store"
+)
+
+// appVersion 是界面顶部状态栏显示的版本。
+const appVersion = "0.1.0"
+
+func main() {
+	if err := run(); err != nil {
+		// GUI 程序没有控制台：不弹窗的话，用户看到的就是双击之后什么都没发生。
+		showFatalDialog(err.Error())
+		os.Exit(1)
+	}
+}
+
+func run() (err error) {
+	dataDir, err := resolveDataDir()
+	if err != nil {
+		return err
+	}
+	// 窗口是 GUI 程序，没有控制台；诊断信息写进数据目录下的日志文件。
+	logFile, err := os.OpenFile(filepath.Join(dataDir, "yuanjian.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("yuanjian: open log file: %w", err)
+	}
+	defer logFile.Close()
+	log.SetOutput(logFile)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	// 失败原因要趁日志文件还开着写进去：run 返回后文件已关闭，main 里再写就丢了。
+	defer func() {
+		if err != nil {
+			log.Printf("yuanjian: startup failed: %v", err)
+		}
+	}()
+
+	var (
+		db     *store.DB
+		vault  *secrets.Vault
+		proxy  *modelproxy.Proxy
+		events *app.EventServer
+		chat   *app.ChatService
+	)
+	// 任何一步失败都要退干净已经打开的资源；正常退出时由 Wails 的 OnShutdown 调用同一个函数。
+	var once sync.Once
+	shutdown := func() {
+		once.Do(func() {
+			if chat != nil {
+				chat.Close() // 取消在途提问，并等 pi-runner 子进程退出
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if proxy != nil {
+				log.Printf("close model proxy: %v", proxy.Close(ctx))
+			}
+			if events != nil {
+				log.Printf("close event server: %v", events.Close())
+			}
+			if db != nil {
+				log.Printf("close database: %v", db.Close())
+			}
+		})
+	}
+	defer shutdown()
+
+	if db, err = store.Open(dataDir); err != nil {
+		return fmt.Errorf("yuanjian: open database: %w", err)
+	}
+	if vault, err = secrets.OpenVault(dataDir); err != nil {
+		return fmt.Errorf("yuanjian: open secret vault: %w", err)
+	}
+	if proxy, err = modelproxy.New(db, vault); err != nil {
+		return fmt.Errorf("yuanjian: start model proxy: %w", err)
+	}
+	if events, err = app.ListenEvents(db); err != nil {
+		return fmt.Errorf("yuanjian: start event server: %w", err)
+	}
+	node, err := resolveNode()
+	if err != nil {
+		return err
+	}
+	runner, err := resolveRunner()
+	if err != nil {
+		return err
+	}
+	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir})
+
+	shell := &ShellService{events: events}
+	wailsApp := application.New(application.Options{
+		Name:        "Yuanjian",
+		Description: "源鉴：高质量编码与专业安全审计双模式工作台",
+		Services: []application.Service{
+			application.NewService(app.NewProjectService(db)),
+			application.NewService(chat),
+			application.NewService(app.NewSettingsService(db, vault, dataDir)),
+			application.NewService(shell),
+		},
+		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(yuanjian.Assets)},
+		Windows:    application.WindowsOptions{AdditionalBrowserArgs: debugPortArgs()},
+		OnShutdown: shutdown,
+	})
+	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:     "源鉴 Yuanjian",
+		Width:     1280,
+		Height:    820,
+		MinWidth:  720,
+		MinHeight: 480,
+		// 与前端的墨青底色（--color-ink-950）保持一致，窗口出现时不会先闪一下别的颜色。
+		BackgroundColour: application.NewRGB(10, 12, 17),
+		URL:              "/",
+	})
+	shell.attach(wailsApp, window)
+	if err := wailsApp.Run(); err != nil {
+		return fmt.Errorf("yuanjian: run desktop application: %w", err)
+	}
+	return nil
+}
+
+// resolveDataDir 返回应用数据目录：环境变量 YUANJIAN_DATA_DIR 优先，否则是 %LOCALAPPDATA%\yuanjian。
+func resolveDataDir() (string, error) {
+	dir := os.Getenv("YUANJIAN_DATA_DIR")
+	if dir == "" {
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			return "", errors.New("yuanjian: LOCALAPPDATA is not set; set YUANJIAN_DATA_DIR")
+		}
+		dir = filepath.Join(base, "yuanjian")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("yuanjian: create data dir: %w", err)
+	}
+	return dir, nil
+}
+
+// resolveNode 返回运行 pi-runner 的 Node 可执行文件：环境变量 YUANJIAN_NODE 优先，否则用 PATH 里的 node。
+func resolveNode() (string, error) {
+	if path := os.Getenv("YUANJIAN_NODE"); path != "" {
+		if err := existingFile("YUANJIAN_NODE", path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	path, err := exec.LookPath("node")
+	if err != nil {
+		return "", fmt.Errorf("yuanjian: node is required to run pi-runner: %w", err)
+	}
+	return path, nil
+}
+
+// resolveRunner 返回 pi-runner 入口文件：环境变量 YUANJIAN_RUNNER 优先，
+// 否则在可执行文件所在目录及其上级找 pi-runner/dist/index.js（开发构建时是 bin\yuanjian.exe 的上一级）。
+// 只认可执行文件旁边的文件，不从当前工作目录找：从哪里启动程序，不该决定它执行哪份脚本。
+func resolveRunner() (string, error) {
+	if path := os.Getenv("YUANJIAN_RUNNER"); path != "" {
+		if err := existingFile("YUANJIAN_RUNNER", path); err != nil {
+			return "", err
+		}
+		return filepath.Clean(path), nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("yuanjian: locate executable: %w", err)
+	}
+	dir := filepath.Dir(exe)
+	for _, candidate := range []string{
+		filepath.Join(dir, "pi-runner", "dist", "index.js"),
+		filepath.Join(dir, "..", "pi-runner", "dist", "index.js"),
+	} {
+		if _, err := os.Stat(candidate); err == nil {
+			return filepath.Clean(candidate), nil
+		}
+	}
+	return "", fmt.Errorf("yuanjian: pi-runner/dist/index.js not found next to %s; set YUANJIAN_RUNNER", exe)
+}
+
+// existingFile 核对环境变量 name 指向的文件确实存在：覆盖项配错时在启动阶段就报出来，而不是等到第一次提问。
+func existingFile(name, path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("yuanjian: %s=%s is unusable: %w", name, path, err)
+	}
+	return nil
+}

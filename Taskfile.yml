@@ -1,0 +1,37 @@
+version: '3'
+
+vars:
+  APP_NAME: yuanjian
+  BIN_DIR: bin
+  # SQLite 驱动以 CGO 内嵌，FTS5 / JSON 是编译期开关（见 Makefile）；production 是 Wails 的正式构建标签。
+  # Go 1.27 起 -tags 只接受空格分隔的列表，下面的命令因此要给整个值加引号。
+  GO_TAGS: production sqlite_fts5 sqlite_json
+
+tasks:
+  build:
+    summary: 构建桌面应用（前端产物 + Go 可执行文件）
+    cmds:
+      - task: build:frontend
+      - go build -tags "{{.GO_TAGS}}" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe ./cmd/yuanjian
+    env:
+      CGO_ENABLED: "1"
+
+  build:frontend:
+    summary: 生成前端绑定并构建前端
+    cmds:
+      - task: generate:bindings
+      - task: frontend:build
+
+  generate:bindings:
+    summary: 从 Go 服务生成 TypeScript 绑定
+    cmds:
+      - wails3 generate bindings -d frontend/bindings -ts -i -f '-tags "sqlite_fts5 sqlite_json"' ./cmd/yuanjian
+    env:
+      CGO_ENABLED: "1"
+
+  frontend:build:
+    summary: 安装前端依赖并构建
+    dir: frontend
+    cmds:
+      - npm ci
+      - npm run build

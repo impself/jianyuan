@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"yuanjian/internal/store"
@@ -22,6 +23,24 @@ type EventServer struct {
 	serveErr   error
 }
 
+const desktopOrigin = "http://wails.localhost"
+
+func allowedDesktopOrigin(origin string) bool {
+	if origin == desktopOrigin {
+		return true
+	}
+	port, ok := strings.CutPrefix(origin, desktopOrigin+":")
+	if !ok || port == "" {
+		return false
+	}
+	for i := range len(port) {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func ListenEvents(db *store.DB) (*EventServer, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -29,15 +48,37 @@ func ListenEvents(db *store.DB) (*EventServer, error) {
 	}
 	token := rand.Text()
 	mux := http.NewServeMux()
+	mux.HandleFunc("OPTIONS /api/events", func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if !allowedDesktopOrigin(origin) || r.Header.Get("Access-Control-Request-Method") != "GET" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET")
+		w.Header().Set("Access-Control-Allow-Headers", "X-Yuanjian-Token")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		switch {
+		case allowedDesktopOrigin(origin):
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		case origin == "":
+		default:
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Yuanjian-Token")), []byte(token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		streamTaskEvents(db, w, r)
 	})
-	s := &EventServer{URL: "http://" + listener.Addr().String(), Token: token, done: make(chan struct{}),
-		server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}}
+	s := &EventServer{URL: "http://" + listener.Addr().String(), Token: token,
+		done: make(chan struct{}), server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}}
 	go func() {
 		defer close(s.done)
 		if err := s.server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {

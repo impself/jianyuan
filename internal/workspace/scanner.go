@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,6 +28,10 @@ import (
 var (
 	// ErrPathDenied：请求的路径越出了允许范围，或落在禁读名单里。
 	ErrPathDenied = errors.New("workspace: path denied")
+	// ErrRootChanged 表示当前目录与已登记的实际根路径不一致。
+	ErrRootChanged = fmt.Errorf("%w: registered root has changed; select the workspace again", ErrPathDenied)
+	// ErrRevisionMismatch 表示文件不在当前版本清单内，或内容已变更。
+	ErrRevisionMismatch = fmt.Errorf("%w: file does not match the selected revision; refresh the revision", ErrPathDenied)
 	// ErrBinaryFile：文件内容不是文本，不能读给模型。
 	ErrBinaryFile = errors.New("workspace: binary file")
 	// ErrTooLarge：文件超过单次可读取的上限。
@@ -97,7 +102,15 @@ func ScopeOf(project *store.Project) (Scope, error) {
 	if project == nil {
 		return Scope{}, errors.New("workspace: project is nil")
 	}
-	return NewScope(project.RootPath, project.AllowedPaths, project.DeniedPaths)
+	s, err := NewScope(project.RootPath, project.AllowedPaths, project.DeniedPaths)
+	if err != nil {
+		return Scope{}, err
+	}
+	// OpenProject 登记的是规范化后的实际路径，后续访问沿用这个授权边界。
+	if s.real != s.root {
+		return Scope{}, ErrRootChanged
+	}
+	return s, nil
 }
 
 func (s Scope) RootPath() string { return s.real }
@@ -205,15 +218,15 @@ type Entry struct {
 // ListAllowedDir 列出 requested 指向的目录里允许访问的一级条目，禁读的名字不会出现。
 // 指向根目录之外的链接条目仍然列出（Symlink=true），只是之后对它调用 ResolveSafePath 会被拒绝。
 func ListAllowedDir(s Scope, requested string) ([]Entry, error) {
-	dir, err := resolvePath(s, requested, true)
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(s.real)
+	root, err := s.openRoot()
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
+	dir, err := resolvePath(s, requested, true)
+	if err != nil {
+		return nil, err
+	}
 	prefix, err := relativePath(s.real, dir)
 	if err != nil {
 		return nil, err
@@ -241,6 +254,11 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	if startLine < 0 || endLine < 0 || (endLine > 0 && endLine < startLine) {
 		return "", false, fmt.Errorf("workspace: invalid line range [%d, %d]", startLine, endLine)
 	}
+	root, err := s.openRoot()
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Close()
 	resolved, err := ResolveSafePath(s, requested)
 	if err != nil {
 		return "", false, err
@@ -251,13 +269,8 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	}
 	expected, exists := s.files[rel]
 	if s.files != nil && !exists {
-		return "", false, fmt.Errorf("%w: file is not in the selected revision; refresh the revision", ErrPathDenied)
+		return "", false, ErrRevisionMismatch
 	}
-	root, err := os.OpenRoot(s.real)
-	if err != nil {
-		return "", false, err
-	}
-	defer root.Close()
 	file, err := root.Open(filepath.FromSlash(rel))
 	if err != nil {
 		return "", false, err
@@ -283,7 +296,7 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	if exists {
 		sum := sha256.Sum256(data)
 		if expected != digestPrefix+hex.EncodeToString(sum[:]) {
-			return "", false, fmt.Errorf("%w: file changed after the selected revision; refresh the revision", ErrPathDenied)
+			return "", false, ErrRevisionMismatch
 		}
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
@@ -320,7 +333,7 @@ type FileManifest struct {
 // CreateRevision 扫描 project 的根目录，为所有允许访问的文件计算 SHA-256，把完整清单存成 Artifact，
 // 并写入一条 revisions 记录。清单里永远没有 VCS 元数据目录和符号链接。
 // 扫描只读：普通目录不会被写入任何东西。没有读取权限的文件被跳过，其余错误会让整次扫描失败。
-// Git 分支与提交号由 S2-03 接入 MinGit 后补上，这里留空。
+// Git 分支与提交号直接读 .git 元数据（见 GitState）；S2-03 接入 MinGit 后改由它提供。
 func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (*store.Revision, error) {
 	if db == nil {
 		return nil, errors.New("workspace: db is required")
@@ -347,6 +360,22 @@ func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (
 		ManifestHash:  manifestHash(manifest),
 		ManifestArtID: artifact.ArtifactID,
 	}
+	// 分支与提交号只是展示用的附加信息：.git 读不了就留空并记一条本地日志，不让整次扫描失败。
+	isGit, err := DetectGit(scope.RootPath())
+	if err != nil {
+		log.Printf("workspace: detect git in %s: %v", scope.RootPath(), err)
+	} else if isGit {
+		branch, commit, err := GitState(scope.RootPath())
+		if err != nil {
+			log.Printf("workspace: read git state in %s: %v", scope.RootPath(), err)
+		}
+		if branch != "" {
+			revision.GitBranch = &branch
+		}
+		if commit != "" {
+			revision.CommitOID = &commit
+		}
+	}
 	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateRevision(ctx, tx, revision) }); err != nil {
 		return nil, fmt.Errorf("workspace: record revision: %w", err)
 	}
@@ -356,7 +385,7 @@ func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (
 // scan 遍历根目录并计算清单。从解析过链接的真实根目录开始走：根目录本身若是个目录联接，
 // filepath.WalkDir 是不会跟随它的。
 func scan(ctx context.Context, s Scope) ([]FileManifest, error) {
-	root, err := os.OpenRoot(s.real)
+	root, err := s.openRoot()
 	if err != nil {
 		return nil, err
 	}
