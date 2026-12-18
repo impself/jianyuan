@@ -1,30 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ComponentType, KeyboardEvent } from "react";
-import {
-  AlertTriangle,
-  Ban,
-  CircleCheck,
-  CircleSlash,
-  Code2,
-  FileCode,
-  FileSearch,
-  FolderSearch,
-  Loader2,
-  ScanSearch,
-  Send,
-  ShieldAlert,
-  Square,
-} from "lucide-react";
+import { ArrowUp, ChevronDown, Code2, FileCode, Plus, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
 
-import type { ChatTurn } from "../../bindings/yuanjian/internal/app";
-import { failureLabel, finishLabel, toolReasonLabel } from "../lib/errors";
 import { mentionQuery } from "../lib/mention";
 import type { Mention } from "../lib/mention";
-import { readTurn } from "../lib/turns";
-import type { ToolTrace, TurnView } from "../lib/turns";
+import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 import type { Mode } from "../stores/useWorkspaceStore";
-import { Banner, Button, Chip, EmptyState, Spinner, join } from "./ui";
+import { TurnArticle } from "./TurnArticle";
+import { Banner, Button, Chip, EmptyState, join } from "./ui";
 
 /** maxMentionCandidates 是 @ 选择器一次列出的候选上限。 */
 const maxMentionCandidates = 8;
@@ -32,6 +16,8 @@ const maxMentionCandidates = 8;
 interface ModeCopy {
   title: string;
   description: string;
+  /** modeLabel 是输入框里标明当前会话性质的小标签。 */
+  modeLabel: string;
   placeholder: string;
   empty: string;
   suggestions: readonly string[];
@@ -42,6 +28,7 @@ const modeCopy: Record<Mode, ModeCopy> = {
   coding: {
     title: "编码工作台",
     description: "只读对话：模型只能读取当前锁定版本里的文件，不会修改项目。",
+    modeLabel: "只读对话",
     placeholder: "描述你的问题，@ 可以引用文件",
     empty: "还没有提问。源鉴按锁定的文件版本回答，并把每一次读取列给你看。",
     suggestions: ["概览这个项目的目录结构", "这个项目用了哪些主要依赖？", "最值得补充测试的模块是哪些？"],
@@ -49,6 +36,7 @@ const modeCopy: Record<Mode, ModeCopy> = {
   audit: {
     title: "审计工作台",
     description: "独立审计会话：与编码会话互不共享历史与草稿。",
+    modeLabel: "审计对话",
     placeholder: "提出审计问题，@ 可以引用文件",
     empty: "还没有提问。审计会话与编码会话完全独立，六阶段流水线在阶段 4 接入。",
     suggestions: ["这个项目处理外部输入的位置有哪些？", "梳理身份认证与权限校验的实现"],
@@ -56,162 +44,7 @@ const modeCopy: Record<Mode, ModeCopy> = {
 };
 
 const modeIcon: Record<Mode, ComponentType<{ className?: string }>> = { coding: Code2, audit: ShieldAlert };
-const toolIcons: Record<string, ComponentType<{ className?: string }>> = { read_file: FileSearch, list_dir: FolderSearch };
-
-function formatBytes(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-/** Prompt 把提问里的 @ 引用标成等宽并染上模式色，其余文字原样显示。 */
-function Prompt({ text }: { text: string }) {
-  return (
-    <p className="text-sm leading-6 break-words whitespace-pre-wrap">
-      {text.split(/(@[^\s@]+)/g).map((part, index) =>
-        part.startsWith("@") ? (
-          <code key={index} className="rounded-sm bg-ink-800 px-1 font-mono text-xs text-(--accent)">
-            {part}
-          </code>
-        ) : (
-          part
-        ),
-      )}
-    </p>
-  );
-}
-
-function traceTarget(trace: ToolTrace): string {
-  if (trace.path === "") {
-    return "";
-  }
-  if (trace.startLine > 0) {
-    return `${trace.path}:${trace.startLine}${trace.endLine >= trace.startLine ? `-${trace.endLine}` : ""}`;
-  }
-  return trace.path;
-}
-
-function LedgerRow({ trace }: { trace: ToolTrace }) {
-  const Icon = toolIcons[trace.tool] ?? FileSearch;
-  return (
-    <li className="flex items-center gap-2 border-b border-ink-800 px-3 py-1.5 font-mono text-xs last:border-b-0">
-      <Icon className="size-3.5 shrink-0 text-paper-500" aria-hidden="true" />
-      <span className="shrink-0 text-paper-300">{trace.tool}</span>
-      <span className="min-w-0 truncate text-paper-50">{traceTarget(trace)}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-[11px]">
-        {trace.status === "running" ? (
-          <>
-            <Spinner />
-            <span className="font-sans text-paper-500">读取中…</span>
-          </>
-        ) : trace.status === "unreturned" ? (
-          <>
-            <CircleSlash className="size-3.5 text-paper-500" aria-hidden="true" />
-            <span className="font-sans text-paper-500">未返回结果</span>
-          </>
-        ) : trace.status === "ok" ? (
-          <>
-            <CircleCheck className="size-3.5 text-jade-400" aria-hidden="true" />
-            <span className="font-sans text-paper-300">
-              已读 {formatBytes(trace.bytes)}
-              {trace.truncated ? " · 已截断" : ""}
-            </span>
-          </>
-        ) : (
-          <>
-            <Ban className="size-3.5 text-brass-300" aria-hidden="true" />
-            <span className="font-sans text-brass-300">已拒绝：{toolReasonLabel(trace.reason)}</span>
-          </>
-        )}
-      </span>
-    </li>
-  );
-}
-
-/** Ledger 是“阅档记录”：这一轮回答里模型读过什么、读了多少、哪一次被拒，全部摊开给用户看。 */
-function Ledger({ tools }: { tools: ToolTrace[] }) {
-  const denied = tools.filter((trace) => trace.status === "denied").length;
-  return (
-    <section aria-label="阅档记录" className="overflow-hidden rounded-md border border-ink-800 bg-ink-900">
-      <header className="flex items-center gap-2 border-b border-ink-800 px-3 py-1.5 text-[11px] text-paper-500">
-        <ScanSearch className="size-3.5" aria-hidden="true" />
-        <span className="font-medium tracking-wide">阅档记录</span>
-        <span className="font-mono">
-          {tools.length} 次读取
-          {denied > 0 ? ` · ${denied} 次被拒绝` : ""}
-        </span>
-      </header>
-      <ul>
-        {tools.map((trace, index) => (
-          <LedgerRow key={trace.callId || `${trace.tool}-${index}`} trace={trace} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-type StatusTone = "run" | "ok" | "warn" | "off" | "bad";
-
-const statusTone: Record<StatusTone, { icon: ComponentType<{ className?: string }>; className: string; iconClassName: string }> = {
-  run: { icon: Loader2, className: "text-(--accent)", iconClassName: "animate-spin motion-reduce:animate-none" },
-  ok: { icon: CircleCheck, className: "text-jade-400", iconClassName: "" },
-  warn: { icon: AlertTriangle, className: "text-brass-300", iconClassName: "" },
-  off: { icon: CircleSlash, className: "text-paper-500", iconClassName: "" },
-  bad: { icon: AlertTriangle, className: "text-cinnabar-400", iconClassName: "" },
-};
-
-function turnStatus(view: TurnView): { tone: StatusTone; text: string } {
-  if (view.tone === "run") {
-    return { tone: "run", text: "正在回答…" };
-  }
-  if (view.tone === "bad") {
-    const code = view.failureCode;
-    return { tone: "bad", text: code === null || code === "" ? "失败" : "失败：" + failureLabel(code) };
-  }
-  if (view.tone === "ok") {
-    return { tone: "ok", text: "已完成" };
-  }
-  if (view.finishReason === "cancelled" || view.finishReason === "interrupted") {
-    return { tone: "off", text: finishLabel(view.finishReason) };
-  }
-  return { tone: "warn", text: "回答未完成：" + finishLabel(view.finishReason ?? "") };
-}
-
-function TurnStatus({ view }: { view: TurnView }) {
-  const status = turnStatus(view);
-  const { icon: Icon, className, iconClassName } = statusTone[status.tone];
-  return (
-    <p className={join("flex items-center gap-1.5 text-xs", className)}>
-      <Icon className={join("size-3.5 shrink-0", iconClassName)} aria-hidden="true" />
-      {status.text}
-    </p>
-  );
-}
-
-/** TurnArticle 是一轮问答。按轮次记忆：流式回答期间只有正在变化的那一轮会重新折叠事件，历史轮次不重算。 */
-const TurnArticle = memo(function TurnArticle({ turn }: { turn: ChatTurn }) {
-  const view = readTurn(turn);
-  return (
-    <article className="flex flex-col gap-3">
-      {view.prompt !== "" && (
-        <div className="border-l-2 border-(--accent) bg-ink-900 px-3 py-2">
-          <Prompt text={view.prompt} />
-        </div>
-      )}
-      {view.tools.length > 0 && <Ledger tools={view.tools} />}
-      {view.answer !== "" && (
-        <div className="text-sm leading-7 break-words whitespace-pre-wrap">
-          {view.answer}
-          {view.tone === "run" && (
-            <span
-              className="ml-0.5 inline-block h-[1.05em] w-0.5 translate-y-[3px] bg-(--accent) motion-safe:animate-pulse"
-              aria-hidden="true"
-            />
-          )}
-        </div>
-      )}
-      <TurnStatus view={view} />
-    </article>
-  );
-});
+const modeColor: Record<Mode, string> = { coding: "text-jade-400", audit: "text-cinnabar-400" };
 
 interface Props {
   mode: Mode;
@@ -228,6 +61,7 @@ export function ChatPanel({ mode }: Props) {
   const setDraft = useWorkspaceStore((store) => store.setDraft);
   const insertMention = useWorkspaceStore((store) => store.insertMention);
   const setNav = useWorkspaceStore((store) => store.setNav);
+  const openFile = useLayoutStore((store) => store.openFile);
   const [mention, setMention] = useState<Mention | null>(null);
   const [highlight, setHighlight] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -244,8 +78,8 @@ export function ChatPanel({ mode }: Props) {
     }
   }, [state.turns]);
 
-  // @ 选择器只认用户亲手敲出来的引用。草稿在输入之外被改动（发送、点击文件树、点示例问题）之后，
-  // 光标已经不在原来的位置上，之前识别出的引用对不上号了：收起选择器。
+  // @ 选择器只认用户亲手敲出来的引用。草稿在输入之外被改动（发送、点击示例问题）之后，光标已经不在原来的位置上，
+  // 之前识别出的引用对不上号了：收起选择器。
   const typedDraft = useRef(state.draft);
   useEffect(() => {
     if (state.draft !== typedDraft.current) {
@@ -287,6 +121,30 @@ export function ChatPanel({ mode }: Props) {
     insertMention(mode, mention?.start ?? caret, caret, path);
     setMention(null);
     textarea.current?.focus();
+  };
+
+  // 输入框左下角的“引用文件”按钮：在光标处插入一个 @ 并打开选择器，和手敲 @ 的效果一样。
+  const promptReference = (): void => {
+    const caret = textarea.current?.selectionStart ?? state.draft.length;
+    const next = state.draft.slice(0, caret) + "@" + state.draft.slice(caret);
+    typedDraft.current = next; // 这是我们自己改的草稿，不要让上面那段逻辑把选择器收起来
+    setDraft(mode, next);
+    setMention({ start: caret, query: "" });
+    setHighlight(0);
+    textarea.current?.focus();
+    requestAnimationFrame(() => textarea.current?.setSelectionRange(caret + 1, caret + 1));
+  };
+
+  // 点引用标签上的叉：只拿掉这一个 @ 引用；它前后各有一个空格时并成一个，别处的文字原样不动。
+  const dropReference = (path: string): void => {
+    const token = "@" + path;
+    const at = state.draft.indexOf(token);
+    if (at === -1) {
+      return;
+    }
+    const before = state.draft.slice(0, at);
+    const after = state.draft.slice(at + token.length);
+    setDraft(mode, before + (before.endsWith(" ") && after.startsWith(" ") ? after.slice(1) : after));
   };
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
@@ -333,22 +191,16 @@ export function ChatPanel({ mode }: Props) {
   };
 
   const running = state.activeTaskID !== null;
+  const ModeGlyph = mode === "coding" ? ShieldCheck : ShieldAlert;
 
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label={copy.title}>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-ink-800 bg-ink-900 px-4">
-        <Icon className="size-4 shrink-0 text-(--accent)" aria-hidden="true" />
-        <h1 className="shrink-0 text-[13px] font-semibold">{copy.title}</h1>
-        <span className="h-3 w-px shrink-0 bg-ink-700" aria-hidden="true" />
-        <p className="truncate text-xs text-paper-500">{copy.description}</p>
-      </header>
-
       <div ref={log} role="log" aria-live="polite" aria-label="对话记录" onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-8 px-6 py-6">
+        <div className="mx-auto flex w-full max-w-[748px] flex-col gap-4 px-4 py-4">
           {state.turns.length === 0 ? (
             <EmptyState
               icon={Icon}
-              title="还没有提问"
+              title={copy.title}
               action={
                 <div className="mt-1 flex flex-wrap justify-center gap-2">
                   {copy.suggestions.map((text) => (
@@ -362,13 +214,13 @@ export function ChatPanel({ mode }: Props) {
               {copy.empty}
             </EmptyState>
           ) : (
-            state.turns.map((turn) => <TurnArticle key={turn.task_id} turn={turn} />)
+            state.turns.map((turn) => <TurnArticle key={turn.task_id} turn={turn} onOpenFile={openFile} />)
           )}
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-ink-800 bg-ink-900 px-6 py-3">
-        <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2">
+      <div className="shrink-0 px-4 pb-3">
+        <div className="mx-auto flex w-full max-w-[748px] flex-col gap-2">
           {state.notice !== null && (
             <Banner
               tone="warn"
@@ -397,13 +249,9 @@ export function ChatPanel({ mode }: Props) {
             </Banner>
           )}
 
-          <div className="relative rounded-lg border border-ink-700 bg-ink-850 shadow-[0_12px_32px_-16px_rgba(0,0,0,0.8)] transition-colors duration-150 focus-within:border-(--accent) motion-reduce:transition-none">
+          <div className="relative rounded-xl border border-line bg-card shadow-[0_12px_32px_-16px_rgba(0,0,0,0.8)] transition-colors duration-150 focus-within:border-hover motion-reduce:transition-none">
             {mention !== null && candidates.length > 0 && (
-              <div
-                role="listbox"
-                aria-label="可引用的文件"
-                className="absolute inset-x-2 bottom-full z-10 mb-1 max-h-60 overflow-y-auto rounded-md border border-ink-700 bg-ink-850 py-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)]"
-              >
+              <div role="listbox" aria-label="可引用的文件" className="absolute inset-x-2 bottom-full z-10 mb-1 max-h-60 overflow-y-auto rounded-lg border border-line bg-card py-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)]">
                 {candidates.map((path, index) => (
                   <button
                     key={path}
@@ -413,13 +261,26 @@ export function ChatPanel({ mode }: Props) {
                     onClick={() => pick(path)}
                     onMouseEnter={() => setHighlight(index)}
                     className={join(
-                      "flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs",
-                      index === active ? "bg-ink-800 text-paper-50" : "text-paper-300",
+                      "flex h-7 w-full items-center gap-2 px-2.5 text-left font-mono text-xs",
+                      index === active ? "bg-hover text-fg" : "text-fg-subtle",
                     )}
                   >
-                    <FileCode className="size-3.5 shrink-0 text-paper-500" aria-hidden="true" />
+                    <FileCode className="size-3.5 shrink-0 text-fg-faint" aria-hidden="true" />
                     <span className="truncate">{path}</span>
                   </button>
+                ))}
+              </div>
+            )}
+            {referenced.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 px-4 pt-2.5">
+                {referenced.map((path) => (
+                  <Chip key={path} className="h-6 gap-1.5 rounded-md text-xs">
+                    <FileCode className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{path}</span>
+                    <button type="button" aria-label={`取消引用 ${path}`} onClick={() => dropReference(path)} className="-mr-0.5 text-fg-faint hover:text-fg">
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Chip>
                 ))}
               </div>
             )}
@@ -432,26 +293,43 @@ export function ChatPanel({ mode }: Props) {
               aria-label="提问输入框"
               placeholder={copy.placeholder}
               spellCheck={false}
-              className="block max-h-56 min-h-[3.5rem] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 outline-none placeholder:text-paper-500 [field-sizing:content] caret-(--accent)"
+              className="block max-h-56 min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-6 outline-none placeholder:text-fg-faint [field-sizing:content] caret-fg"
             />
-            <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
-              {referenced.map((path) => (
-                <Chip key={path} className="max-w-56">
-                  <FileCode className="size-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{path}</span>
-                </Chip>
-              ))}
+            <div className="flex items-center gap-1.5 px-2 pb-2">
+              <Button variant="ghost" size="icon" aria-label="引用文件" title="引用文件（也可以直接输入 @）" onClick={promptReference}>
+                <Plus className="size-4" aria-hidden="true" />
+              </Button>
+              <span className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-fg-subtle" title={copy.description}>
+                <ModeGlyph className={join("size-3.5", modeColor[mode])} aria-hidden="true" />
+                {copy.modeLabel}
+              </span>
               <span className="flex-1" />
-              {running && (
-                <Button variant="ghost" onClick={() => void cancel(mode)}>
-                  <Square className="size-3" />
-                  停止
+              <button
+                type="button"
+                onClick={() => setNav("settings")}
+                title="模型设置"
+                className="flex h-7 max-w-48 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-fg-subtle transition-colors duration-150 hover:bg-hover hover:text-fg motion-reduce:transition-none"
+              >
+                <span className="truncate">{modelConfig.Model.trim() === "" ? "未配置模型" : modelConfig.Model}</span>
+                <ChevronDown className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
+              </button>
+              {running ? (
+                <Button variant="primary" size="icon" className="rounded-md" aria-label="停止" title="停止回答" onClick={() => void cancel(mode)}>
+                  <Square className="size-3 fill-current" aria-hidden="true" />
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="icon"
+                  className="rounded-md"
+                  aria-label="发送"
+                  title="发送（Enter）"
+                  disabled={state.sending || state.draft.trim() === ""}
+                  onClick={() => void send(mode)}
+                >
+                  <ArrowUp className="size-4" aria-hidden="true" />
                 </Button>
               )}
-              <Button variant="primary" disabled={running || state.sending || state.draft.trim() === ""} onClick={() => void send(mode)}>
-                <Send className="size-3.5" />
-                发送
-              </Button>
             </div>
           </div>
         </div>

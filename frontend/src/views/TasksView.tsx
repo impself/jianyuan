@@ -22,17 +22,21 @@ export function TasksView() {
           description="并行任务树、实时事件流与待审批队列会在这里汇总。当前版本只有两个模式各自的只读提问。"
         />
         <SectionCard title="当前会话">
-          <ul className="divide-y divide-ink-800">
+          <ul className="divide-y divide-line">
             {sessions.map(([mode, state]) => (
-              <li key={mode} className="flex items-center gap-3 py-2 text-xs">
-                <span className="w-10 font-medium text-paper-50">{modeNames[mode]}</span>
-                {state.activeTaskID !== null ? <Chip tone="accent">提问进行中</Chip> : <Chip>空闲</Chip>}
-                <span className="ml-auto font-mono text-paper-500">{state.turns.length} 轮问答</span>
+              <li key={mode} className="flex items-center gap-3 py-2.5 text-[13px] first:pt-0 last:pb-0">
+                <span className="w-10 font-medium text-fg">{modeNames[mode]}</span>
+                {state.activeTaskID !== null ? (
+                  <Chip tone="ok">提问进行中</Chip>
+                ) : (
+                  <Chip>空闲</Chip>
+                )}
+                <span className="ml-auto font-mono text-xs text-fg-subtle">{state.turns.length} 轮问答</span>
               </li>
             ))}
           </ul>
         </SectionCard>
-        <p className="flex items-center gap-2 text-xs text-paper-500">
+        <p className="flex items-center gap-2 text-[13px] text-fg-subtle">
           <ListChecks className="size-4 shrink-0" aria-hidden="true" />
           并行审计任务、独立评审与大扫除的进度，会在对应阶段接入后出现在这里。
         </p>

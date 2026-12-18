@@ -22,7 +22,7 @@ import (
 	"yuanjian/internal/store"
 )
 
-// appVersion 是界面顶部状态栏显示的版本。
+// appVersion 是侧边栏底部显示的版本。
 const appVersion = "0.1.0"
 
 const (
@@ -152,13 +152,16 @@ func run() (err error) {
 		OnShutdown: shutdown,
 	})
 	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "源鉴 Yuanjian",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  720,
-		MinHeight: 480,
-		// 与前端的墨青底色（--color-ink-950）保持一致，窗口出现时不会先闪一下别的颜色。
-		BackgroundColour: application.NewRGB(10, 12, 17),
+		Title: "源鉴 Yuanjian",
+		// 三栏布局（侧边栏 240 + 对话区 + 右侧工作区 480）在 1440 宽下才放得开；最小时保证侧边栏加一个可用的对话区。
+		Width:     1440,
+		Height:    900,
+		MinWidth:  960,
+		MinHeight: 600,
+		// 没有系统标题栏：顶部的拖拽区与最小化、最大化、关闭按钮由前端来画。
+		Frameless: true,
+		// 与前端的面板底色（--color-base）保持一致，窗口出现时不会先闪一下别的颜色。
+		BackgroundColour: application.NewRGB(23, 23, 23),
 		URL:              "/",
 	})
 	shell.attach(wailsApp, window)

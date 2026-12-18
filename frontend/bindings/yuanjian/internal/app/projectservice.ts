@@ -9,6 +9,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as store$0 from "../store/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * CurrentRevision 返回项目最近一次锁定的版本快照；还没有快照时返回 store.ErrNotFound。
  */
@@ -18,7 +22,7 @@ export function CurrentRevision(projectID: string): $CancellablePromise<store$0.
 
 /**
  * ListFiles 返回最近一次版本快照里允许访问的全部文件路径（相对根目录，正斜杠）。
- * 禁读路径与符号链接本来就不在清单里，界面据此展示文件树与 @ 引用候选。
+ * 禁读路径与符号链接本来就不在清单里，界面据此展示文件树。
  */
 export function ListFiles(projectID: string): $CancellablePromise<string[] | null> {
     return $Call.ByID(766850145, projectID);
@@ -30,6 +34,14 @@ export function ListRecent(): $CancellablePromise<(store$0.Project | null)[] | n
 
 export function OpenProject(rootPath: string): $CancellablePromise<store$0.Project | null> {
     return $Call.ByID(1307689227, rootPath);
+}
+
+/**
+ * ReadFile 供界面只读预览一个文件：范围校验与版本核对和模型的 read_file 完全一致。
+ * 被拒绝不算错误，而是带着稳定代码的结果，界面据此给出中文原因。
+ */
+export function ReadFile(projectID: string, path: string): $CancellablePromise<$models.FileContent | null> {
+    return $Call.ByID(787848540, projectID, path);
 }
 
 export function RefreshRevision(projectID: string): $CancellablePromise<store$0.Revision | null> {

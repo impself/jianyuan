@@ -82,13 +82,9 @@ func (s *ProjectService) CurrentRevision(ctx context.Context, projectID string) 
 }
 
 // ListFiles 返回最近一次版本快照里允许访问的全部文件路径（相对根目录，正斜杠）。
-// 禁读路径与符号链接本来就不在清单里，界面据此展示文件树与 @ 引用候选。
+// 禁读路径与符号链接本来就不在清单里，界面据此展示文件树。
 func (s *ProjectService) ListFiles(ctx context.Context, projectID string) ([]string, error) {
-	revision, err := s.db.LatestRevision(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	manifest, err := readManifest(ctx, s.db, revision.RevisionID)
+	manifest, err := s.latestManifest(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +93,45 @@ func (s *ProjectService) ListFiles(ctx context.Context, projectID string) ([]str
 		paths = append(paths, file.Path)
 	}
 	return paths, nil
+}
+
+// latestManifest 读取项目最近一次版本快照的文件清单。
+func (s *ProjectService) latestManifest(ctx context.Context, projectID string) ([]workspace.FileManifest, error) {
+	revision, err := s.db.LatestRevision(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return readManifest(ctx, s.db, revision.RevisionID)
+}
+
+// FileContent 是一次只读预览的结果。Code 非空表示读取被工作区规则拒绝（与模型工具相同的稳定代码），此时 Content 为空。
+type FileContent struct {
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
+	Code      string `json:"code"`
+}
+
+// ReadFile 供界面只读预览一个文件：范围校验与版本核对和模型的 read_file 完全一致。
+// 被拒绝不算错误，而是带着稳定代码的结果，界面据此给出中文原因。
+func (s *ProjectService) ReadFile(ctx context.Context, projectID, path string) (*FileContent, error) {
+	project, err := s.db.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := s.latestManifest(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := workspace.ScopeOf(project)
+	if err != nil {
+		return &FileContent{Path: path, Code: refuseTool(err).code}, nil
+	}
+	content, truncated, err := workspace.ReadAllowedSlice(scope.WithRevisionFiles(digestsOf(manifest)), path, 0, 0)
+	if err != nil {
+		return &FileContent{Path: path, Code: refuseTool(err).code}, nil
+	}
+	return &FileContent{Path: path, Content: content, Truncated: truncated}, nil
 }
 
 // readManifest 读取一个版本快照的完整文件清单。

@@ -13,6 +13,7 @@ export {
 export type {
     ChatEvent,
     ChatTurn,
+    FileContent,
     ModelConfig,
     ModelUsage
 } from "./models.js";

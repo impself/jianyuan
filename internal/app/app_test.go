@@ -219,7 +219,7 @@ func TestProjectAndModeSessions(t *testing.T) {
 	if n := dbCount(t, db, "SELECT COUNT(*) FROM model_calls"); n != 0 {
 		t.Errorf("switching modes created %d model calls", n)
 	}
-	files, err := chat.revisionFiles(ctx, revision.RevisionID)
+	files, err := revisionFiles(ctx, db, revision.RevisionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,6 +651,16 @@ func TestDesktopBindings(t *testing.T) {
 	files, err := projects.ListFiles(ctx, project.ProjectID)
 	if err != nil || !slices.Equal(files, []string{"hello.txt"}) {
 		t.Fatalf("ListFiles = %v (%v), want only the allowed file", files, err)
+	}
+	// 界面的只读预览走和模型工具同一套校验：能读的给出内容，禁读的给出稳定代码而不是错误。
+	if content, err := projects.ReadFile(ctx, project.ProjectID, "hello.txt"); err != nil || content == nil || *content != (FileContent{Path: "hello.txt", Content: "WORKSPACE-FILE-CONTENT\n"}) {
+		t.Errorf("ReadFile hello.txt = %+v (%v), want the file content", content, err)
+	}
+	if content, err := projects.ReadFile(ctx, project.ProjectID, ".env"); err != nil || content.Code != "path_denied" || content.Content != "" {
+		t.Errorf("ReadFile .env = %+v (%v), want a path_denied result without content", content, err)
+	}
+	if content, err := projects.ReadFile(ctx, project.ProjectID, "../outside.txt"); err != nil || content.Code != "path_denied" || content.Content != "" {
+		t.Errorf("ReadFile outside the project = %+v (%v), want a path_denied result without content", content, err)
 	}
 	if _, err := projects.CurrentRevision(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("CurrentRevision of an unknown project = %v, want ErrNotFound", err)

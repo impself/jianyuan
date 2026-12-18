@@ -125,7 +125,7 @@ export function SettingsView() {
             }
           >
             <div className="mb-4 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-paper-500">常用供应商</span>
+              <span className="text-xs text-fg-subtle">常用供应商</span>
               {presets.map((preset) => (
                 <Button
                   key={preset.Provider}
@@ -194,7 +194,7 @@ export function SettingsView() {
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {providers.length === 0 ? (
-                <span className="text-xs text-paper-500">还没有保存任何密钥。</span>
+                <span className="text-xs text-fg-subtle">还没有保存任何密钥。</span>
               ) : (
                 providers.map((provider) => (
                   <Chip key={provider} tone="ok">
@@ -222,11 +222,11 @@ export function SettingsView() {
           }
         >
           {usage.length === 0 ? (
-            <p className="text-[13px] text-paper-500">还没有已结算的模型调用。</p>
+            <p className="text-[13px] text-fg-subtle">还没有已结算的模型调用。</p>
           ) : (
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="border-b border-ink-700 text-left text-paper-500">
+                <tr className="border-b border-line text-left text-fg-subtle">
                   <th className="py-1.5 font-medium">供应商</th>
                   <th className="py-1.5 font-medium">模型</th>
                   <th className="py-1.5 text-right font-medium">调用</th>
@@ -238,7 +238,7 @@ export function SettingsView() {
               </thead>
               <tbody className="tabular-nums">
                 {usage.map((row) => (
-                  <tr key={`${row.Provider}/${row.Model}`} className="border-b border-ink-800 last:border-b-0">
+                  <tr key={`${row.Provider}/${row.Model}`} className="border-b border-line last:border-b-0">
                     <td className="py-1.5">{row.Provider}</td>
                     <td className="py-1.5">{row.Model}</td>
                     <td className="py-1.5 text-right">{formatCount(row.Calls)}</td>
@@ -254,7 +254,7 @@ export function SettingsView() {
         </SectionCard>
 
         <SectionCard title="后续接入" description="这些设置项随对应阶段一起交付，现在不显示为可操作的控件。">
-          <ul className="grid gap-2 text-xs text-paper-500 sm:grid-cols-2">
+          <ul className="grid gap-2 text-xs text-fg-subtle sm:grid-cols-2">
             <li>容器隔离检测（Docker / Podman） · 阶段 2</li>
             <li>Skills 与 MCP 管理 · 阶段 2</li>
             <li>L1–L4 知识库与门禁档位 · 阶段 3</li>

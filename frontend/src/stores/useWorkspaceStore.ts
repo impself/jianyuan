@@ -44,6 +44,8 @@ interface WorkspaceState {
   eventURL: string;
   token: string;
   nav: NavKey;
+  /** lastMode 是最近待过的对话模式：在设置页或工作区里点“引用到对话”时，文件插进这一侧的草稿。 */
+  lastMode: Mode;
   busy: boolean;
   error: string | null;
   project: Project | null;
@@ -332,6 +334,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     eventURL: "",
     token: "",
     nav: "projects",
+    lastMode: "coding",
     busy: false,
     error: null,
     project: null,
@@ -345,7 +348,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
 
     init: () => (booting ??= boot()),
 
-    setNav: (nav) => set({ nav }),
+    setNav: (nav) => set(nav === "coding" || nav === "audit" ? { nav, lastMode: nav } : { nav }),
 
     dismissError: () => set({ error: null }),
 

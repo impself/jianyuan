@@ -19,6 +19,16 @@ export interface ChatTurn {
     "events": ChatEvent[] | null;
 }
 
+/**
+ * FileContent 是一次只读预览的结果。Code 非空表示读取被工作区规则拒绝（与模型工具相同的稳定代码），此时 Content 为空。
+ */
+export interface FileContent {
+    "path": string;
+    "content": string;
+    "truncated": boolean;
+    "code": string;
+}
+
 export interface ModelConfig {
     "Provider": string;
     "BaseURL": string;

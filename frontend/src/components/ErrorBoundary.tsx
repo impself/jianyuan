@@ -26,18 +26,18 @@ export class ErrorBoundary extends Component<Props, State> {
       return this.props.children;
     }
     return (
-      <div className="flex h-full flex-col items-start gap-3 bg-ink-950 p-8 text-paper-50">
+      <div className="flex h-full flex-col items-start gap-3 bg-base p-8 text-fg">
         <span
           className="flex size-10 items-center justify-center rounded-[5px] bg-cinnabar-500 text-lg leading-none font-bold"
           aria-hidden="true"
         >
           鉴
         </span>
-        <h1 className="text-lg font-light">界面出错了</h1>
-        <p className="max-w-xl text-[13px] text-paper-300">
+        <h1 className="text-lg font-medium">界面出错了</h1>
+        <p className="max-w-xl text-[13px] text-fg-subtle">
           关闭后重新打开应用即可恢复；已保存的项目、草稿与对话不会丢失。下面的信息可以截图反馈给开发者。
         </p>
-        <pre className="max-w-full overflow-auto rounded-md border border-ink-700 bg-ink-900 p-3 font-mono text-xs text-paper-300">
+        <pre className="max-w-full overflow-auto rounded-md border border-line bg-card p-3 font-mono text-xs text-fg-subtle">
           {this.state.message}
         </pre>
       </div>

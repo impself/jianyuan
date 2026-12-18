@@ -5,6 +5,11 @@ export interface FileNode {
   children: FileNode[];
 }
 
+/** basename 取路径的最后一段，用作标签页标题。 */
+export function basename(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
 function sortNodes(nodes: FileNode[]): FileNode[] {
   nodes.sort((a, b) => (a.isFile === b.isFile ? a.name.localeCompare(b.name) : a.isFile ? 1 : -1));
   for (const node of nodes) {

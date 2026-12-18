@@ -299,7 +299,7 @@ type chatOutcome struct {
 
 func (s *ChatService) execute(ctx context.Context, task *store.Task, session *store.Session, model ModelConfig,
 	base *url.URL, text string, emit func(chatEvent)) chatOutcome {
-	files, err := s.revisionFiles(ctx, task.RevisionID)
+	files, err := revisionFiles(ctx, s.db, task.RevisionID)
 	if err != nil {
 		return chatOutcome{err: err, code: "revision_read_failed"}
 	}
@@ -391,16 +391,22 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 	return chatOutcome{result: result}
 }
 
-func (s *ChatService) revisionFiles(ctx context.Context, revisionID string) (map[string]string, error) {
-	manifest, err := readManifest(ctx, s.db, revisionID)
+// revisionFiles 读取一个版本快照的清单并整理成“相对路径 → 摘要”，读取时据此核对文件与锁定的版本一致。
+func revisionFiles(ctx context.Context, db *store.DB, revisionID string) (map[string]string, error) {
+	manifest, err := readManifest(ctx, db, revisionID)
 	if err != nil {
 		return nil, err
 	}
+	return digestsOf(manifest), nil
+}
+
+// digestsOf 把清单整理成“相对路径 → 摘要”。
+func digestsOf(manifest []workspace.FileManifest) map[string]string {
 	files := make(map[string]string, len(manifest))
 	for _, file := range manifest {
 		files[file.Path] = file.SHA256
 	}
-	return files, nil
+	return files
 }
 
 func (s *ChatService) workspaceTools(projectID string, files map[string]string) piworker.ToolHandler {

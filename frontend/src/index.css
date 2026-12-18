@@ -1,20 +1,23 @@
 @import "tailwindcss";
 
 /*
- * 源鉴的视觉基调：墨青色的底、偏暖的纸白文字。两个主模式各有专属色——编码是“青”，审计是“朱批”的朱；
- * 青同时表示通过，朱同时表示失败，黄铜色表示被拒绝或需要注意。状态永远配图标与文字，不单靠颜色。
+ * 源鉴的视觉基调：中性灰的底、近白色的主按钮、白色半透明的边框与悬浮层（对齐 ZCode / DSH 桌面端的暗色主题）。
+ * 两个主模式各有一种身份色——编码是“青”，审计是“朱”；青同时表示通过，朱同时表示失败，黄铜色表示被拒绝或需要注意。
+ * 状态永远配图标与文字，不单靠颜色。深色是唯一主题。
  */
 @theme {
-  --color-ink-950: #0a0c11;
-  --color-ink-900: #0f1218;
-  --color-ink-850: #141821;
-  --color-ink-800: #1b2029;
-  --color-ink-700: #272e3a;
-  --color-ink-500: #5c6577;
+  /* 底色由深到浅：侧栏、面板、输入框与卡片、浮起的次级面板 */
+  --color-side: #0a0a0a;
+  --color-base: #171717;
+  --color-card: #262626;
+  --color-raise: #404040;
 
-  --color-paper-50: #ecebe6;
-  --color-paper-300: #b4b7bf;
-  --color-paper-500: #838996;
+  --color-fg: #e5e5e5;
+  --color-fg-subtle: #e5e5e599;
+  --color-fg-faint: #e5e5e54d;
+
+  --color-primary: #fafafa;
+  --color-primary-fg: #0a0a0a;
 
   --color-jade-300: #6fe3cb;
   --color-jade-400: #34d3b3;
@@ -27,33 +30,23 @@
   --color-brass-300: #ecc27a;
   --color-brass-400: #e0a94f;
 
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
-}
+  /* 白色半透明层：分隔线、悬浮与选中、更淡的衬底、提问气泡——叠在任何一级底色上深浅关系都对 */
+  --color-line: #fafafa1a;
+  --color-hover: #ffffff1a;
+  --color-surface: #ffffff0d;
+  --color-bubble: #ffffff14;
 
-/* 模式色：当前视图决定 --accent，导航高亮、输入框焦点环与发送按钮都跟着它走。 */
-@layer base {
-  :root,
-  [data-mode="neutral"] {
-    --accent: var(--color-paper-300);
-    --accent-strong: var(--color-paper-50);
-    --accent-ink: #0a0c11;
-  }
-
-  [data-mode="coding"] {
-    --accent: var(--color-jade-400);
-    --accent-strong: var(--color-jade-300);
-    --accent-ink: #04231d;
-  }
-
-  [data-mode="audit"] {
-    --accent: var(--color-cinnabar-400);
-    --accent-strong: var(--color-cinnabar-300);
-    --accent-ink: #2b0b06;
-  }
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
 }
 
 @layer base {
+  :root {
+    --focus: #ffffff40;
+  }
+
   html,
   body,
   #root {
@@ -63,43 +56,55 @@
   body {
     margin: 0;
     overflow: hidden;
-    background: var(--color-ink-950);
-    color: var(--color-paper-50);
+    background: var(--color-base);
+    color: var(--color-fg);
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
 
   ::selection {
-    background: color-mix(in oklab, var(--accent) 32%, transparent);
+    background: #ffffff29;
   }
 
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--color-ink-700) transparent;
+  /* 拖拽区里的控件必须能点：可拖拽是继承下来的，所以在这里统一把交互元素排除出去。 */
+  button,
+  input,
+  textarea,
+  select,
+  a {
+    --wails-draggable: no-drag;
   }
 
+  /*
+   * 滚动条只用 -webkit- 伪元素这一条路：8 像素宽、轨道透明、滑块 4 像素圆角、悬停变亮。
+   * 不能同时声明 scrollbar-width 或 scrollbar-color——Chromium 一见到它们就会丢掉下面全部伪元素规则，
+   * 悬停变色和圆角都会失效。
+   */
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
   }
 
   ::-webkit-scrollbar-thumb {
-    border: 3px solid transparent;
-    border-radius: 999px;
-    background: var(--color-ink-700);
-    background-clip: content-box;
+    border-radius: 4px;
+    background: #ffffff24;
   }
 
-  ::-webkit-scrollbar-track {
-    background: transparent;
+  ::-webkit-scrollbar-thumb:hover {
+    background: #ffffff42;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -110,5 +115,56 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+
+/* 窗口没有系统标题栏：标了 drag-region 的元素按住可以拖动窗口，它里面的按钮要标 no-drag 才能点。 */
+@utility drag-region {
+  --wails-draggable: drag;
+}
+
+@utility no-drag {
+  --wails-draggable: no-drag;
+}
+
+/* 新内容进入时的轻微上浮淡入。 */
+@utility animate-enter {
+  animation: enter 0.26s ease-out;
+}
+
+/* 回答进行中，在正文的最后一行后面画一个闪烁的光标块。 */
+@utility streaming-caret {
+  & > :last-child::after {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 15px;
+    margin-left: 2px;
+    vertical-align: -2px;
+    background: var(--color-fg);
+    animation: caret-blink 1s steps(2, start) infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    & > :last-child::after {
+      animation: none;
+    }
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes caret-blink {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
   }
 }
