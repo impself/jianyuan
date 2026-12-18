@@ -26,10 +26,12 @@ var (
 )
 
 const (
-	vaultFileName           = "secrets.bin"
-	vaultVersion            = 1
-	vaultEntropyText        = "yuanjian.secrets.v1" // 绑定应用熵，防他程序直接解密
-	cryptProtectUIForbidden = 0x1                   // 禁止 DPAPI 弹窗导致无桌面会话卡死
+	vaultFileName = "secrets.bin"
+	vaultVersion  = 1
+	// vaultEntropyText 是附加熵：没有它的直接 DPAPI 解密会失败。它只是提高门槛——同用户权限的程序
+	// 可以从可执行文件里读出它，真正的边界仍是 Windows 用户账户。
+	vaultEntropyText        = "yuanjian.secrets.v1"
+	cryptProtectUIForbidden = 0x1 // 禁止 DPAPI 弹窗导致无桌面会话卡死
 )
 
 var (
@@ -41,6 +43,8 @@ var (
 )
 
 // Vault 管理一个数据目录下的加密密钥文件。
+// 它假定同一个数据目录只有一个进程在用：这里的互斥只在进程内有效，而每次保存都是整文件改写，
+// 两个进程各存一把密钥时会互相覆盖。桌面壳用命名互斥量保证这一点。
 type Vault struct {
 	mu       sync.Mutex
 	filePath string
@@ -91,6 +95,7 @@ func (v *Vault) Set(provider, apiKey string) error {
 }
 
 // Get 解密并返回 provider 对应的 API Key；不存在返回 ErrSecretNotFound。
+// 返回的是字符串：Go 的字符串无法可靠擦除，调用方用完就丢，不要长期持有。
 func (v *Vault) Get(provider string) (string, error) {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
@@ -233,6 +238,10 @@ func dpapiCall(proc *syscall.LazyProc, input []byte, name string) ([]byte, error
 	if out.pbData == nil || out.cbData == 0 {
 		return nil, fmt.Errorf("%s returned empty output", name)
 	}
-	defer procLocalFree.Call(uintptr(unsafe.Pointer(out.pbData)))
-	return append([]byte(nil), unsafe.Slice(out.pbData, int(out.cbData))...), nil
+	// 输出缓冲在归还给系统之前先擦掉，别让明文（解密结果）在已释放的堆内存里多留一会儿。
+	buffer := unsafe.Slice(out.pbData, int(out.cbData))
+	result := append([]byte(nil), buffer...)
+	clear(buffer)
+	_, _, _ = procLocalFree.Call(uintptr(unsafe.Pointer(out.pbData)))
+	return result, nil
 }

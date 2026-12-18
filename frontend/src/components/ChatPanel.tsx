@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ComponentType, KeyboardEvent } from "react";
 import {
   AlertTriangle,
@@ -16,7 +16,8 @@ import {
   Square,
 } from "lucide-react";
 
-import { failureLabel, toolReasonLabel } from "../lib/errors";
+import type { ChatTurn } from "../../bindings/yuanjian/internal/app";
+import { failureLabel, finishLabel, toolReasonLabel } from "../lib/errors";
 import { mentionQuery } from "../lib/mention";
 import type { Mention } from "../lib/mention";
 import { readTurn } from "../lib/turns";
@@ -101,6 +102,11 @@ function LedgerRow({ trace }: { trace: ToolTrace }) {
             <Spinner />
             <span className="font-sans text-paper-500">读取中…</span>
           </>
+        ) : trace.status === "unreturned" ? (
+          <>
+            <CircleSlash className="size-3.5 text-paper-500" aria-hidden="true" />
+            <span className="font-sans text-paper-500">未返回结果</span>
+          </>
         ) : trace.status === "ok" ? (
           <>
             <CircleCheck className="size-3.5 text-jade-400" aria-hidden="true" />
@@ -163,9 +169,10 @@ function turnStatus(view: TurnView): { tone: StatusTone; text: string } {
   if (view.tone === "ok") {
     return { tone: "ok", text: "已完成" };
   }
-  return view.finishReason === "cancelled"
-    ? { tone: "off", text: "已取消" }
-    : { tone: "warn", text: "回答未完成（" + (view.finishReason ?? "原因未知") + "）" };
+  if (view.finishReason === "cancelled" || view.finishReason === "interrupted") {
+    return { tone: "off", text: finishLabel(view.finishReason) };
+  }
+  return { tone: "warn", text: "回答未完成：" + finishLabel(view.finishReason ?? "") };
 }
 
 function TurnStatus({ view }: { view: TurnView }) {
@@ -178,6 +185,33 @@ function TurnStatus({ view }: { view: TurnView }) {
     </p>
   );
 }
+
+/** TurnArticle 是一轮问答。按轮次记忆：流式回答期间只有正在变化的那一轮会重新折叠事件，历史轮次不重算。 */
+const TurnArticle = memo(function TurnArticle({ turn }: { turn: ChatTurn }) {
+  const view = readTurn(turn);
+  return (
+    <article className="flex flex-col gap-3">
+      {view.prompt !== "" && (
+        <div className="border-l-2 border-(--accent) bg-ink-900 px-3 py-2">
+          <Prompt text={view.prompt} />
+        </div>
+      )}
+      {view.tools.length > 0 && <Ledger tools={view.tools} />}
+      {view.answer !== "" && (
+        <div className="text-sm leading-7 break-words whitespace-pre-wrap">
+          {view.answer}
+          {view.tone === "run" && (
+            <span
+              className="ml-0.5 inline-block h-[1.05em] w-0.5 translate-y-[3px] bg-(--accent) motion-safe:animate-pulse"
+              aria-hidden="true"
+            />
+          )}
+        </div>
+      )}
+      <TurnStatus view={view} />
+    </article>
+  );
+});
 
 interface Props {
   mode: Mode;
@@ -328,31 +362,7 @@ export function ChatPanel({ mode }: Props) {
               {copy.empty}
             </EmptyState>
           ) : (
-            state.turns.map((turn) => {
-              const view = readTurn(turn);
-              return (
-                <article key={turn.task_id} className="flex flex-col gap-3">
-                  {view.prompt !== "" && (
-                    <div className="border-l-2 border-(--accent) bg-ink-900 px-3 py-2">
-                      <Prompt text={view.prompt} />
-                    </div>
-                  )}
-                  {view.tools.length > 0 && <Ledger tools={view.tools} />}
-                  {view.answer !== "" && (
-                    <div className="text-sm leading-7 break-words whitespace-pre-wrap">
-                      {view.answer}
-                      {view.tone === "run" && (
-                        <span
-                          className="ml-0.5 inline-block h-[1.05em] w-0.5 translate-y-[3px] bg-(--accent) motion-safe:animate-pulse"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </div>
-                  )}
-                  <TurnStatus view={view} />
-                </article>
-              );
-            })
+            state.turns.map((turn) => <TurnArticle key={turn.task_id} turn={turn} />)
           )}
         </div>
       </div>

@@ -419,6 +419,52 @@ func TestProxy_FailureStatesAndRecovery(t *testing.T) {
 			t.Errorf("重复恢复应幂等返回 0: (%d, %v)", n2, err)
 		}
 	})
+
+	t.Run("New 在构造时就把遗留的 sending 记为 unknown", func(t *testing.T) {
+		env := newTestEnv(t)
+		if err := env.db.WriteTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `INSERT INTO model_calls (call_id, session_id, provider, model, state, created_at)
+				VALUES ('left-by-crash', ?, 'openai', 'gpt-4o', 'sending', 1)`, env.sessionID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// 下一个进程在同一份数据上启动代理：不需要任何人记得去调用恢复。
+		next, err := New(env.db, env.vault)
+		if err != nil {
+			t.Fatalf("New over a crashed run's ledger: %v", err)
+		}
+		defer next.Close(context.Background())
+		if n := env.countCalls(t, "state = 'unknown'"); n != 1 || env.countCalls(t, "state = 'sending'") != 0 {
+			t.Errorf("after startup: unknown=%d sending=%d, want the leftover recovered", n, env.countCalls(t, "state = 'sending'"))
+		}
+	})
+}
+
+// 上游吐出一行没有换行的超长 SSE：代理不能把它整段攒进内存，这一笔调用也只能记为 unknown。
+func TestProxy_OversizedUpstreamLineIsCutOff(t *testing.T) {
+	env := newTestEnv(t)
+	env.mustSetKey(t, "openai", testAPIKey)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, strings.Repeat("x", maxSSELineBytes+1))
+	}))
+	defer upstream.Close()
+	base := env.mustRegister(t, RunGuard{RunToken: "tok-long-line", UpstreamBase: upstream.URL})
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/chat/completions", strings.NewReader(`{"model":"gpt-4o"}`))
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || int64(len(body)) > maxSSELineBytes+4096 {
+		t.Fatalf("status=%d forwarded=%d bytes", resp.StatusCode, len(body))
+	}
+	if c := env.lastCall(t); c.state != "unknown" {
+		t.Errorf("cut-off stream settled as %q, want unknown", c.state)
+	}
 }
 
 func TestProxy_AuthRevokeValidationAndTaskState(t *testing.T) {

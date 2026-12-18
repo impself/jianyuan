@@ -4,9 +4,10 @@ import { ShellService } from "../../bindings/yuanjian/cmd/yuanjian";
 import { ChatService, ProjectService, SettingsService } from "../../bindings/yuanjian/internal/app";
 import type { ChatTurn, ModelConfig, ModelUsage } from "../../bindings/yuanjian/internal/app";
 import type { Project, Revision } from "../../bindings/yuanjian/internal/store";
-import { describeError } from "../lib/errors";
+import { describeError, sendFailure } from "../lib/errors";
 import { streamTaskEvents } from "../lib/events";
 import type { TaskEvent } from "../lib/events";
+import { followTask } from "../lib/follow";
 
 /** Mode 是两个平等的主视图：编码与审计各自拥有独立的 Pi 会话、草稿与历史。 */
 export type Mode = "coding" | "audit";
@@ -17,13 +18,13 @@ const allModes: readonly Mode[] = ["coding", "audit"];
 /** draftSaveDelay 是输入停止多久后把草稿写回后端；切换视图不会触发写入。 */
 const draftSaveDelay = 400;
 
-export interface Notice {
+interface Notice {
   text: string;
   /** 提示里可以一键跳转的页面；没有可跳转动作时为 null。 */
   action: NavKey | null;
 }
 
-export interface ModeState {
+interface ModeState {
   sessionID: string | null;
   draft: string;
   turns: ChatTurn[];
@@ -88,12 +89,6 @@ function maxSeq(turn: ChatTurn | undefined): number {
   return (turn?.events ?? []).reduce((max, event) => Math.max(max, event.seq), 0);
 }
 
-/** sendFailure 把后端拒绝原因换成中文；密钥缺失是最常见的一类，单独给出可执行的指引。 */
-function sendFailure(error: unknown): string {
-  const text = describeError(error);
-  return /configure a key/.test(text) ? "还没有可用的模型或密钥，请先到「设置」页配置。" : "发送失败：" + text;
-}
-
 export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
   // 事件流与草稿定时器是运行时资源，不放进可订阅状态。
   const streams = new Map<Mode, AbortController>();
@@ -105,20 +100,29 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     set((state) => ({ modes: { ...state.modes, [mode]: { ...state.modes[mode], ...patch } } }));
   };
 
+  // 追加一个事件只换掉它所属的那一轮，其余轮次保持原引用：界面按轮次记忆，没变的轮次不会重算。
   const appendEvent = (mode: Mode, event: TaskEvent): void => {
+    const entry = { seq: event.seq, kind: event.kind, text: event.payload };
     set((state) => {
       const current = state.modes[mode];
+      let changed = false;
       const turns = current.turns.map((turn) => {
         if (turn.task_id !== event.task_id) {
           return turn;
         }
         const events = turn.events ?? [];
         if (events.some((existing) => existing.seq === event.seq)) {
-          return turn;
+          return turn; // 重复的序号来自重放，丢掉它
         }
-        return { ...turn, events: [...events, { seq: event.seq, kind: event.kind, text: event.payload }] };
+        changed = true;
+        return { ...turn, events: [...events, entry] };
       });
-      return { modes: { ...state.modes, [mode]: { ...current, turns } } };
+      if (!changed && !current.turns.some((turn) => turn.task_id === event.task_id)) {
+        // 事件到了而这一轮还不在列表里（读取历史恰好失败）：先建一个进行中的占位，历史读通后会被替换。
+        turns.push({ task_id: event.task_id, state: "running", events: [entry] });
+        changed = true;
+      }
+      return changed ? { modes: { ...state.modes, [mode]: { ...current, turns } } } : state;
     });
   };
 
@@ -146,16 +150,34 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     }
   };
 
+  // follow 读一个任务的事件流直到任务结束。连接闪断时接着上次的序号续读：事件都已落库，续读不丢也不会重复计费。
   const follow = async (mode: Mode, taskID: string, afterSeq: number): Promise<void> => {
     const sessionID = get().modes[mode].sessionID;
     const controller = new AbortController();
     streams.set(mode, controller);
     patchMode(mode, { activeTaskID: taskID });
     try {
-      await streamTaskEvents(get().eventURL, get().token, taskID, afterSeq, controller.signal, (event) => appendEvent(mode, event));
+      await followTask(
+        afterSeq,
+        {
+          signal: controller.signal,
+          open: (cursor, emit) => streamTaskEvents(get().eventURL, get().token, taskID, cursor, controller.signal, emit),
+          isSettled: async () => {
+            await loadHistory(mode, false);
+            const turn = get().modes[mode].turns.find((item) => item.task_id === taskID);
+            return turn !== undefined && turn.state !== "running";
+          },
+        },
+        (event) => appendEvent(mode, event),
+        (reconnecting) => {
+          if (get().modes[mode].sessionID === sessionID) {
+            patchMode(mode, { notice: reconnecting ? { text: "事件流中断，正在重新连接…", action: null } : null });
+          }
+        },
+      );
     } catch (error) {
       if (!controller.signal.aborted) {
-        patchMode(mode, { error: "事件流中断：" + describeError(error) });
+        patchMode(mode, { error: "事件流中断，重新连接没有成功：" + describeError(error) });
       }
     } finally {
       if (streams.get(mode) !== controller) {

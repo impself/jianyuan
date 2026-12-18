@@ -49,8 +49,9 @@ export class ProxyToolBridge {
   private invoke(tool: string, toolCallId: string, args: unknown, signal: AbortSignal | undefined): Promise<AgentToolResult> {
     return new Promise((resolve) => {
       // Providers reuse ids rarely, but two concurrent calls sharing one would collide in `pending`.
-      let callId = toolCallId.length > 0 ? toolCallId : "call";
-      for (let n = 1; this.pending.has(callId); n += 1) callId = `${toolCallId}#${n}`;
+      const base = toolCallId.length > 0 ? toolCallId : "call";
+      let callId = base;
+      for (let n = 1; this.pending.has(callId); n += 1) callId = `${base}#${n}`;
       const settle = (result: ToolResultFrame): void => {
         signal?.removeEventListener("abort", onAbort);
         this.pending.delete(callId);

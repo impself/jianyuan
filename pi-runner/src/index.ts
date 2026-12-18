@@ -95,6 +95,25 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * HTTP status of a failed model request. pi-ai's thrown errors carry a structured `status`, but the agent
+ * loop keeps only `error.message`, so fall back to the three spellings pi-ai documents for it:
+ * "<status> <body>" (Anthropic SDK), "<status>: <body>" (OpenAI SDK), "<label> returned <status>" (pi-ai's own fetch).
+ * Never key on words such as "rate limit": a 503 can say that too.
+ */
+const statusInMessage: readonly RegExp[] = [/^(\d{3})\b/, /\breturned (\d{3})\b/];
+
+function httpStatus(error: unknown): number | undefined {
+  const status: unknown = typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
+  if (typeof status === "number") return status;
+  const message = describe(error);
+  for (const pattern of statusInMessage) {
+    const code = pattern.exec(message)?.[1];
+    if (code !== undefined) return Number(code);
+  }
+  return undefined;
+}
+
 // Registered before the SDK loads so nothing can fail silently during startup.
 process.on("uncaughtException", failFast);
 process.on("unhandledRejection", failFast);
@@ -223,10 +242,9 @@ async function runPrompt(frame: PromptFrame, current: Turn): Promise<void> {
   if (turn !== current) return; // shutdown already released this turn
   turn = null;
   if (current.cancelled || current.maxTurnsHit) return endTurn(current, current.cancelled ? "cancelled" : "max_turns");
-  const message = thrown === null ? (current.lastError ?? "model request failed") : describe(thrown);
   if (thrown !== null || current.lastStop === "error") {
-    const code: ErrorCode = /\b429\b|rate.?limit|too many requests/i.test(message) ? "MODEL_HTTP_429" : "MODEL_ERROR";
-    return sendError(current.reqId, code, message);
+    const failure = thrown ?? current.lastError ?? "model request failed";
+    return sendError(current.reqId, httpStatus(failure) === 429 ? "MODEL_HTTP_429" : "MODEL_ERROR", describe(failure));
   }
   const stop = current.lastStop === "length" ? "max_tokens" : current.lastStop === "aborted" ? "cancelled" : "end_turn";
   endTurn(current, stop);

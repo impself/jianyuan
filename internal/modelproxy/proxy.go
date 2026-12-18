@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -55,6 +56,16 @@ type runState struct {
 	startedAt time.Time
 }
 
+const (
+	// responseHeaderTimeout 是等上游响应头的上限。流式接口的头是立刻到的，迟迟不回说明上游已经不可用。
+	responseHeaderTimeout = 90 * time.Second
+	// maxBodyBytes 是请求体与非流式响应体的上限。带着整个上下文窗口的请求也只有几百 KB，远到不了这里；
+	// 封顶是为了不让一个异常上游把进程内存打满。
+	maxBodyBytes = 64 << 20
+	// maxSSELineBytes 是 SSE 单行的上限：正常的事件行只有几 KB，一行几十 MB 只可能是上游出了问题。
+	maxSSELineBytes = 16 << 20
+)
+
 // New 绑定 127.0.0.1:0（随机端口）并启动回环代理服务。
 func New(db *store.DB, vault *secrets.Vault) (*Proxy, error) {
 	if db == nil || vault == nil {
@@ -66,6 +77,7 @@ func New(db *store.DB, vault *secrets.Vault) (*Proxy, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // 回环与直连上游不走系统代理
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	p := &Proxy{
 		db:      db,
 		vault:   vault,
@@ -78,6 +90,16 @@ func New(db *store.DB, vault *secrets.Vault) (*Proxy, error) {
 	}
 	p.srv = &http.Server{Handler: p}
 	p.wg.Go(func() { _ = p.srv.Serve(ln) })
+	// 启动自检：上次运行被强行结束（断电、崩溃、被任务管理器结束）时留在 sending 的调用，结果已无从得知，
+	// 只能记为 unknown，绝不重发。放在构造里，调用方想忘也忘不掉。
+	recovered, err := p.RecoverUnknownCalls(context.Background())
+	if err != nil {
+		_ = p.Close(context.Background())
+		return nil, fmt.Errorf("modelproxy: recover interrupted model calls: %w", err)
+	}
+	if recovered > 0 {
+		log.Printf("modelproxy: %d model call(s) left sending by the previous run were marked unknown", recovered)
+	}
 	return p, nil
 }
 
@@ -167,10 +189,14 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, run runState, re
 	var body []byte
 	if r.Body != nil {
 		var err error
-		body, err = io.ReadAll(r.Body)
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 		_ = r.Body.Close()
 		if err != nil {
 			writeProxyError(w, http.StatusBadRequest, "YUANJIAN_BAD_REQUEST", "failed to read request body")
+			return
+		}
+		if len(body) > maxBodyBytes {
+			writeProxyError(w, http.StatusRequestEntityTooLarge, "YUANJIAN_REQUEST_TOO_LARGE", "request body exceeds the proxy limit")
 			return
 		}
 	}
@@ -239,8 +265,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, run runState, re
 		return
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	if err != nil || len(respBody) > maxBodyBytes {
 		p.markCallState(callID, callStateUnknown)
 		writeProxyError(w, http.StatusBadGateway, "YUANJIAN_UPSTREAM_ERROR", "upstream response interrupted")
 		return
@@ -311,26 +337,36 @@ func extractModel(body []byte) string {
 }
 
 // relaySSE 逐行转发上游 SSE 并实时 flush，同时累积 data: JSON 中的 Token 用量。
+// 单行超过 maxSSELineBytes 视为异常上游：停止转发并报错，由调用方记为 unknown。
 func relaySSE(w http.ResponseWriter, body io.Reader) (tokenUsage, error) {
 	var usage tokenUsage
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReader(body)
+	var line []byte
 	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			if _, werr := io.WriteString(w, line); werr != nil {
+		// ReadSlice 读到换行或缓冲区满为止：片段立刻转发，超长行不会被整段攒在内存里才发给客户端。
+		fragment, err := reader.ReadSlice('\n')
+		line = append(line, fragment...)
+		if len(line) > maxSSELineBytes {
+			return usage, fmt.Errorf("modelproxy: upstream SSE line exceeds %d bytes", maxSSELineBytes)
+		}
+		if len(fragment) > 0 {
+			if _, werr := w.Write(fragment); werr != nil {
 				return usage, werr
 			}
 			if flusher != nil {
 				flusher.Flush()
 			}
-			if payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
-				payload = strings.TrimSpace(payload)
-				if payload != "" && payload != "[DONE]" {
-					mergeUsageBytes([]byte(payload), &usage)
-				}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if payload, ok := strings.CutPrefix(strings.TrimSpace(string(line)), "data:"); ok {
+			if payload = strings.TrimSpace(payload); payload != "" && payload != "[DONE]" {
+				mergeUsageBytes([]byte(payload), &usage)
 			}
 		}
+		line = line[:0]
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return usage, nil

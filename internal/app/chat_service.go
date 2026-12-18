@@ -29,6 +29,12 @@ import (
 
 const maxChatSteps = 6
 
+// kindCodingChat 与 kindAuditChat 是 SendPrompt 创建的两种任务类型；启动时的恢复只认它们。
+const (
+	kindCodingChat = "coding_review"
+	kindAuditChat  = "audit_business"
+)
+
 const latestRevisionSQL = `SELECT revision_id FROM revisions WHERE project_id = ?
 	ORDER BY created_at DESC, revision_id DESC LIMIT 1`
 
@@ -171,9 +177,9 @@ func (s *ChatService) SendPrompt(ctx context.Context, sessionID, text string, mo
 		return "", err
 	}
 	task := &store.Task{ProjectID: session.ProjectID, SessionID: &session.SessionID,
-		Kind: "coding_review", State: "running"}
+		Kind: kindCodingChat, State: "running"}
 	if session.Mode == "audit" {
-		task.Kind = "audit_business"
+		task.Kind = kindAuditChat
 	}
 
 	s.mu.Lock()
@@ -207,6 +213,54 @@ func (s *ChatService) CancelPrompt(sessionID string) {
 	if cancel := s.active[sessionID]; cancel != nil {
 		cancel()
 	}
+}
+
+// interruptedFinish 是进程被强行结束后，遗留提问收尾时写入的结束原因。
+const interruptedFinish = "interrupted"
+
+// RecoverInterrupted 收尾上次运行遗留的提问，返回收尾的任务数。进程被强行结束（断电、崩溃、被任务管理器
+// 结束）时，在途任务来不及写终态，会永远停在 running：界面把它当成还在回答，却又没有进程能停下来。
+// 这些提问只能取消，绝不重发。桌面壳在启动时、接受任何新提问之前调用一次。
+// 只处理对话任务；以后别的任务类型（扫描、审计流水线）各有自己的断点语义，由它们自己负责。
+//
+//wails:ignore
+func (s *ChatService) RecoverInterrupted(ctx context.Context) (int, error) {
+	var taskIDs []string
+	var seqs []int64
+	err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT t.task_id, COALESCE(MAX(e.seq), 0) FROM tasks t
+			LEFT JOIN task_events e ON e.task_id = t.task_id
+			WHERE t.state = 'running' AND t.kind IN (?, ?)
+			GROUP BY t.task_id`, kindCodingChat, kindAuditChat)
+		if err != nil {
+			return fmt.Errorf("app: find interrupted chat tasks: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			var seq int64
+			if err := rows.Scan(&id, &seq); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			taskIDs, seqs = append(taskIDs, id), append(seqs, seq)
+		}
+		// 先把名单读完、关掉结果集，再在同一个事务里逐个收尾。
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		now := time.Now().UnixMilli()
+		for i, id := range taskIDs {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'cancelled', ended_at = ?, updated_at = ?
+				WHERE task_id = ? AND state = 'running'`, now, now, id); err != nil {
+				return fmt.Errorf("app: cancel interrupted chat task %s: %w", id, err)
+			}
+			if err := s.appendEvents(ctx, tx, id, seqs[i]+1, []chatEvent{{"finished", interruptedFinish}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return len(taskIDs), err
 }
 
 // Close 取消全部在途提问并等待它们结束。它只由桌面壳在退出时调用，不暴露给前端。
@@ -260,13 +314,19 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 
 	var toolMu sync.Mutex
 	calls := make(map[string]toolCallMeta)
-	failures := make(map[string]string)
+	// 模型常会把同一个被拒的读取原样再试一次，所以拒绝原因按调用顺序排队，与结果一一对应。
+	failures := make(map[string][]*toolRefusal)
 	baseTools := s.workspaceTools(task.ProjectID, files)
 	tools := func(ctx context.Context, tool string, raw json.RawMessage) (string, error) {
 		out, err := baseTools(ctx, tool, raw)
 		if err != nil {
+			refusal, ok := errors.AsType[*toolRefusal](err)
+			if !ok {
+				refusal = errToolUnavailable
+			}
+			key := toolFailureKey(tool, raw)
 			toolMu.Lock()
-			failures[toolFailureKey(tool, raw)] = err.Error()
+			failures[key] = append(failures[key], refusal)
 			toolMu.Unlock()
 		}
 		return out, err
@@ -291,8 +351,9 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 			var reason string
 			if !ev.OK {
 				key := toolFailureKey(meta.Tool, meta.rawArgs)
-				reason = failures[key]
-				delete(failures, key)
+				if queue := failures[key]; len(queue) > 0 {
+					reason, failures[key] = queue[0].code, queue[1:]
+				}
 			}
 			toolMu.Unlock()
 			emit(chatEvent{"tool_result", encodeToolResult(ev, meta.Tool, reason)})
@@ -310,7 +371,9 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 	if err != nil {
 		return chatOutcome{err: err, code: "runner_start_failed"}
 	}
-	result, promptErr := worker.Prompt(ctx, text, maxChatSteps+1)
+	// 轮数上限与代理的步数上限是同一个数：runner 在第 maxChatSteps 轮后自己干净地停下（partial），
+	// 而不是多要一轮、被代理以 429 拒掉后变成一次失败。
+	result, promptErr := worker.Prompt(ctx, text, maxChatSteps)
 	closeErr := errors.Join(worker.Close(), worker.ExitError())
 	if promptErr != nil {
 		code := "prompt_failed"
@@ -348,21 +411,21 @@ func (s *ChatService) workspaceTools(projectID string, files map[string]string) 
 			EndLine   int    `json:"end_line"`
 		}
 		if err := jsonv2.Unmarshal(raw, &args, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return "", errors.New("app: expected path and optional start_line and end_line")
+			return "", errBadToolArguments
 		}
 		project, err := s.db.GetProject(ctx, projectID)
 		if err != nil {
-			return "", workspaceToolError(err)
+			return "", refuseTool(err)
 		}
 		scope, err := workspace.ScopeOf(project)
 		if err != nil {
-			return "", workspaceToolError(err)
+			return "", refuseTool(err)
 		}
 		switch tool {
 		case "read_file":
 			content, truncated, err := workspace.ReadAllowedSlice(scope.WithRevisionFiles(files), args.Path, args.StartLine, args.EndLine)
 			if err != nil {
-				return "", workspaceToolError(err)
+				return "", refuseTool(err)
 			}
 			if truncated {
 				content += "[truncated]"
@@ -371,31 +434,60 @@ func (s *ChatService) workspaceTools(projectID string, files map[string]string) 
 		case "list_dir":
 			entries, err := workspace.ListAllowedDir(scope, args.Path)
 			if err != nil {
-				return "", workspaceToolError(err)
+				return "", refuseTool(err)
 			}
 			data, err := jsonv2.Marshal(entries)
 			if err != nil {
-				return "", workspaceToolError(err)
+				return "", refuseTool(err)
 			}
 			return string(data), nil
 		default:
-			return "", errors.New("app: tool is not available")
+			return "", errToolUnavailable
 		}
 	}
 }
 
-// 工具错误会发给模型，只返回不含本机路径或原始系统错误的原因。
-func workspaceToolError(err error) error {
-	for _, reason := range []error{
-		workspace.ErrRootChanged, workspace.ErrRevisionMismatch, workspace.ErrPathDenied,
-		workspace.ErrBinaryFile, workspace.ErrTooLarge, fs.ErrNotExist, fs.ErrPermission,
-		context.Canceled, context.DeadlineExceeded,
-	} {
-		if errors.Is(err, reason) {
-			return reason
+// toolRefusal 是一次工具拒绝：模型只读到 cause 的文字，界面只认 code。两者都不含本机路径。
+type toolRefusal struct {
+	code  string
+	cause error
+}
+
+func (r *toolRefusal) Error() string { return r.cause.Error() }
+func (r *toolRefusal) Unwrap() error { return r.cause }
+
+var (
+	errBadToolArguments = &toolRefusal{code: "bad_arguments", cause: errors.New("app: expected path and optional start_line and end_line")}
+	errToolUnavailable  = &toolRefusal{code: "unavailable", cause: errors.New("app: workspace is unavailable")}
+)
+
+// toolRefusals 把工作区的拒绝原因列成“发给模型的稳定文字 → 给界面的稳定代码”。靠前的先匹配：
+// 根目录变更等原因本身就包裹着 ErrPathDenied，必须排在它前面。
+var toolRefusals = []struct {
+	cause error
+	code  string
+}{
+	{workspace.ErrRootChanged, "root_changed"},
+	{workspace.ErrRevisionMismatch, "revision_mismatch"},
+	{workspace.ErrNotRegularFile, "not_a_file"},
+	{workspace.ErrPathDenied, "path_denied"},
+	{workspace.ErrBinaryFile, "binary_file"},
+	{workspace.ErrTooLarge, "too_large"},
+	{fs.ErrNotExist, "not_found"},
+	{fs.ErrPermission, "permission_denied"},
+	{context.Canceled, "cancelled"},
+	{context.DeadlineExceeded, "cancelled"},
+}
+
+// refuseTool 把一次工具失败收敛成稳定的 toolRefusal：原因文字与代码都来自同一张表，
+// 没有登记的原因一律按“工作区不可用”处理。
+func refuseTool(err error) *toolRefusal {
+	for _, r := range toolRefusals {
+		if errors.Is(err, r.cause) {
+			return &toolRefusal{code: r.code, cause: r.cause}
 		}
 	}
-	return errors.New("app: workspace is unavailable")
+	return errToolUnavailable
 }
 
 type chatEvent struct{ kind, text string }

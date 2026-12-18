@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,6 +19,12 @@ const TOOLS = ["read_code_slice", "get_callers", "search_code"];
 const SYSTEM_PROMPT = "YUANJIAN-SYSTEM-PROMPT-MARKER: read-only audit.";
 const CRASH_HOOK = pathToFileURL(fileURLToPath(new URL("./helpers/crash.ts", import.meta.url))).href; // --import needs a file URL on Windows
 const SHUTDOWN = { v: 1, type: "shutdown", req_id: "bye" };
+
+/** Version of the SDK that is actually installed: the `ready` frame must report it, so bumping the dependency without the constant fails here. */
+const installedSdkVersion: string = (() => {
+  const manifest: unknown = JSON.parse(readFileSync(new URL("../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8"));
+  return typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string" ? manifest.version : "";
+})();
 
 function init(runner: Runner, proxyUrl = "http://127.0.0.1:9/v1/tok_test"): InitFrame {
   return {
@@ -65,7 +71,8 @@ async function withRunner(options: RunnerOptions, body: (runner: Runner, ready: 
 
 test("ready frame, protocol errors before init, shutdown exits 0 within 1s", async () => {
   await withRunner({}, async (runner, ready) => {
-    assert.deepEqual([ready.v, ready.sdk_version, typeof ready.pid], [1, "1.10.0", "number"]);
+    assert.notEqual(installedSdkVersion, "", "cannot read the installed SDK version");
+    assert.deepEqual([ready.v, ready.sdk_version, typeof ready.pid], [1, installedSdkVersion, "number"]);
     await delay(150);
     assert.equal(runner.frames.length, 1, "stdout must stay silent until input arrives");
 
@@ -200,6 +207,18 @@ test("malformed, invalid, 4 MiB and >4 MiB lines: structured errors, runner stay
     assert.deepEqual([oversized.code, oversized.req_id], ["FRAME_TOO_LARGE", null]);
     runner.sendRaw("\n");
 
+    // Frames Go may never send, but the parser must answer each one precisely and keep req_id for the reply.
+    const cases: readonly [object, string][] = [
+      [{ v: 1, type: "teleport", req_id: "r_unk" }, "INVALID_FRAME"],
+      [{ v: 1, type: "tool_result", call_id: "c", ok: true, content: "", truncated: "yes" }, "INVALID_FRAME"],
+      [{ v: 1, type: "prompt", req_id: "r_crlf", text: "hi", max_turns: 1 }, "NOT_INITIALIZED"],
+    ];
+    for (const [frame, code] of cases) {
+      runner.sendRaw(`${JSON.stringify(frame)}\r\n`); // CRLF endings from a Windows parent are fine
+      const reply = await nextError();
+      assert.deepEqual([reply.code, reply.req_id], [code, "req_id" in frame ? frame.req_id : null]);
+    }
+
     assert.equal(runner.exited, null, "bad input must not kill the runner");
     await runner.send(SHUTDOWN);
     await expectExit(runner, 0);
@@ -251,20 +270,57 @@ test("max_turns stops the run with stop_reason max_turns and no extra model requ
   }
 });
 
-test("HTTP 429 is reported as MODEL_HTTP_429 and never re-sent automatically", async () => {
-  const model = new FakeModel([{ status: 429 }, { status: 429 }]);
+test("only an HTTP 429 is reported as MODEL_HTTP_429, by status, and it is never re-sent automatically", async () => {
+  const model = new FakeModel([{ status: 429 }, { status: 503, error: "rate limited, back off" }, { status: 429, error: "quota exhausted for this key" }, { status: 429 }]);
   await model.start();
   try {
     await withRunner({}, async (runner) => {
       await runner.send(init(runner, `${model.url}/v1/tok_test`));
       await runner.send(prompt("p1"));
-      assert.deepEqual([(await runner.next("error")).req_id, model.requests.length], ["p1", 1]);
+      assert.deepEqual([(await runner.next("error")).code, model.requests.length], ["MODEL_HTTP_429", 1]);
       await delay(2600); // the SDK's default retry delay is 2s: a re-send would have landed by now
       assert.equal(model.requests.length, 1, "a 429 must not be retried");
       assert.equal(runner.frames.filter((frame) => frame.type === "turn_end").length, 0, "an error ends the turn");
 
+      // A 503 whose body talks about rate limits is an upstream outage, not the proxy's circuit breaker.
       await runner.send(prompt("p2"));
+      assert.equal((await runner.next("error")).code, "MODEL_ERROR");
+      // A 429 is recognised by its status even when the body says nothing about rate limits.
+      await runner.send(prompt("p3"));
       assert.equal((await runner.next("error")).code, "MODEL_HTTP_429");
+      await runner.send(SHUTDOWN);
+      await expectExit(runner, 0);
+    });
+    // The OpenAI-compatible wire spells the status differently ("429: ..."): it must be recognised just the same.
+    await withRunner({}, async (runner) => {
+      const frame = init(runner, `${model.url}/v1/tok_test`);
+      frame.model = "gpt-4o";
+      frame.api = "openai-completions";
+      await runner.send(frame);
+      await runner.send(prompt("p4"));
+      assert.equal((await runner.next("error")).code, "MODEL_HTTP_429");
+    });
+  } finally {
+    await model.close();
+  }
+});
+
+test("cancel while a tool call is waiting on Go ends the turn as cancelled without another model request", async () => {
+  const model = new FakeModel([{ text: "Reading.", toolCall: { name: "read_code_slice", args: { path: "a" } } }, { text: "FINAL" }]);
+  await model.start();
+  try {
+    await withRunner({}, async (runner) => {
+      await runner.send(init(runner, `${model.url}/v1/tok_test`));
+      await runner.send(prompt("p1"));
+      assert.equal((await runner.next("tool_call")).call_id, "toolu_0");
+      await runner.send({ v: 1, type: "cancel", req_id: "c1" });
+      const end = await runner.next("turn_end");
+      assert.deepEqual([end.req_id, end.stop_reason], ["p1", "cancelled"]);
+      assert.equal(model.requests.length, 1, "the suspended tool call must be settled locally, not answered by the model");
+      // Go's answer arrives after the turn is gone: it is dropped, and the runner still serves the next turn.
+      await runner.send({ v: 1, type: "tool_result", call_id: "toolu_0", ok: true, content: "TOO LATE" });
+      await runner.send(prompt("p2"));
+      assert.equal((await runner.next("turn_end")).stop_reason, "end_turn");
       await runner.send(SHUTDOWN);
       await expectExit(runner, 0);
     });

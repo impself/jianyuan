@@ -83,8 +83,15 @@ export function SettingsView() {
 
   const submitConfig = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    // 粘贴来的值常带首尾空格：供应商名要与密钥库里的名字逐字对上，所以先去掉再保存。
+    const config: ModelConfig = {
+      Provider: current.Provider.trim(),
+      BaseURL: current.BaseURL.trim(),
+      Model: current.Model.trim(),
+      API: current.API,
+    };
     void run(async () => {
-      await saveModelConfig(current);
+      await saveModelConfig(config);
       setForm(null);
     }, "模型配置已保存，对之后的提问生效。");
   };

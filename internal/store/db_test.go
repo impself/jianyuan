@@ -156,7 +156,6 @@ func insertProjectRow(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 func strp(s string) *string { return &s }
-func intp(i int64) *int64   { return &i }
 
 // ---------- Open：连接配置 ----------
 

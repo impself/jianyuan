@@ -1,6 +1,6 @@
 import type { ChatTurn } from "../../bindings/yuanjian/internal/app";
 
-export type Tone = "run" | "ok" | "warn" | "bad";
+type Tone = "run" | "ok" | "warn" | "bad";
 
 export interface ToolTrace {
   callId: string;
@@ -8,7 +8,8 @@ export interface ToolTrace {
   path: string;
   startLine: number;
   endLine: number;
-  status: "running" | "ok" | "denied";
+  /** running：这一轮还在进行；unreturned：这一轮已经结束，但这次读取没有等到结果（例如应用被强行关闭）。 */
+  status: "running" | "ok" | "denied" | "unreturned";
   bytes: number;
   truncated: boolean;
   reason: string;
@@ -68,7 +69,7 @@ export function readTurn(turn: ChatTurn): TurnView {
         path: obj ? strField(obj, "path") : "",
         startLine: obj ? numField(obj, "start_line") : 0,
         endLine: obj ? numField(obj, "end_line") : 0,
-        status: turn.state === "running" ? "running" : "ok",
+        status: turn.state === "running" ? "running" : "unreturned",
         bytes: 0,
         truncated: false,
         reason: "",
@@ -121,7 +122,7 @@ export function readTurn(turn: ChatTurn): TurnView {
     case "partial":
       return { prompt, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? null };
     case "cancelled":
-      return { prompt, tools, answer, tone: "warn", failureCode: null, finishReason: "cancelled" };
+      return { prompt, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? "cancelled" };
     default:
       return { prompt, tools, answer, tone: "bad", failureCode: "", finishReason: null };
   }

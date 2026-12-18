@@ -56,3 +56,18 @@ test("readTurn 识别进行中工具调用与失败错误码", () => {
   assert.equal(failed.tone, "bad");
   assert.equal(failed.failureCode, "MODEL_HTTP_429");
 });
+
+test("readTurn：已经结束的一轮里没等到结果的读取，不能显示成读取成功", () => {
+  const view = readTurn({
+    task_id: "t4",
+    state: "cancelled",
+    events: [
+      { seq: 1, kind: "prompt", text: "读文件" },
+      { seq: 2, kind: "tool_call", text: JSON.stringify({ call_id: "c1", tool: "read_file", path: "hello.txt" }) },
+      { seq: 3, kind: "finished", text: "interrupted" },
+    ],
+  });
+  assert.equal(view.tools[0]?.status, "unreturned");
+  assert.equal(view.tone, "warn");
+  assert.equal(view.finishReason, "interrupted");
+});

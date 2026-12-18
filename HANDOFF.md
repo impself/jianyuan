@@ -22,7 +22,7 @@
 
 ## 本地配置与密钥（`.env`）
 
-需要本机配置的测试（目前是 `S1-05` 的真实模型端到端验收，构建标签 `real_llm`）读取仓库根目录的 `.env`：
+需要本机配置的测试（构建标签 `real_llm`：`S1-05` 的真实模型端到端验收在 `internal/piworker`，以及阶段 1 全量 review 新增的应用层全链路测试在 `internal/app`）读取仓库根目录的 `.env`。读配置与取密钥的共用代码在 `internal/realmodel`，只服务于这些验收测试，不进产品：
 
 1. `Copy-Item .env.example .env` 后填写。`.env` 已被 Git 忽略，绝不提交；进程环境变量里的同名变量优先。
 2. **密钥不写进 `.env`**：API Key 只在当前终端会话里用 `$env:YUANJIAN_REAL_LLM_API_KEY` 临时设置一次，测试会用 DPAPI 加密存入 `%LOCALAPPDATA%\yuanjian\real-llm\`，之后不再需要。不要用 `setx` 永久化。

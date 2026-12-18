@@ -138,6 +138,14 @@ function assertClientFrame(raw: Record<string, unknown>): asserts raw is ClientF
   if (type === "prompt" && (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1)) {
     fail("prompt.max_turns must be an integer of at least 1");
   }
+  // Optional fields must still be well-typed when present; a bad value must not slip through unread.
+  const artifactId = raw["artifact_id"];
+  if (type === "tool_result" && artifactId !== undefined && artifactId !== null && typeof artifactId !== "string") {
+    fail("tool_result.artifact_id must be a string or null");
+  }
+  if (type === "tool_result" && raw["truncated"] !== undefined && typeof raw["truncated"] !== "boolean") {
+    fail("tool_result.truncated must be a boolean");
+  }
 }
 
 function parseFrame(value: unknown): ClientFrame {

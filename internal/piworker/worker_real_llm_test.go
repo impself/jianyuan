@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -14,58 +15,37 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"yuanjian/internal/realmodel"
 )
 
 // TestRealModelEndToEnd 是 S1-05 的签收测试：真实模型端点 -> ModelProxy（DPAPI 密钥 + model_calls
 // 账本）-> 真实 pi-runner -> read_file 工具回调，完整跑通一轮受控对话：
 // prompt -> tool_call(read_file) -> Go 返回受控内容 -> text_delta -> turn_end -> model_calls(settled)。
 //
-// 本地配置分两处，密钥绝不落明文：
-//
-//   - 仓库根目录的 .env（已被 Git 忽略，模板见 .env.example）放 4 个非敏感项：
-//     YUANJIAN_REAL_LLM_PROVIDER / _BASE_URL / _MODEL / _API；进程环境变量可以覆盖它们。
-//   - API Key 存在 DPAPI 密钥库（%LOCALAPPDATA%\yuanjian\real-llm）。首次运行前在当前终端会话里
-//     临时设置一次 YUANJIAN_REAL_LLM_API_KEY，测试会把它加密入库，之后不再需要。
-//
+// 本地配置的读取方式见 internal/realmodel：非敏感项在仓库根目录的 .env，密钥在 DPAPI 密钥库。
 // 没配置时测试跳过；跳过不算通过。
 func TestRealModelEndToEnd(t *testing.T) {
-	dotEnv := filepath.Join(repoRoot(t), ".env")
-	cfg, missing, err := loadRealModelConfig(dotEnv)
+	cfg, key, detail, err := realmodel.Resolve()
+	if errors.Is(err, realmodel.ErrNotConfigured) {
+		t.Skipf("real-model acceptance test is not configured: %v", detail)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(missing) > 0 {
-		t.Skipf("real-model acceptance test is not configured; set %s in %s (template: .env.example)",
-			strings.Join(missing, ", "), dotEnv)
+	if cfg.API != APIAnthropic && cfg.API != APIOpenAI {
+		t.Fatalf("YUANJIAN_REAL_LLM_API must be %s or %s, got %q", APIAnthropic, APIOpenAI, cfg.API)
 	}
-	base, err := url.Parse(cfg.baseURL)
+	base, err := url.Parse(cfg.BaseURL)
 	if err != nil || base.Host == "" {
-		t.Fatalf("invalid YUANJIAN_REAL_LLM_BASE_URL %q", cfg.baseURL)
-	}
-	if cfg.api != APIAnthropic && cfg.api != APIOpenAI {
-		t.Fatalf("YUANJIAN_REAL_LLM_API must be %s or %s, got %q", APIAnthropic, APIOpenAI, cfg.api)
-	}
-	vaultDir, err := realModelVaultDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, imported, err := realModelKey(vaultDir, cfg.provider)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if imported {
-		t.Logf("API key stored (DPAPI-encrypted) in %s; later runs do not need %s", vaultDir, realModelKeyEnv)
-	}
-	if key == "" {
-		t.Skipf("no API key for provider %q in the DPAPI vault %s; set $env:%s once in this terminal to store it",
-			cfg.provider, vaultDir, realModelKeyEnv)
+		t.Fatalf("invalid YUANJIAN_REAL_LLM_BASE_URL %q", cfg.BaseURL)
 	}
 
 	const maxCalls = 6
-	env := newEnv(t, envOptions{provider: cfg.provider, apiKey: key, api: cfg.api, upstream: base.Scheme + "://" + base.Host, maxSteps: maxCalls})
+	env := newEnv(t, envOptions{provider: cfg.Provider, apiKey: key, api: cfg.API, upstream: base.Scheme + "://" + base.Host, maxSteps: maxCalls})
 	// 按 S1-04 的约定：供应商自带的 base path 由 Go 拼在 run token 之后，pi-runner 原样使用。
 	env.cfg.ProxyURL = env.proxyBase + strings.TrimRight(base.Path, "/")
-	env.cfg.Model = cfg.model
+	env.cfg.Model = cfg.Model
 	env.cfg.SystemPrompt = "You are a careful assistant. When asked to read a file, always use the read_file tool instead of guessing."
 
 	const filename = "hello.txt"
@@ -97,8 +77,9 @@ func TestRealModelEndToEnd(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
-	t.Logf("upstream: %s, model: %s, max calls: %d", base.Host, cfg.model, maxCalls)
-	res, err := w.Prompt(ctx, `Call read_file with {"path":"hello.txt"}, then reply with the marker string read from the file.`, maxCalls+1)
+	t.Logf("upstream: %s, model: %s, max calls: %d", base.Host, cfg.Model, maxCalls)
+	// 轮数上限与代理的步数上限是同一个数：预算用完时 runner 自己停住（max_turns），而不是多要一轮被代理拒掉。
+	res, err := w.Prompt(ctx, `Call read_file with {"path":"hello.txt"}, then reply with the marker string read from the file.`, maxCalls)
 	text := rec.text()
 	t.Logf("assistant text: %q", text)
 	t.Logf("turn result: %+v (err=%v)", res, err)

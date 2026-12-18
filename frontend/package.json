@@ -7,7 +7,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "build": "tsc --noEmit && vite build",
-    "test": "npm run typecheck && node --test test/errors.test.ts test/events.test.ts test/fileTree.test.ts test/mention.test.ts test/turns.test.ts",
+    "test": "npm run typecheck && node --test test/errors.test.ts test/events.test.ts test/follow.test.ts test/fileTree.test.ts test/mention.test.ts test/turns.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

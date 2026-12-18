@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 /** CodingView 是编码工作台：左侧可折叠的只读文件树，中间是流式对话。源码查看与 Diff 审批留给阶段 2。 */
 export function CodingView() {
   const files = useWorkspaceStore((store) => store.files);
+  const projectID = useWorkspaceStore((store) => store.project?.ProjectID);
   const appendMention = useWorkspaceStore((store) => store.appendMention);
   const [treeOpen, setTreeOpen] = useState(true);
   return (
@@ -23,7 +24,8 @@ export function CodingView() {
                 <PanelLeftClose className="size-4" />
               </Button>
             </div>
-            <FileTree files={files} onPick={(path) => appendMention("coding", path)} />
+            {/* 换了项目就换一棵树：上一个项目的折叠状态与筛选词不该带过来。 */}
+            <FileTree key={projectID ?? "none"} files={files} onPick={(path) => appendMention("coding", path)} />
           </>
         ) : (
           <Button variant="ghost" size="icon" className="mt-1.5 self-center" onClick={() => setTreeOpen(true)} aria-label="展开文件树" title="展开文件树">

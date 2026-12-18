@@ -25,10 +25,24 @@ import (
 // appVersion 是界面顶部状态栏显示的版本。
 const appVersion = "0.1.0"
 
+const (
+	logFileName = "yuanjian.log"
+	// maxLogBytes 是日志启动时轮转的阈值：超过就把旧日志让位给 .log.1，长期使用不会无限增长。
+	maxLogBytes = 8 << 20
+)
+
+// rotateLog 在日志超过 maxLogBytes 时把它改名为 .log.1（已有的 .log.1 直接被替换）。轮转失败只是日志
+// 长一点，不值得为此拒绝启动。
+func rotateLog(path string) {
+	if info, err := os.Stat(path); err == nil && info.Size() > maxLogBytes {
+		_ = os.Rename(path, path+".1")
+	}
+}
+
 func main() {
 	if err := run(); err != nil {
 		// GUI 程序没有控制台：不弹窗的话，用户看到的就是双击之后什么都没发生。
-		showFatalDialog(err.Error())
+		showDialog("源鉴 Yuanjian 启动失败", err.Error(), iconError)
 		os.Exit(1)
 	}
 }
@@ -38,8 +52,19 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	// 窗口是 GUI 程序，没有控制台；诊断信息写进数据目录下的日志文件。
-	logFile, err := os.OpenFile(filepath.Join(dataDir, "yuanjian.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// 同一个数据目录同时只能有一个源鉴进程。双开时第二个进程说清楚并退出，而不是两边各自改写同一份密钥库。
+	release, err := lockInstance(dataDir)
+	if errors.Is(err, errAlreadyRunning) {
+		showDialog("源鉴 Yuanjian", "源鉴已经在运行：同一份数据只能打开一个窗口。请回到已打开的窗口继续；如果它确实已经关了，稍等几秒再试。", iconInformation)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	// GUI 程序没有控制台：诊断信息写进数据目录下的日志文件。
+	rotateLog(filepath.Join(dataDir, logFileName))
+	logFile, err := os.OpenFile(filepath.Join(dataDir, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("yuanjian: open log file: %w", err)
 	}
@@ -103,6 +128,14 @@ func run() (err error) {
 		return err
 	}
 	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir})
+	// 上次运行被强行结束（断电、崩溃、被任务管理器结束）时留下的提问，在接受任何新提问之前先收尾。
+	interrupted, err := chat.RecoverInterrupted(context.Background())
+	if err != nil {
+		return fmt.Errorf("yuanjian: recover interrupted chats: %w", err)
+	}
+	if interrupted > 0 {
+		log.Printf("yuanjian: cancelled %d prompt(s) left running by the previous run", interrupted)
+	}
 
 	shell := &ShellService{events: events}
 	wailsApp := application.New(application.Options{

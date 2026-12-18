@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,6 +77,96 @@ func openMode(t *testing.T, chat *ChatService, projectID, mode string) *store.Se
 	return session
 }
 
+const testProviderKey = "local-http-test-key"
+
+// chatRig 是一轮对话测试需要的全套后端：数据目录、样例项目、存了测试 Key 的密钥库、代理、对话服务与事件服务。
+type chatRig struct {
+	db       *store.DB
+	vault    *secrets.Vault
+	proxy    *modelproxy.Proxy
+	chat     *ChatService
+	server   *EventServer
+	dataDir  string
+	projects *ProjectService
+	project  *store.Project
+}
+
+func newChatRig(t *testing.T) *chatRig {
+	t.Helper()
+	db, dataDir := openAppDB(t)
+	projects, project := projectFixture(t, db)
+	vault, err := secrets.OpenVault(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("local-test", testProviderKey); err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := modelproxy.New(db, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := proxy.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := filepath.Abs("../../pi-runner/dist/index.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := NewChatService(db, vault, proxy, ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir})
+	t.Cleanup(chat.Close)
+	server, err := ListenEvents(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return &chatRig{db: db, vault: vault, proxy: proxy, chat: chat, server: server, dataDir: dataDir, projects: projects, project: project}
+}
+
+// model 是指向本机脚本化上游（OpenAI 兼容接口）的模型配置。
+func (r *chatRig) model(upstreamURL string) ModelConfig {
+	return ModelConfig{Provider: "local-test", BaseURL: upstreamURL + "/v1", Model: "test-model", API: piworker.APIOpenAI}
+}
+
+// readTaskStream 读完一个任务的事件流（任务进入终态后服务端关连接），返回原始 SSE 文本。
+func readTaskStream(t *testing.T, server *EventServer, taskID string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/events?task_id="+taskID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Yuanjian-Token", server.Token)
+	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream of %s: %s %q (%v)", taskID, resp.Status, body, err)
+	}
+	return string(body)
+}
+
+// openaiChunk 是脚本化上游回放的 OpenAI 流式片段：先流出文字，再按需发起一次工具调用。
+func openaiChunk(w io.Writer, delta, finish string) {
+	fmt.Fprintf(w, "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n", delta, finish)
+}
+
+func toolCallDelta(id, name, args string) string {
+	return fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]}`, id, name, args)
+}
+
 func TestProjectAndModeSessions(t *testing.T) {
 	db, dataDir := openAppDB(t)
 	projects, project := projectFixture(t, db)
@@ -135,20 +224,29 @@ func TestProjectAndModeSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := chat.workspaceTools(project.ProjectID, files)
-	if _, err := tools(ctx, "read_file", []byte(`{"path":".env"}`)); !errors.Is(err, workspace.ErrPathDenied) {
+	if _, err := tools(ctx, "read_file", []byte(`{"path":".env"}`)); !refusedWith(err, "path_denied") {
 		t.Errorf("read_file must deny .env, got %v", err)
 	}
-	outside, err := json.Marshal(map[string]string{"path": t.TempDir()})
+	outsideArgs, err := json.Marshal(map[string]string{"path": t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"read_file", "list_dir"} {
-		if content, err := tools(ctx, tool, outside); content != "" || err != workspace.ErrPathDenied {
+		if content, err := tools(ctx, tool, outsideArgs); content != "" || !refusedWith(err, "path_denied") {
 			t.Errorf("%s outside workspace = (%q, %v), want only the stable denial", tool, content, err)
 		}
 	}
-	if content, err := tools(ctx, "list_dir", []byte(`{"path":"missing"}`)); content != "" || err != fs.ErrNotExist {
-		t.Errorf("list missing directory = (%q, %v), want only the stable not-found error", content, err)
+	if content, err := tools(ctx, "list_dir", []byte(`{"path":"missing"}`)); content != "" || !refusedWith(err, "not_found") {
+		t.Errorf("list missing directory = (%q, %v), want only the stable not-found refusal", content, err)
+	}
+	if _, err := tools(ctx, "read_file", []byte(`{"path":"."}`)); !refusedWith(err, "not_a_file") {
+		t.Errorf("read_file on a directory = %v, want the stable not-a-file refusal", err)
+	}
+	if _, err := tools(ctx, "read_file", []byte(`{"path":"hello.txt","offset":0}`)); !refusedWith(err, "bad_arguments") {
+		t.Errorf("read_file with an unknown argument = %v, want the stable bad-arguments refusal", err)
+	}
+	if _, err := tools(ctx, "grep", []byte(`{"path":"."}`)); !refusedWith(err, "unavailable") {
+		t.Errorf("an unavailable tool = %v, want the stable unavailable refusal", err)
 	}
 	if list, err := tools(ctx, "list_dir", []byte(`{"path":"."}`)); err != nil ||
 		!strings.Contains(list, "hello.txt") || strings.Contains(list, ".env") {
@@ -157,9 +255,23 @@ func TestProjectAndModeSessions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project.RootPath, "hello.txt"), []byte("new contents\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tools(ctx, "read_file", []byte(`{"path":"hello.txt"}`)); err != workspace.ErrRevisionMismatch {
+	if _, err := tools(ctx, "read_file", []byte(`{"path":"hello.txt"}`)); !refusedWith(err, "revision_mismatch") {
 		t.Errorf("a changed file must not be returned as part of the locked revision: %v", err)
 	}
+}
+
+// refusedWith 报告 err 是否是一次代码为 code 的稳定拒绝，且文字恰好是对应的原因（不多带本机信息）。
+func refusedWith(err error, code string) bool {
+	r, ok := errors.AsType[*toolRefusal](err)
+	if !ok || r.code != code {
+		return false
+	}
+	for _, known := range toolRefusals {
+		if known.code == code {
+			return r.cause == known.cause
+		}
+	}
+	return code == "bad_arguments" && r == errBadToolArguments || code == "unavailable" && r == errToolUnavailable
 }
 
 func TestChatFailureCodesReachSSE(t *testing.T) {
@@ -168,39 +280,12 @@ func TestChatFailureCodesReachSSE(t *testing.T) {
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
 	t.Cleanup(upstream.Close)
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := filepath.Abs("../../pi-runner/dist/index.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, code := range []string{"revision_read_failed", "proxy_register_failed", "runner_start_failed"} {
 		t.Run(code, func(t *testing.T) {
 			ctx := t.Context()
-			db, dataDir := openAppDB(t)
-			_, project := projectFixture(t, db)
-			vault, err := secrets.OpenVault(dataDir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := vault.Set("local-test", "local-test-key"); err != nil {
-				t.Fatal(err)
-			}
-			proxy, err := modelproxy.New(db, vault)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := proxy.Close(context.Background()); err != nil {
-					t.Error(err)
-				}
-			})
-			runtime := ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir}
-			chat := NewChatService(db, vault, proxy, runtime)
-			t.Cleanup(chat.Close)
-			session := openMode(t, chat, project.ProjectID, "coding")
+			rig := newChatRig(t)
+			db, chat := rig.db, rig.chat
+			session := openMode(t, chat, rig.project.ProjectID, "coding")
 			switch code {
 			case "revision_read_failed":
 				revision, err := db.GetRevision(ctx, session.RevisionID)
@@ -211,44 +296,23 @@ func TestChatFailureCodesReachSSE(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Remove(filepath.Join(dataDir, "artifacts", filepath.FromSlash(manifest.StoragePath))); err != nil {
+				if err := os.Remove(filepath.Join(rig.dataDir, "artifacts", filepath.FromSlash(manifest.StoragePath))); err != nil {
 					t.Fatal(err)
 				}
 			case "proxy_register_failed":
-				if err := proxy.Close(ctx); err != nil {
+				if err := rig.proxy.Close(ctx); err != nil {
 					t.Fatal(err)
 				}
 			case "runner_start_failed":
-				chat.runtime.NodePath = filepath.Join(dataDir, "unavailable-node.exe")
+				chat.runtime.NodePath = filepath.Join(rig.dataDir, "unavailable-node.exe")
 			}
-			server, err := ListenEvents(db)
+			id, err := chat.SendPrompt(ctx, session.SessionID, "check project", rig.model(upstream.URL))
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
-				if err := server.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			model := ModelConfig{Provider: "local-test", BaseURL: upstream.URL, Model: "test-model", API: piworker.APIOpenAI}
-			id, err := chat.SendPrompt(ctx, session.SessionID, "check project", model)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/events?task_id="+id, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Header.Set("X-Yuanjian-Token", server.Token)
-			resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"kind":"error","payload":"`+code+`"`) ||
-				strings.Contains(string(body), "unavailable-node.exe") {
-				t.Fatalf("failure stream = %s %q (%v), want code %q without system details", resp.Status, body, err, code)
+			body := readTaskStream(t, rig.server, id)
+			if !strings.Contains(body, `"kind":"error","payload":"`+code+`"`) || strings.Contains(body, "unavailable-node.exe") {
+				t.Fatalf("failure stream = %q, want code %q without system details", body, code)
 			}
 			task, err := db.GetTask(ctx, id)
 			if err != nil || task.State != "failed" || dbCount(t, db, "SELECT COUNT(*) FROM model_calls") != 0 {
@@ -260,28 +324,22 @@ func TestChatFailureCodesReachSSE(t *testing.T) {
 }
 
 func TestChatEventStream(t *testing.T) {
-	db, dataDir := openAppDB(t)
-	_, project := projectFixture(t, db)
-	vault, err := secrets.OpenVault(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := NewSettingsService(db, vault, dataDir)
-	const key = "local-http-test-key"
-	if err := settings.SaveProviderKey("local-test", key); err != nil {
-		t.Fatal(err)
-	}
+	rig := newChatRig(t)
+	db, chat, server, project := rig.db, rig.chat, rig.server, rig.project
+	settings := NewSettingsService(db, rig.vault, rig.dataDir)
 	if providers, err := settings.ListProviders(); err != nil || !slices.Equal(providers, []string{"local-test"}) {
 		t.Fatalf("providers: %v (%v)", providers, err)
 	}
+	const key = testProviderKey
 	outsideArgs, err := json.Marshal(map[string]string{"path": t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var hits atomic.Int32
 	release := make(chan struct{})
-	inFlight := make(chan struct{})
-	disconnected := make(chan struct{})
+	// 每个挂起的请求各投递一个信号：请求到达上游、上游看到客户端断开。
+	inFlight := make(chan struct{}, 2)
+	disconnected := make(chan struct{}, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || r.Header.Get("Authorization") != "Bearer "+key || r.URL.Path != "/v1/chat/completions" {
@@ -290,14 +348,11 @@ func TestChatEventStream(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		chunk := func(delta, finish string) {
-			fmt.Fprintf(w, "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n", delta, finish)
-		}
 		switch hits.Add(1) {
 		case 1:
-			chunk(`{"role":"assistant","content":"checking"}`, "null")
-			chunk(`{"tool_calls":[{"index":0,"id":"tc_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"hello.txt\"}"}}]}`, "null")
-			chunk(`{}`, `"tool_calls"`)
+			openaiChunk(w, `{"role":"assistant","content":"checking"}`, "null")
+			openaiChunk(w, toolCallDelta("tc_1", "read_file", `{"path":"hello.txt"}`), "null")
+			openaiChunk(w, `{}`, `"tool_calls"`)
 		case 2:
 			if !strings.Contains(string(body), "WORKSPACE-FILE-CONTENT") {
 				t.Error("the second request did not carry the workspace file contents")
@@ -307,11 +362,11 @@ func TestChatEventStream(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-			chunk(`{"role":"assistant","content":"answer"}`, "null")
-			chunk(`{}`, `"stop"`)
+			openaiChunk(w, `{"role":"assistant","content":"answer"}`, "null")
+			openaiChunk(w, `{}`, `"stop"`)
 		case 3:
-			chunk(fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"tc_denied","type":"function","function":{"name":"list_dir","arguments":%q}}]}`, string(outsideArgs)), "null")
-			chunk(`{}`, `"tool_calls"`)
+			openaiChunk(w, toolCallDelta("tc_denied", "list_dir", string(outsideArgs)), "null")
+			openaiChunk(w, `{}`, `"tool_calls"`)
 		case 4:
 			var request struct {
 				Messages []struct {
@@ -335,14 +390,14 @@ func TestChatEventStream(t *testing.T) {
 			if denied != "tool failed: "+workspace.ErrPathDenied.Error() {
 				t.Error("the denied tool result must contain only the stable reason")
 			}
-			chunk(`{"role":"assistant","content":"denied"}`, "null")
-			chunk(`{}`, `"stop"`)
-		case 5:
-			chunk(`{"role":"assistant","content":"waiting"}`, "null")
+			openaiChunk(w, `{"role":"assistant","content":"denied"}`, "null")
+			openaiChunk(w, `{}`, `"stop"`)
+		case 5, 6:
+			openaiChunk(w, `{"role":"assistant","content":"waiting"}`, "null")
 			w.(http.Flusher).Flush()
-			close(inFlight)
+			inFlight <- struct{}{}
 			<-r.Context().Done()
-			close(disconnected)
+			disconnected <- struct{}{}
 			return
 		default:
 			t.Error("unexpected model request")
@@ -350,36 +405,8 @@ func TestChatEventStream(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(upstream.Close)
-	proxy, err := modelproxy.New(db, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := proxy.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := filepath.Abs("../../pi-runner/dist/index.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	chat := NewChatService(db, vault, proxy, ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir})
-	t.Cleanup(chat.Close)
-	server, err := ListenEvents(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := server.Close(); err != nil {
-			t.Error(err)
-		}
-	})
 	session := openMode(t, chat, project.ProjectID, "coding")
-	model := ModelConfig{Provider: "local-test", BaseURL: upstream.URL + "/v1", Model: "test-model", API: piworker.APIOpenAI}
+	model := rig.model(upstream.URL)
 	taskID, err := chat.SendPrompt(t.Context(), session.SessionID, "read hello.txt", model)
 	if err != nil {
 		t.Fatal(err)
@@ -438,18 +465,18 @@ func TestChatEventStream(t *testing.T) {
 	if err != nil || len(usage) != 1 || usage[0].Calls != 2 {
 		t.Fatalf("settled usage: %v (%v)", usage, err)
 	}
+	// 同一个会话不能同时跑两个提问；审计会话是另一个会话，照常进行。
 	audit := openMode(t, chat, project.ProjectID, "audit")
 	taskID, err = chat.SendPrompt(t.Context(), audit.SessionID, "inspect the project scope", model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpoint = server.URL + "/api/events?task_id=" + taskID
-	denied, err := io.ReadAll(get(server.Token, "").Body)
-	if err != nil || !strings.Contains(string(denied), `"kind":"tool_call"`) || !strings.Contains(string(denied), `"kind":"tool_result"`) ||
-		!strings.Contains(string(denied), workspace.ErrPathDenied.Error()) || !strings.Contains(string(denied), `"payload":"denied"`) || hits.Load() != 4 {
-		t.Fatalf("denied tool roundtrip: %q (%v); upstream calls=%d", denied, err, hits.Load())
+	denied := readTaskStream(t, server, taskID)
+	if !strings.Contains(denied, `"kind":"tool_call"`) || !strings.Contains(denied, `\"reason\":\"path_denied\"`) ||
+		!strings.Contains(denied, `"payload":"denied"`) || hits.Load() != 4 {
+		t.Fatalf("denied tool roundtrip: %q; upstream calls=%d", denied, hits.Load())
 	}
-	t.Log("the upstream received a stable denial without system paths in the tool result")
+	t.Log("the model received the stable denial text and the UI received its stable code; neither carries a local path")
 
 	// 已完成任务的执行协程退出后，下一轮会在同一个会话文件中继续。
 	taskID, err = chat.SendPrompt(t.Context(), session.SessionID, "cancel this turn", model)
@@ -462,6 +489,10 @@ func TestChatEventStream(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancellable request did not reach the upstream")
 	}
+	if _, err := chat.SendPrompt(t.Context(), session.SessionID, "second prompt on a busy session", model); err == nil ||
+		!strings.Contains(err.Error(), "already has an active prompt") {
+		t.Fatalf("a second prompt on a busy session = %v, want the stable rejection", err)
+	}
 	chat.CancelPrompt(session.SessionID)
 	select {
 	case <-disconnected:
@@ -471,6 +502,139 @@ func TestChatEventStream(t *testing.T) {
 	cancelled, err := io.ReadAll(get(server.Token, "").Body)
 	if err != nil || !strings.Contains(string(cancelled), `"payload":"cancelled"`) || hits.Load() != 5 {
 		t.Fatalf("cancellation events = %q (%v); upstream calls = %d", cancelled, err, hits.Load())
+	}
+
+	// 带着在途提问关闭应用（关窗）：任务要落成 cancelled，上游请求要被掐断。
+	taskID, err = chat.SendPrompt(t.Context(), session.SessionID, "still running when the app closes", model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-inFlight:
+	case <-time.After(10 * time.Second):
+		t.Fatal("request for the close scenario did not reach the upstream")
+	}
+	chat.Close()
+	select {
+	case <-disconnected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not cut off the upstream request")
+	}
+	history, err := chat.ListHistory(t.Context(), session.SessionID)
+	if err != nil || len(history) == 0 || history[len(history)-1].TaskID != taskID || history[len(history)-1].State != "cancelled" {
+		t.Fatalf("the prompt in flight at Close = %+v (%v), want the last turn cancelled", history, err)
+	}
+}
+
+// 模型每一轮都要再读一次文件、永不停下：预算用完时应该是 runner 自己干净地停住（partial），
+// 而不是多要一轮、被代理按限流拒掉，变成一次看起来像供应商故障的失败。
+func TestChatStepBudgetEndsAsPartial(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		openaiChunk(w, fmt.Sprintf(`{"role":"assistant","content":"round %d"}`, n), "null")
+		openaiChunk(w, toolCallDelta(fmt.Sprintf("tc_%d", n), "read_file", `{"path":"hello.txt"}`), "null")
+		openaiChunk(w, `{}`, `"tool_calls"`)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	rig := newChatRig(t)
+	session := openMode(t, rig.chat, rig.project.ProjectID, "coding")
+	taskID, err := rig.chat.SendPrompt(t.Context(), session.SessionID, "keep reading", rig.model(upstream.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := readTaskStream(t, rig.server, taskID)
+	task, err := rig.db.GetTask(t.Context(), taskID)
+	settled := dbCount(t, rig.db, "SELECT COUNT(*) FROM model_calls WHERE state = 'settled'")
+	if err != nil || task.State != "partial" || !strings.Contains(stream, `"payload":"max_turns"`) ||
+		hits.Load() != maxChatSteps || settled != maxChatSteps || dbCount(t, rig.db, "SELECT COUNT(*) FROM model_calls") != maxChatSteps {
+		t.Fatalf("budget: task=%+v err=%v upstream hits=%d settled=%d; stream tail: %s",
+			task, err, hits.Load(), settled, stream[max(0, len(stream)-400):])
+	}
+}
+
+// 进程被强行结束后留在 running 的提问：下一次启动要把它收尾成 cancelled 并写明原因。否则界面会一直
+// 把它当成还在回答，又没有任何进程能停下来，那个会话就再也发不出新提问。
+func TestRecoverInterrupted(t *testing.T) {
+	rig := newChatRig(t)
+	session := openMode(t, rig.chat, rig.project.ProjectID, "coding")
+	ctx := t.Context()
+	// 崩溃前的现场：一个事件只写到一半的提问、一笔发出后结果不明的模型调用；旁边还有一个别的类型的在途任务。
+	crashed := &store.Task{ProjectID: rig.project.ProjectID, RevisionID: session.RevisionID,
+		SessionID: &session.SessionID, Kind: "coding_review", State: "running"}
+	other := &store.Task{ProjectID: rig.project.ProjectID, RevisionID: session.RevisionID, Kind: "audit_full", State: "running"}
+	done := &store.Task{ProjectID: rig.project.ProjectID, RevisionID: session.RevisionID,
+		SessionID: &session.SessionID, Kind: "coding_review", State: "completed"}
+	err := rig.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		for _, task := range []*store.Task{crashed, other, done} {
+			if err := rig.db.CreateTask(ctx, tx, task); err != nil {
+				return err
+			}
+		}
+		for i, event := range []struct{ kind, text string }{{"prompt", "问题"}, {"text_delta", "回答到一半"}} {
+			payload, err := json.Marshal(event.text)
+			if err != nil {
+				return err
+			}
+			if err := rig.db.AppendTaskEvent(ctx, tx, &store.TaskEvent{TaskID: crashed.TaskID,
+				Seq: int64(i + 1), Kind: event.kind, PayloadJSON: payload}); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO model_calls (call_id, session_id, provider, model, state, created_at)
+			VALUES ('mid-flight', ?, 'local-test', 'test-model', 'sending', 1)`, session.SessionID)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// “下一个进程”在同一份数据上启动：代理先收拾账本，对话服务再收拾任务。
+	next, err := modelproxy.New(rig.db, rig.vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close(ctx)
+	n, err := rig.chat.RecoverInterrupted(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("RecoverInterrupted = (%d, %v), want exactly the crashed chat task", n, err)
+	}
+	states := map[string]string{}
+	rows, err := rig.db.ReadDB().QueryContext(ctx, `SELECT task_id, state FROM tasks`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, state string
+		if err := rows.Scan(&id, &state); err != nil {
+			t.Fatal(err)
+		}
+		states[id] = state
+	}
+	if err := rows.Err(); err != nil || rows.Close() != nil {
+		t.Fatal(err)
+	}
+	if states[crashed.TaskID] != "cancelled" || states[other.TaskID] != "running" || states[done.TaskID] != "completed" {
+		t.Errorf("states after recovery = %v: only the crashed chat task may change", states)
+	}
+	history, err := rig.chat.ListHistory(ctx, session.SessionID)
+	var recovered *ChatTurn
+	for i := range history {
+		if history[i].TaskID == crashed.TaskID {
+			recovered = &history[i]
+		}
+	}
+	if err != nil || recovered == nil || recovered.State != "cancelled" || len(recovered.Events) != 3 ||
+		recovered.Events[2].Kind != "finished" || recovered.Events[2].Text != interruptedFinish {
+		t.Fatalf("recovered turn = %+v (%v), want the partial answer followed by an explicit %s finish", history, err, interruptedFinish)
+	}
+	if dbCount(t, rig.db, "SELECT COUNT(*) FROM model_calls WHERE state = 'unknown'") != 1 {
+		t.Error("the call that was in flight at the crash must be recorded as unknown, never re-sent")
+	}
+	if n, err := rig.chat.RecoverInterrupted(ctx); err != nil || n != 0 {
+		t.Errorf("second recovery = (%d, %v), want a no-op", n, err)
 	}
 }
 

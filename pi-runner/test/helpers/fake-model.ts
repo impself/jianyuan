@@ -11,6 +11,8 @@ export interface Step {
   hang?: boolean;
   /** Answers with an HTTP error of this status instead of a message. */
   status?: number;
+  /** Body text of that error response; defaults to a rate-limit sounding message. */
+  error?: string;
 }
 
 export interface ModelRequest {
@@ -74,7 +76,7 @@ export class FakeModel {
     const step = this.script[index] ?? { text: "FINAL" };
     if (step.status !== undefined) {
       res.writeHead(step.status, { "content-type": "application/json" });
-      res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "rate limited by fake" } }));
+      res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: step.error ?? "rate limited by fake" } }));
       return;
     }
     res.writeHead(200, { "content-type": "text/event-stream" });

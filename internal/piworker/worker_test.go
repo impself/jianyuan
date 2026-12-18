@@ -1,7 +1,6 @@
 package piworker
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -11,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -488,123 +486,6 @@ func parsePID(t *testing.T, message string) int {
 	return pid
 }
 
-// ---- 真实模型验收的本地配置（供 worker_real_llm_test.go 使用）----
-//
-// 非敏感项放仓库根目录的 .env（已被 Git 忽略，模板见 .env.example）；API Key 不落明文，
-// 经 DPAPI 密钥库保管，位置在用户目录而不是仓库里。
-
-// realModelKeyEnv 是 API Key 唯一的录入入口：只在当前终端会话里临时设置，由测试加密入库。
-const realModelKeyEnv = "YUANJIAN_REAL_LLM_API_KEY"
-
-// realModelConfig 是真实模型验收的非敏感配置。
-type realModelConfig struct {
-	provider string
-	baseURL  string
-	model    string
-	api      string
-}
-
-// loadRealModelConfig 读取 .env 里的非敏感项，进程环境变量可以覆盖文件里的值。
-// 配置不齐时 missing 列出缺的变量名。.env 里一旦出现 API Key 就返回错误：明文密钥落进仓库目录
-// 必须当场拦下，而不是悄悄用掉。
-func loadRealModelConfig(dotEnvPath string) (realModelConfig, []string, error) {
-	vars, err := readDotEnv(dotEnvPath)
-	if err != nil {
-		return realModelConfig{}, nil, err
-	}
-	if _, leaked := vars[realModelKeyEnv]; leaked {
-		return realModelConfig{}, nil, fmt.Errorf(
-			"%s must not contain %s: a key in that file is plaintext on disk; delete the line and set $env:%s in the terminal instead",
-			dotEnvPath, realModelKeyEnv, realModelKeyEnv)
-	}
-	var cfg realModelConfig
-	var missing []string
-	for _, field := range [...]struct {
-		name string
-		dst  *string
-	}{
-		{"YUANJIAN_REAL_LLM_PROVIDER", &cfg.provider},
-		{"YUANJIAN_REAL_LLM_BASE_URL", &cfg.baseURL},
-		{"YUANJIAN_REAL_LLM_MODEL", &cfg.model},
-		{"YUANJIAN_REAL_LLM_API", &cfg.api},
-	} {
-		if *field.dst = cmp.Or(os.Getenv(field.name), vars[field.name]); *field.dst == "" {
-			missing = append(missing, field.name)
-		}
-	}
-	return cfg, missing, nil
-}
-
-// realModelVaultDir 是真实模型验收存放密钥的位置：%LOCALAPPDATA%\yuanjian\real-llm。
-// 放在用户目录而不是仓库里：磁盘上只有 DPAPI 密文，换机器、换 Windows 用户都解不开。
-func realModelVaultDir() (string, error) {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("locate the user cache dir: %w", err)
-	}
-	return filepath.Join(cache, "yuanjian", "real-llm"), nil
-}
-
-// realModelKey 取供应商的 API Key。进程环境里有 YUANJIAN_REAL_LLM_API_KEY 时把它覆盖写入密钥库并
-// 返回 imported=true；否则从密钥库解密读取。密钥库里也没有时 key 为空。
-func realModelKey(vaultDir, provider string) (key string, imported bool, err error) {
-	vault, err := secrets.OpenVault(vaultDir)
-	if err != nil {
-		return "", false, err
-	}
-	if fromEnv := os.Getenv(realModelKeyEnv); fromEnv != "" {
-		if err := vault.Set(provider, fromEnv); err != nil {
-			return "", false, fmt.Errorf("store %s in the vault: %w", realModelKeyEnv, err)
-		}
-		return fromEnv, true, nil
-	}
-	key, err = vault.Get(provider)
-	if errors.Is(err, secrets.ErrSecretNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return key, false, nil
-}
-
-// readDotEnv 解析最简格式的 KEY=VALUE 文件：空行与整行 # 注释忽略，值两侧成对引号去掉。
-// 文件不存在视为“没有配置”，不是错误。
-func readDotEnv(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	// Windows 上用 PowerShell 重定向生成的文件常是 UTF-16，键名根本读不出来，直接说清楚。
-	if bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF}) {
-		return nil, fmt.Errorf("%s is UTF-16 encoded; save it as UTF-8", path)
-	}
-	vars := make(map[string]string)
-	for line := range strings.Lines(strings.TrimPrefix(string(data), "\uFEFF")) {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		name, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, fmt.Errorf("%s: not a KEY=VALUE line: %.80s", path, line)
-		}
-		vars[strings.TrimSpace(name)] = unquote(strings.TrimSpace(value))
-	}
-	return vars, nil
-}
-
-// unquote 去掉值两侧成对的引号。
-func unquote(s string) string {
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
 func TestWorker_ToolRoundTrip(t *testing.T) {
 	env := newTestEnv(t, fakeStep{text: "Reading the file.", toolCall: true}, fakeStep{text: "FINAL: the file is safe."})
 	// 宿主机里塞满绝不能进子进程的变量，尤其是供应商 Key。
@@ -1053,119 +934,99 @@ func TestSpawn_HonoursCancelledContext(t *testing.T) {
 	}
 }
 
-func TestWorker_ToolOutputWithInvalidUTF8StillReachesTheModel(t *testing.T) {
-	env := newTestEnv(t, fakeStep{text: "Reading.", toolCall: true}, fakeStep{text: "FINAL"})
-	w := env.spawn(t, func(context.Context, string, json.RawMessage) (string, error) {
-		return "head\xff mid\xfe tail", nil // 两处各自独立的非法 UTF-8：json/v2 拒绝原样编码
-	}, nil)
+// 工具输出与工具失败的文本都可能带非法 UTF-8（Windows 上的 GBK 文件名、命令 stderr）。json/v2 拒绝原样编码，
+// 而这帧发不出去的话，模型那一侧的工具调用就永远等不到结果。
+func TestWorker_InvalidUTF8StillReachesTheModel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  ToolHandler
+		want string
+	}{
+		{"tool output", func(context.Context, string, json.RawMessage) (string, error) {
+			return "head\xff mid\xfe tail", nil // 两处各自独立的非法 UTF-8
+		}, "head\uFFFD mid\uFFFD tail"},
+		{"tool failure", func(context.Context, string, json.RawMessage) (string, error) {
+			return "", errors.New("cannot read head\xff mid\xfe tail")
+		}, "tool failed: cannot read head\uFFFD mid\uFFFD tail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, fakeStep{text: "Reading.", toolCall: true}, fakeStep{text: "FINAL"})
+			w := env.spawn(t, tc.run, nil)
+			// 帧发不出去时表现是“永远等不到结果”，所以给个期限，让回归表现为失败而不是挂死。
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			res, err := w.Prompt(ctx, "Read the binary-ish file.", 8)
+			if err != nil {
+				t.Fatalf("Prompt: %v", err)
+			}
+			if res.StopReason != "end_turn" {
+				t.Errorf("stop reason = %q, want end_turn", res.StopReason)
+			}
+			if _, _, _, bodies := env.upstream.snapshot(); !strings.Contains(bodies[len(bodies)-1], tc.want) {
+				t.Errorf("the model must receive the cleaned-up text %q:\n%s", tc.want, bodies[len(bodies)-1])
+			}
+		})
+	}
+}
 
-	res, err := w.Prompt(t.Context(), "Read the binary-ish file.", 8)
+func TestPrompt_OversizedFrameIsRefusedLocally(t *testing.T) {
+	env := newTestEnv(t, fakeStep{text: "FINAL"})
+	w := env.spawn(t, unusedTools, nil)
+	// 超限的帧写出去只会被 runner 整行丢弃：在本地拒掉，runner 根本没见过它，下一轮照常进行。
+	if _, err := w.Prompt(t.Context(), strings.Repeat("x", maxFrameBytes), 8); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized prompt = %v, want the local frame-limit error", err)
+	}
+	if _, err := w.Prompt(t.Context(), "still alive", 8); err != nil {
+		t.Fatalf("Prompt after a refused frame: %v", err)
+	}
+	if _, _, _, bodies := env.upstream.snapshot(); len(bodies) != 1 {
+		t.Errorf("upstream saw %d requests, want exactly one", len(bodies))
+	}
+}
+
+// runner 在流里吐出一行超过 4 MiB 的内容：之后的字节边界都不可信，这一轮必须以协议错误收场。
+func TestWorker_OversizedFrameFromRunnerFailsTheTurn(t *testing.T) {
+	env := newTestEnv(t)
+	script := filepath.Join(t.TempDir(), "oversized.js")
+	writeTestFile(t, script, "process.stdout.write('{\"v\":1,\"type\":\"ready\",\"pid\":'+process.pid+'}\\n');"+
+		"process.stdout.write('x'.repeat(5*1024*1024)+'\\n');setInterval(() => {}, 1000);")
+	cfg := env.cfg
+	cfg.RunnerPath = script
+	w, err := Spawn(t.Context(), cfg, env.db, unusedTools, nil)
 	if err != nil {
-		t.Fatalf("Prompt: %v", err)
+		t.Fatalf("Spawn: %v", err)
 	}
-	if res.StopReason != "end_turn" {
-		t.Errorf("stop reason = %q, want end_turn", res.StopReason)
+	t.Cleanup(func() { _ = w.Close() })
+	if _, err := w.Prompt(t.Context(), "hello", 8); !errors.Is(err, ErrRunnerExited) || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("Prompt = %v, want ErrRunnerExited naming the oversized frame", err)
 	}
-	_, _, _, bodies := env.upstream.snapshot()
-	if !strings.Contains(bodies[len(bodies)-1], "head\uFFFD mid\uFFFD tail") {
-		t.Errorf("the model must receive the tool output with invalid bytes replaced:\n%s", bodies[len(bodies)-1])
+	if pidAlive(w.PID()) {
+		t.Errorf("oversized runner pid %d survived", w.PID())
 	}
 }
 
-func TestReadDotEnv(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".env")
-	t.Run("a missing file means nothing is configured", func(t *testing.T) {
-		vars, err := readDotEnv(path)
-		if err != nil || len(vars) != 0 {
-			t.Fatalf("readDotEnv = (%v, %v), want no variables and no error", vars, err)
-		}
-	})
-	// BOM、注释、CRLF、成对引号、等号两侧空格、值里的 # 都要原样处理。
-	writeTestFile(t, path, "\uFEFF# 模板注释\r\n\r\nA=one\r\nQ=\"two words\"\r\nS='three'\r\n  SPACED = four \r\nURL=https://example.test/v4#fragment\r\n")
-	vars, err := readDotEnv(path)
+// runner 活着却不再读 stdin：管道写会一直阻塞。不能等到关应用才靠强杀解开，到点就终止它。
+func TestWorker_StuckStdinWriteTerminatesRunner(t *testing.T) {
+	env := newTestEnv(t)
+	script := filepath.Join(t.TempDir(), "mute-reader.js")
+	writeTestFile(t, script, "process.stdout.write('{\"v\":1,\"type\":\"ready\",\"pid\":'+process.pid+'}\\n');setInterval(() => {}, 1000);")
+	cfg := env.cfg
+	cfg.RunnerPath = script
+	w, err := Spawn(t.Context(), cfg, env.db, unusedTools, nil)
 	if err != nil {
-		t.Fatalf("readDotEnv: %v", err)
+		t.Fatalf("Spawn: %v", err)
 	}
-	want := map[string]string{"A": "one", "Q": "two words", "S": "three", "SPACED": "four", "URL": "https://example.test/v4#fragment"}
-	if !maps.Equal(vars, want) {
-		t.Errorf("parsed = %v, want %v", vars, want)
-	}
-	t.Run("UTF-16 is rejected with a hint", func(t *testing.T) {
-		writeTestFile(t, path, string([]byte{0xFF, 0xFE, 'A', 0, '=', 0, '1', 0}))
-		if _, err := readDotEnv(path); err == nil || !strings.Contains(err.Error(), "UTF-8") {
-			t.Errorf("readDotEnv error = %v, want a hint to save the file as UTF-8", err)
-		}
-	})
-	t.Run("a line without = is an error", func(t *testing.T) {
-		writeTestFile(t, path, "A=1\nBROKEN\n")
-		if _, err := readDotEnv(path); err == nil || !strings.Contains(err.Error(), "KEY=VALUE") {
-			t.Errorf("readDotEnv error = %v, want it to name the broken line format", err)
-		}
-	})
-}
+	t.Cleanup(func() { _ = w.Close() })
+	pid := w.PID()
+	w.writeTimeout = 300 * time.Millisecond
 
-func TestLoadRealModelConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".env")
-	complete := "YUANJIAN_REAL_LLM_PROVIDER=zhipu\n" +
-		"YUANJIAN_REAL_LLM_BASE_URL=https://example.test/v4\n" +
-		"YUANJIAN_REAL_LLM_MODEL=file-model\n" +
-		"YUANJIAN_REAL_LLM_API=openai-completions\n"
-	clearRealModelEnv(t)
-
-	if _, missing, err := loadRealModelConfig(path); err != nil || len(missing) != 4 {
-		t.Fatalf("without a file = (%v, %v), want all four variables reported missing", missing, err)
+	out := <-startPrompt(w, t.Context(), strings.Repeat("x", 1<<20))
+	if out.err == nil || !strings.Contains(out.err.Error(), "stopped reading stdin") {
+		t.Fatalf("stuck prompt = %v, want the write to be cut off by the watchdog", out.err)
 	}
-	writeTestFile(t, path, complete)
-	t.Run("file values, environment overrides", func(t *testing.T) {
-		cfg, missing, err := loadRealModelConfig(path)
-		if err != nil || len(missing) != 0 {
-			t.Fatalf("loadRealModelConfig = (%v, %v)", missing, err)
-		}
-		want := realModelConfig{provider: "zhipu", baseURL: "https://example.test/v4", model: "file-model", api: APIOpenAI}
-		if cfg != want {
-			t.Errorf("config = %+v, want %+v", cfg, want)
-		}
-		t.Setenv("YUANJIAN_REAL_LLM_MODEL", "env-model")
-		if cfg, _, _ := loadRealModelConfig(path); cfg.model != "env-model" {
-			t.Errorf("model = %q, want the environment variable to win over the file", cfg.model)
-		}
-	})
-	t.Run("a key in the file is refused", func(t *testing.T) {
-		writeTestFile(t, path, complete+"YUANJIAN_REAL_LLM_API_KEY=sk-leaked\n")
-		if _, _, err := loadRealModelConfig(path); err == nil || !strings.Contains(err.Error(), "must not contain") {
-			t.Errorf("loadRealModelConfig error = %v, want it to refuse the plaintext key", err)
-		}
-	})
-}
-
-func TestRealModelKey(t *testing.T) {
-	vaultDir := filepath.Join(t.TempDir(), "vault")
-	const key = "sk-from-this-terminal-session"
-	clearRealModelEnv(t)
-	if got, imported, err := realModelKey(vaultDir, "zhipu"); err != nil || got != "" || imported {
-		t.Fatalf("empty vault = (%q, %v, %v), want no key and no error", got, imported, err)
+	if pidAlive(pid) {
+		t.Errorf("runner pid %d survived the stuck write", pid)
 	}
-	t.Setenv(realModelKeyEnv, key)
-	if got, imported, err := realModelKey(vaultDir, "zhipu"); err != nil || got != key || !imported {
-		t.Fatalf("import = (%q, %v, %v), want the key from the environment to be stored", got, imported, err)
-	}
-	// 终端会话结束后环境变量消失，密钥库仍能解出同一把 Key；别的供应商看不到它。
-	t.Setenv(realModelKeyEnv, "")
-	if got, imported, err := realModelKey(vaultDir, "zhipu"); err != nil || got != key || imported {
-		t.Fatalf("read back = (%q, %v, %v), want the stored key", got, imported, err)
-	}
-	if got, _, _ := realModelKey(vaultDir, "other"); got != "" {
-		t.Errorf("another provider must not see this key, got %q", got)
-	}
-}
-
-// clearRealModelEnv 清掉宿主终端里可能存在的真实模型变量，让断言只取决于测试给出的输入。
-func clearRealModelEnv(t *testing.T) {
-	t.Helper()
-	for _, suffix := range []string{"PROVIDER", "BASE_URL", "MODEL", "API"} {
-		t.Setenv("YUANJIAN_REAL_LLM_"+suffix, "")
-	}
-	t.Setenv(realModelKeyEnv, "")
 }
 
 // writeTestFile 写一个测试输入文件。

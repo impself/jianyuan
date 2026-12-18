@@ -29,8 +29,9 @@ const (
 	artifactKindLog     = "log"     // 规格 04 中 artifacts.kind 的取值
 
 	defaultStartupTimeout = 20 * time.Second
-	closeGrace            = 3 * time.Second // shutdown 后等 runner 自行退出的时间
-	cancelGrace           = 2 * time.Second // cancel 后等当前轮停下的时间
+	closeGrace            = 3 * time.Second  // shutdown 后等 runner 自行退出的时间
+	cancelGrace           = 2 * time.Second  // cancel 后等当前轮停下的时间
+	writeStuckAfter       = 10 * time.Second // 一次管道写入最长允许阻塞的时间，超过说明 runner 不再读 stdin
 	stderrTailBytes       = 8 << 10
 	createNoWindow        = 0x08000000 // CREATE_NO_WINDOW：桌面应用不该弹出控制台
 )
@@ -134,11 +135,12 @@ type Worker struct {
 	tools   ToolHandler
 	onEvent EventSink
 
-	writeMu sync.Mutex     // Prompt、tool_result、cancel、shutdown 可能并发写，一帧一次 Write
-	gate    chan struct{}  // 容量 1：同一时刻只跑一轮 prompt
-	exited  chan struct{}  // 进程退出且 stdio 排空后关闭
-	stderr  *tailBuffer    // 诊断信息：只留末尾若干字节
-	wg      sync.WaitGroup // readLoop 与每次工具调用
+	writeMu      sync.Mutex     // Prompt、tool_result、cancel、shutdown 可能并发写，一帧一次 Write
+	writeTimeout time.Duration  // 一次管道写入最长允许阻塞的时间，超过说明 runner 不再读 stdin
+	gate         chan struct{}  // 容量 1：同一时刻只跑一轮 prompt
+	exited       chan struct{}  // 进程退出且 stdio 排空后关闭
+	stderr       *tailBuffer    // 诊断信息：只留末尾若干字节
+	wg           sync.WaitGroup // readLoop 与每次工具调用
 
 	mu      sync.Mutex // 保护下面四个字段
 	turn    *turnState
@@ -183,6 +185,7 @@ func Spawn(ctx context.Context, cfg SpawnConfig, db *store.DB, tools ToolHandler
 	w := &Worker{
 		cfg: cfg, cmd: cmd, job: job, db: db, tools: tools, onEvent: onEvent,
 		gate: make(chan struct{}, 1), exited: make(chan struct{}), stderr: newTailBuffer(stderrTailBytes),
+		writeTimeout: writeStuckAfter,
 	}
 	cmd.Stderr = w.stderr
 	stdin, err := cmd.StdinPipe()
@@ -354,8 +357,18 @@ func (w *Worker) send(v any) error {
 	if err != nil {
 		return fmt.Errorf("piworker: encode frame: %w", err)
 	}
+	if len(line) > maxFrameBytes {
+		// 不写出去：runner 会整行丢弃并回一个不带轮次号的错误帧，被丢的那一轮就再也对不上了。
+		return fmt.Errorf("piworker: frame of %d bytes exceeds the %d-byte limit", len(line), maxFrameBytes)
+	}
+	// runner 停止读 stdin 时管道写会一直阻塞，并连带卡住等写锁的 cancel 与 shutdown：到点终止进程让写入返回。
+	stop := w.job.terminateAfter(w.writeTimeout)
 	// 一次 Write 写完一整帧：并发的 tool_result 不会把别的帧从中间切开。
-	if _, err := w.stdin.Write(append(line, '\n')); err != nil {
+	_, err = w.stdin.Write(append(line, '\n'))
+	if forced, killErr := stop(); forced {
+		return errors.Join(err, killErr, fmt.Errorf("piworker: runner stopped reading stdin for %s and was terminated", w.writeTimeout))
+	}
+	if err != nil {
 		return fmt.Errorf("piworker: write frame: %w", err)
 	}
 	return nil
@@ -450,11 +463,11 @@ func (w *Worker) runTool(t *turnState, call *ToolCall) {
 	res.OK, res.Content = err == nil, strings.ToValidUTF8(content, "\uFFFD")
 	switch {
 	case err != nil:
-		res.Content = err.Error()
+		res.Content = failureText(err)
 	case len(content) > toolResultInlineMax:
 		id, storeErr := w.offload(t.ctx, content)
 		if storeErr != nil {
-			res.OK, res.Content = false, storeErr.Error()
+			res.OK, res.Content = false, failureText(storeErr)
 		} else {
 			res.ArtifactID, res.Truncated, res.Content = id, true, preview(res.Content)
 		}
@@ -481,11 +494,27 @@ func preview(s string) string {
 	if len(s) <= toolResultPreview {
 		return s
 	}
-	cut := s[:toolResultPreview]
+	return fmt.Sprintf("%s\n[truncated: %d bytes in total, full output saved as an artifact]", prefix(s, toolResultPreview), len(s))
+}
+
+// failureText 把工具失败的错误文本整理成一定能发出去的形式：非法 UTF-8 换成 U+FFFD（否则这帧编码失败、
+// 模型那一侧的工具调用永远等不到结果），过长则截断。
+func failureText(err error) string {
+	const note = "\n[truncated]"
+	msg := strings.ToValidUTF8(err.Error(), "\uFFFD")
+	if len(msg) <= toolResultPreview {
+		return msg
+	}
+	return prefix(msg, toolResultPreview-len(note)) + note
+}
+
+// prefix 返回不超过 max 字节、且不切断多字节字符的前缀。
+func prefix(s string, max int) string {
+	cut := s[:min(len(s), max)]
 	for !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
-	return fmt.Sprintf("%s\n[truncated: %d bytes in total, full output saved as an artifact]", cut, len(s))
+	return cut
 }
 
 func (w *Worker) activeTurn() *turnState {

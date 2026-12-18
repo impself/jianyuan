@@ -32,6 +32,8 @@ var (
 	ErrRootChanged = fmt.Errorf("%w: registered root has changed; select the workspace again", ErrPathDenied)
 	// ErrRevisionMismatch 表示文件不在当前版本清单内，或内容已变更。
 	ErrRevisionMismatch = fmt.Errorf("%w: file does not match the selected revision; refresh the revision", ErrPathDenied)
+	// ErrNotRegularFile：路径指向目录或设备，没有可读的文本内容。
+	ErrNotRegularFile = fmt.Errorf("%w: not a regular file", ErrPathDenied)
 	// ErrBinaryFile：文件内容不是文本，不能读给模型。
 	ErrBinaryFile = errors.New("workspace: binary file")
 	// ErrTooLarge：文件超过单次可读取的上限。
@@ -267,10 +269,6 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	if err != nil {
 		return "", false, err
 	}
-	expected, exists := s.files[rel]
-	if s.files != nil && !exists {
-		return "", false, ErrRevisionMismatch
-	}
 	file, err := root.Open(filepath.FromSlash(rel))
 	if err != nil {
 		return "", false, err
@@ -280,8 +278,13 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	if err != nil {
 		return "", false, err
 	}
+	// 先说明“这不是文件”，再谈版本清单：目录本来就不在清单里，报成版本不一致会误导模型去刷新版本。
 	if !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf("workspace: %q is not a regular file", requested)
+		return "", false, ErrNotRegularFile
+	}
+	expected, exists := s.files[rel]
+	if s.files != nil && !exists {
+		return "", false, ErrRevisionMismatch
 	}
 	if info.Size() > maxFileBytes {
 		return "", false, ErrTooLarge
