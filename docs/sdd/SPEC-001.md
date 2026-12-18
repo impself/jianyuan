@@ -93,3 +93,9 @@ go test -v -race -tags "sqlite_fts5 sqlite_json" ./internal/store/...
 - [ ] 16 协程同时各写 50 条 `task_events`（共 800 条），`SQLITE_BUSY` 次数为 `0`，事件总数严格等于 800；
 - [ ] `knowledge_fts` 支持中英文关键词插入与 `MATCH` 查询；
 - [ ] 篡改磁盘 Artifact 文件后 `ReadArtifact` 明确返回 `ErrArtifactCorrupted`。
+
+---
+
+## 7. 实施记录补充：文件布局（2026-12-18）
+
+第 3 节列出的 `projects_repo.go` 原本装着五张表的增删改查，2026-12-18 按表拆成四个文件，接口签名与行为不变：`projects_repo.go`（各表共用的小工具 + projects）、`revisions_repo.go`、`sessions_repo.go`、`tasks_repo.go`（含 task_events）。`db.go`、`artifacts.go`、`migrate.go` 未动。详见[后端精简](../outputs/S1-后端精简.md)。
