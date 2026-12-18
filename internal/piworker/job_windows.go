@@ -3,7 +3,10 @@ package piworker
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -80,8 +83,26 @@ func newKillOnCloseJob() (*jobObject, error) {
 	return &jobObject{handle: syscall.Handle(handle)}, nil
 }
 
-// assign 把已启动的子进程放进作业。放不进去时返回错误，由调用方负责杀掉子进程——
-// 绝不留一个不受作业管束的进程。
+func (j *jobObject) start(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("piworker: start %s: %w", cmd.Path, err)
+	}
+	err := j.assign(cmd.Process.Pid)
+	if err == nil {
+		return nil
+	}
+	// 子进程未加入作业，必须直接终止，并在启动 stdout 读取协程前回收。
+	killErr := cmd.Process.Kill()
+	if errors.Is(killErr, os.ErrProcessDone) {
+		killErr = nil
+	}
+	waitErr := cmd.Wait()
+	if _, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+		waitErr = nil
+	}
+	return errors.Join(err, killErr, waitErr)
+}
+
 func (j *jobObject) assign(pid int) error {
 	proc, err := syscall.OpenProcess(processSetQuota|syscall.PROCESS_TERMINATE, false, uint32(pid))
 	if err != nil {
@@ -103,6 +124,18 @@ func (j *jobObject) terminate() error {
 		return fmt.Errorf("piworker: TerminateJobObject: %w", callError(err))
 	}
 	return nil
+}
+
+// terminateAfter 返回取消计时的函数；如果已经开始终止，等待系统调用结束再释放句柄。
+func (j *jobObject) terminateAfter(delay time.Duration) func() (bool, error) {
+	done := make(chan error, 1)
+	timer := time.AfterFunc(delay, func() { done <- j.terminate() })
+	return func() (bool, error) {
+		if timer.Stop() {
+			return false, nil
+		}
+		return true, <-done
+	}
 }
 
 // close 释放作业句柄；此时若仍有成员进程，KILL_ON_JOB_CLOSE 会把它们全部终止。

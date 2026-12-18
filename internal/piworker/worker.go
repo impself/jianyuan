@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -197,9 +196,8 @@ func Spawn(ctx context.Context, cfg SpawnConfig, db *store.DB, tools ToolHandler
 		_ = job.close()
 		return nil, fmt.Errorf("piworker: stdout pipe: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		_ = job.close()
-		return nil, fmt.Errorf("piworker: start %s: %w", cfg.NodePath, err)
+	if err := job.start(cmd); err != nil {
+		return nil, errors.Join(err, job.close())
 	}
 	ready := make(chan error, 1)
 	w.wg.Go(func() { w.readLoop(stdout, ready) })
@@ -207,10 +205,6 @@ func Spawn(ctx context.Context, cfg SpawnConfig, db *store.DB, tools ToolHandler
 	// fail 是进程启动之后的统一失败出口：强制回收进程与作业，回收本身的错误一并返回。
 	fail := func(err error) (*Worker, error) { return nil, errors.Join(err, w.teardown()) }
 
-	// 必须在进程启动后立刻入作业：放不进去就绝不留一个不受作业管束的进程。
-	if err := job.assign(cmd.Process.Pid); err != nil {
-		return fail(err)
-	}
 	select {
 	case err := <-ready:
 		if err != nil {
@@ -317,29 +311,24 @@ func (w *Worker) shutdown() error {
 	if t := w.activeTurn(); t != nil {
 		t.cancel()
 	}
-	// runner 已经不在时写失败是正常的，真正要等的是进程退出。
+	// 管道写入也计入关闭时限，runner 停止读取时由计时器终止进程。
+	stop := w.job.terminateAfter(closeGrace)
 	_ = w.send(controlFrame{V: protocolVersion, Type: "shutdown", ReqID: "shutdown"})
-	var forced atomic.Bool
-	timer := time.AfterFunc(closeGrace, func() {
-		forced.Store(true)
-		_ = w.job.terminate()
-	})
 	<-w.exited
-	timer.Stop()
+	forced, err := stop()
 	w.wg.Wait()
-	err := w.job.close()
-	if forced.Load() {
-		return errors.Join(err, fmt.Errorf("piworker: runner ignored shutdown for %s; job terminated", closeGrace))
+	if forced {
+		err = errors.Join(err, fmt.Errorf("piworker: runner did not exit within %s after shutdown began", closeGrace))
 	}
-	return err
+	return errors.Join(err, w.job.close())
 }
 
 // teardown 强制回收：终止作业内的全部进程、等 stdio 排空、释放作业句柄。用于启动失败。
 func (w *Worker) teardown() error {
-	_ = w.job.terminate()
+	err := w.job.terminate()
 	<-w.exited
 	w.wg.Wait()
-	return w.job.close()
+	return errors.Join(err, w.job.close())
 }
 
 // send 串行写入一帧。进程退出后再写只会得到 ErrRunnerExited，不会 panic。
@@ -362,8 +351,7 @@ func (w *Worker) send(v any) error {
 	return nil
 }
 
-// readLoop 是 stdout 的唯一读者，也是 cmd.Wait 的唯一调用者：逐行解析帧并路由，直到流结束，
-// 然后把进程退出转成 Exit 事件并关闭 exited。由 wg.Go 启动，返回时自动 Done。
+// 子进程加入作业后，由 readLoop 读取 stdout，并在退出时调用 cmd.Wait 与发布 Exit 事件。
 func (w *Worker) readLoop(stdout io.Reader, ready chan<- error) {
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64<<10), maxFrameBytes+1)
@@ -397,13 +385,13 @@ func (w *Worker) readLoop(stdout io.Reader, ready chan<- error) {
 	}
 
 	// 流已结束。关掉 stdin 让 runner 走 EOF 自行退出；它若卡住，到点终止整个作业。
+	stop := w.job.terminateAfter(closeGrace)
 	_ = w.stdin.Close()
-	kill := time.AfterFunc(closeGrace, func() { _ = w.job.terminate() })
 	waitErr := w.cmd.Wait()
-	kill.Stop()
+	_, killErr := stop()
 
 	w.mu.Lock()
-	w.exitErr = errors.Join(protocolErr, waitErr)
+	w.exitErr = errors.Join(protocolErr, waitErr, killErr)
 	exitErr := w.exitErr
 	w.mu.Unlock()
 	w.finishTurn("", nil, fmt.Errorf("%w: %v", ErrRunnerExited, exitErr))

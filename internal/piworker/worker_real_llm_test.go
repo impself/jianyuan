@@ -4,13 +4,16 @@ package piworker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRealModelEndToEnd 是 S1-05 的签收测试：真实模型端点 -> ModelProxy（DPAPI 密钥 + model_calls
@@ -58,45 +61,81 @@ func TestRealModelEndToEnd(t *testing.T) {
 			cfg.provider, vaultDir, realModelKeyEnv)
 	}
 
-	// 真实调用要花钱：只放行至多 6 步，测试本身也只跑一轮带工具的对话。
-	env := newEnv(t, envOptions{provider: cfg.provider, apiKey: key, api: cfg.api, upstream: base.Scheme + "://" + base.Host, maxSteps: 6})
+	const maxCalls = 6
+	env := newEnv(t, envOptions{provider: cfg.provider, apiKey: key, api: cfg.api, upstream: base.Scheme + "://" + base.Host, maxSteps: maxCalls})
 	// 按 S1-04 的约定：供应商自带的 base path 由 Go 拼在 run token 之后，pi-runner 原样使用。
 	env.cfg.ProxyURL = env.proxyBase + strings.TrimRight(base.Path, "/")
 	env.cfg.Model = cfg.model
 	env.cfg.SystemPrompt = "You are a careful assistant. When asked to read a file, always use the read_file tool instead of guessing."
 
-	const marker = "YUANJIAN-REAL-TOOL-MARKER-7391" // 只能通过工具结果拿到
+	const filename = "hello.txt"
+	marker := "YUANJIAN-REAL-TOOL-" + rand.Text()
+	fixture := filepath.Join(t.TempDir(), filename)
+	writeTestFile(t, fixture, marker)
 	rec := &recorder{}
 	w := env.spawn(t, func(_ context.Context, name string, args json.RawMessage) (string, error) {
 		t.Logf("tool call from the model: %s %s", name, args)
 		if name != "read_file" {
 			return "", fmt.Errorf("unexpected tool %q", name)
 		}
-		return "first line: " + marker, nil
+		var request struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(args, &request); err != nil {
+			return "", fmt.Errorf("decode read_file arguments: %w", err)
+		}
+		if request.Path != filename {
+			return "", fmt.Errorf("read_file accepts only %q", filename)
+		}
+		content, err := os.ReadFile(fixture)
+		if err != nil {
+			return "", fmt.Errorf("read fixture %q: %w", filename, err)
+		}
+		t.Logf("read_file result: read %d bytes from %s", len(content), filename)
+		return string(content), nil
 	}, rec.sink)
 
-	res, err := w.Prompt(t.Context(), "Use the read_file tool to read hello.txt, then reply with the marker string you got from the file.", 8)
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	t.Logf("upstream: %s, model: %s, max calls: %d", base.Host, cfg.model, maxCalls)
+	res, err := w.Prompt(ctx, `Call read_file with {"path":"hello.txt"}, then reply with the marker string read from the file.`, maxCalls+1)
 	text := rec.text()
 	t.Logf("assistant text: %q", text)
 	t.Logf("turn result: %+v (err=%v)", res, err)
+	states := env.modelCallStates(t)
+	for deadline := time.Now().Add(5 * time.Second); slices.Contains(states, "sending") && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		states = env.modelCallStates(t)
+	}
+	t.Logf("model_calls (%d/%d): %v", len(states), maxCalls, states)
+	if closeErr := w.Close(); closeErr != nil {
+		t.Errorf("Close: %v", closeErr)
+	}
+	pid, exitCode := w.PID(), w.cmd.ProcessState.ExitCode()
+	alive := pidAlive(pid)
+	t.Logf("runner pid=%d exit=%d alive=%t", pid, exitCode, alive)
+	if exitErr := w.ExitError(); exitCode != 0 || alive || exitErr != nil {
+		t.Errorf("runner must exit cleanly; exit error: %v", exitErr)
+	}
 	if err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
-	if _, ok := rec.find(EventToolCall, 0); !ok {
-		t.Fatalf("the model never called read_file; it answered %q", text)
+	call, called := rec.find(EventToolCall, 0)
+	result, returned := rec.find(EventToolResult, 0)
+	if !called || !returned || !result.OK || result.CallID != call.ToolCall.CallID {
+		t.Fatalf("read_file roundtrip did not finish; events: %s", rec.sequence())
 	}
+	t.Logf("tool roundtrip: %s call_id=%s returned=%d bytes", call.ToolCall.Tool, result.CallID, result.Bytes)
 	if res.StopReason != "end_turn" {
 		t.Errorf("stop reason = %q, want end_turn", res.StopReason)
 	}
 	if !strings.Contains(text, marker) {
 		t.Errorf("the answer does not contain the marker that was only available through the tool: %q", text)
 	}
-	states := env.modelCallStates(t)
-	t.Logf("model_calls: %s", strings.Join(states, ", "))
 	if i := slices.IndexFunc(states, func(s string) bool { return s != "settled" }); i >= 0 {
 		t.Errorf("model_calls[%d] state = %q, want settled", i, states[i])
 	}
-	if len(states) < 2 {
-		t.Errorf("expected at least two model calls (the tool roundtrip), got %d", len(states))
+	if len(states) < 2 || len(states) > maxCalls {
+		t.Errorf("expected between 2 and %d model calls (the tool roundtrip), got %d", maxCalls, len(states))
 	}
 }

@@ -881,15 +881,23 @@ func TestJobObject_KillsProcessesWhenHandleCloses(t *testing.T) {
 	}
 }
 
-func TestJobObject_AssignRejectsUnknownProcess(t *testing.T) {
-	job, err := newKillOnCloseJob()
-	if err != nil {
-		t.Fatalf("newKillOnCloseJob: %v", err)
+func TestJobObject_ReapsStartedRunnerWhenAssignFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg := SpawnConfig{NodePath: requireNode(t), RunnerPath: runnerPath(t), SessionDir: t.TempDir()}
+	cmd := exec.CommandContext(ctx, cfg.NodePath, cfg.RunnerPath)
+	cmd.Dir, cmd.Env = cfg.SessionDir, childEnv(&cfg)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
 	}
-	defer job.close()
-	// 放不进作业必须报错，绝不能悄悄放行一个不受管的进程。
-	if err := job.assign(4_000_000); err == nil {
-		t.Error("assigning a process that does not exist must fail")
+	// 空句柄让 Windows 拒绝已启动的进程加入作业。
+	const errorInvalidHandle syscall.Errno = 6
+	if err := (&jobObject{}).start(cmd); !errors.Is(err, errorInvalidHandle) {
+		t.Fatalf("start with an invalid job handle = %v, want ERROR_INVALID_HANDLE", err)
+	}
+	if ctx.Err() != nil || cmd.ProcessState == nil || pidAlive(cmd.Process.Pid) {
+		t.Fatal("start must reap the already-started runner before its context expires")
 	}
 }
 
@@ -994,8 +1002,25 @@ func TestClose_ForceTerminatesAStubbornRunner(t *testing.T) {
 	}
 	pid := w.PID()
 
-	if err := w.Close(); err == nil || !strings.Contains(err.Error(), "ignored shutdown") {
+	// 关闭逻辑失效时也要回收测试子进程，避免测试一直等待管道写入。
+	guard := time.AfterFunc(2*closeGrace, func() { _ = w.cmd.Process.Kill() })
+	t.Cleanup(func() { _ = w.Close() })
+	prompt := startPrompt(w, t.Context(), strings.Repeat("x", 1<<20))
+	eventually(t, "prompt to hold the stdin write lock", func() bool {
+		if w.writeMu.TryLock() {
+			w.writeMu.Unlock()
+			return false
+		}
+		return true
+	})
+	if err := w.Close(); err == nil || !strings.Contains(err.Error(), "did not exit within") {
 		t.Errorf("Close = %v, want the forced-termination error", err)
+	}
+	if !guard.Stop() {
+		t.Error("Close did not terminate the runner before the test deadline")
+	}
+	if out := <-prompt; out.err == nil {
+		t.Error("the blocked prompt must return an error when the runner exits")
 	}
 	if pidAlive(pid) {
 		t.Errorf("stubborn runner pid %d survived Close", pid)

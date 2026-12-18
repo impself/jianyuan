@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -114,6 +116,17 @@ func (v *Vault) Get(provider string) (string, error) {
 	}
 	defer clear(plain)
 	return string(plain), nil
+}
+
+// Providers 只返回已保存的供应商名称，不解密密钥。
+func (v *Vault) Providers() ([]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	f, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(f.Entries)), nil
 }
 
 // Delete 删除 provider 的密钥；不存在返回 ErrSecretNotFound。

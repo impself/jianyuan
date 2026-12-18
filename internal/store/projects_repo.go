@@ -159,6 +159,23 @@ func (d *DB) GetProject(ctx context.Context, projectID string) (*Project, error)
 		`SELECT `+projectColumns+` FROM projects WHERE project_id = ?`, projectID), projectID)
 }
 
+func (d *DB) ListRecentProjects(ctx context.Context) ([]*Project, error) {
+	rows, err := d.ReadDB().QueryContext(ctx, `SELECT `+projectColumns+` FROM projects ORDER BY updated_at DESC, project_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	projects := []*Project{}
+	for rows.Next() {
+		project, err := scanProject(rows, "")
+		if err != nil {
+			return nil, err
+		}
+		projects = append(projects, project)
+	}
+	return projects, rows.Err()
+}
+
 // UpdateProject 整行覆盖项目的内容（ProjectID 与 CreatedAt 不变），并把 UpdatedAt 刷到当前时间。
 // 项目不存在时返回 ErrNotFound。
 func (d *DB) UpdateProject(ctx context.Context, tx *sql.Tx, p *Project) error {
@@ -196,7 +213,7 @@ func (d *DB) DeleteProject(ctx context.Context, tx *sql.Tx, projectID string) er
 	return errIfNoRows(res, err, "project", projectID)
 }
 
-func scanProject(row *sql.Row, projectID string) (*Project, error) {
+func scanProject(row interface{ Scan(...any) error }, projectID string) (*Project, error) {
 	p := &Project{}
 	var allowed, denied, ignore, settings string
 	err := row.Scan(&p.ProjectID, &p.RootPath, &p.Name, &p.IsGitRepo, &allowed, &denied, &ignore,
