@@ -150,3 +150,21 @@ func readManifest(ctx context.Context, db *store.DB, revisionID string) ([]works
 	}
 	return manifest, nil
 }
+
+// revisionFiles 读取一个版本快照的清单并整理成“相对路径 → 摘要”，读取时据此核对文件与锁定的版本一致。
+func revisionFiles(ctx context.Context, db *store.DB, revisionID string) (map[string]string, error) {
+	manifest, err := readManifest(ctx, db, revisionID)
+	if err != nil {
+		return nil, err
+	}
+	return digestsOf(manifest), nil
+}
+
+// digestsOf 把清单整理成“相对路径 → 摘要”。
+func digestsOf(manifest []workspace.FileManifest) map[string]string {
+	files := make(map[string]string, len(manifest))
+	for _, file := range manifest {
+		files[file.Path] = file.SHA256
+	}
+	return files
+}
