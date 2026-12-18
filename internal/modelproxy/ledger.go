@@ -24,12 +24,6 @@ var (
 	ErrCallState    = errors.New("modelproxy: model call state transition rejected")
 )
 
-type tokenUsage struct {
-	InputTokens  int64
-	CachedTokens int64
-	OutputTokens int64
-}
-
 // reserveCall 在单写事务中原子完成“校验任务状态 + 检查轻量上限 + 写入 sending 记录”。
 // 网络 I/O 必须在事务外执行。
 func (p *Proxy) reserveCall(ctx context.Context, run runState, model string) (string, error) {
