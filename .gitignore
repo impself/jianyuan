@@ -1,3 +1,4 @@
+# 开源参考源码只在本机阅读，不进仓库；.workbuddy 是本机的工作目录（验收脚本、诊断工具、日志、截图）
 openCode/
 .workbuddy/
 
@@ -7,6 +8,16 @@ bin/
 frontend/node_modules/
 frontend/dist/*
 !frontend/dist/.gitkeep
+# 顺手执行 go build ./cmd/yuanjian 会落在根目录的可执行文件（正式产物在 bin/）
+/yuanjian.exe
+
+# 本地运行数据：数据目录可以用 YUANJIAN_DATA_DIR 指到仓库里，生成的数据库、日志、密钥库、原件仓与会话记录
+# 都不得进仓库（会话记录里有模型读过的文件内容）
+yuanjian.db*
+yuanjian.log*
+secrets.bin
+/artifacts/
+/sessions/
 
 # 本地配置与密钥：永不提交（模板见 .env.example）
 .env
