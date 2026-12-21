@@ -72,6 +72,9 @@ func (s *ChatService) SendPrompt(ctx context.Context, sessionID, text string, mo
 	if err != nil {
 		return "", err
 	}
+	if session.Archived {
+		return "", errors.New("app: session is archived")
+	}
 	task := &store.Task{ProjectID: session.ProjectID, SessionID: &session.SessionID,
 		Kind: kindCodingChat, State: "running"}
 	if session.Mode == "audit" {
@@ -94,7 +97,7 @@ func (s *ChatService) SendPrompt(ctx context.Context, sessionID, text string, mo
 	}); err != nil {
 		return "", err
 	}
-	runCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	runCtx, cancel := context.WithTimeout(context.Background(), chatRunTimeout)
 	s.active[sessionID] = cancel
 	s.wg.Go(func() {
 		defer cancel()

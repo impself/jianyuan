@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { ShellService } from "../../bindings/yuanjian/cmd/yuanjian";
 import { ChatService, ProjectService, SandboxService, SettingsService } from "../../bindings/yuanjian/internal/app";
-import type { ChatTurn, ModelConfig, ModelUsage } from "../../bindings/yuanjian/internal/app";
+import type { ChatTurn, ModelConfig, ModelUsage, SessionSummary } from "../../bindings/yuanjian/internal/app";
 import type { RuntimeInfo } from "../../bindings/yuanjian/internal/sandbox";
 import type { Project, Revision } from "../../bindings/yuanjian/internal/store";
 import { draftJournal } from "../lib/draftJournal";
@@ -13,7 +13,7 @@ import { streamTaskEvents } from "../lib/events";
 import type { TaskEvent } from "../lib/events";
 import { followTask } from "../lib/follow";
 
-/** Mode 是两个平等的主视图：编码与审计各自拥有独立的 Pi 会话、草稿与历史。 */
+/** Mode 是两个平等的主视图：编码与审计各自拥有独立的多 Pi 会话集合与草稿。 */
 export type Mode = "coding" | "audit";
 export type NavKey = "projects" | "coding" | "audit" | "tasks" | "settings";
 
@@ -29,8 +29,7 @@ interface Notice {
   action: NavKey | null;
 }
 
-interface ModeState {
-  sessionID: string | null;
+interface SessionSnapshot {
   draft: string;
   turns: ChatTurn[];
   sending: boolean;
@@ -39,8 +38,17 @@ interface ModeState {
   error: string | null;
 }
 
-function emptyMode(): ModeState {
-  return { sessionID: null, draft: "", turns: [], sending: false, activeTaskID: null, notice: null, error: null };
+interface ModeState extends SessionSnapshot {
+  sessionID: string | null;
+  sessions: SessionSummary[];
+}
+
+function emptySnapshot(draft = ""): SessionSnapshot {
+  return { draft, turns: [], sending: false, activeTaskID: null, notice: null, error: null };
+}
+
+function emptyMode(draft = ""): ModeState {
+  return { sessionID: null, sessions: [], ...emptySnapshot(draft) };
 }
 
 interface WorkspaceState {
@@ -74,6 +82,10 @@ interface WorkspaceState {
   loadDirectory(path: string): Promise<void>;
   refreshRevision(): Promise<void>;
   updateScope(allowed: string[], denied: string[]): Promise<void>;
+  newSession(mode: Mode): Promise<void>;
+  selectSession(mode: Mode, sessionID: string): Promise<void>;
+  renameSession(mode: Mode, sessionID: string, title: string): Promise<void>;
+  deleteSession(mode: Mode, sessionID: string): Promise<boolean>;
   setDraft(mode: Mode, text: string): void;
   flushAllDrafts(): Promise<boolean>;
   insertMention(mode: Mode, start: number, end: number, path: string): void;
@@ -103,79 +115,117 @@ function maxSeq(turn: ChatTurn | undefined): number {
 }
 
 export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
-  // 事件流与草稿定时器是运行时资源，不放进可订阅状态。
-  const streams = new Map<Mode, AbortController>();
-  const draftTimers = new Map<Mode, ReturnType<typeof setTimeout>>();
+  // 事件流、草稿防抖定时器与非当前会话快照均按 sessionID 索引：切会话不打断后台回答。
+  const streams = new Map<string, AbortController>();
+  const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const sessionCache = new Map<string, SessionSnapshot>();
   const savedDrafts = new Map<string, string>();
   const draftWrites = new Map<string, Promise<boolean>>();
   let booting: Promise<void> | null = null;
+
+  const snapshotOf = (sessionID: string): SessionSnapshot => sessionCache.get(sessionID) ?? emptySnapshot();
 
   const patchMode = (mode: Mode, patch: Partial<ModeState>): void => {
     set((state) => ({ modes: { ...state.modes, [mode]: { ...state.modes[mode], ...patch } } }));
   };
 
-  // 追加一个事件只换掉它所属的那一轮，其余轮次保持原引用：界面按轮次记忆，没变的轮次不会重算。
-  const appendEvent = (mode: Mode, event: TaskEvent): void => {
-    const entry = { seq: event.seq, kind: event.kind, text: event.payload };
+  const patchSession = (mode: Mode, sessionID: string, patch: Partial<SessionSnapshot>): void => {
+    const next: SessionSnapshot = { ...snapshotOf(sessionID), ...patch };
+    sessionCache.set(sessionID, next);
     set((state) => {
       const current = state.modes[mode];
-      let changed = false;
-      const turns = current.turns.map((turn) => {
-        if (turn.task_id !== event.task_id) {
-          return turn;
-        }
-        const events = turn.events ?? [];
-        if (events.some((existing) => existing.seq === event.seq)) {
-          return turn; // 重复的序号来自重放，丢掉它
-        }
-        changed = true;
-        return { ...turn, events: [...events, entry] };
-      });
-      if (!changed && !current.turns.some((turn) => turn.task_id === event.task_id)) {
-        // 事件到了而这一轮还不在列表里（读取历史恰好失败）：先建一个进行中的占位，历史读通后会被替换。
-        turns.push({ task_id: event.task_id, state: "running", events: [entry] });
-        changed = true;
-      }
-      if (!changed) {
-        return state;
+      const sessions =
+        "activeTaskID" in patch
+          ? current.sessions.map((item) =>
+              item.session_id === sessionID ? { ...item, running: next.activeTaskID !== null } : item,
+            )
+          : current.sessions;
+      if (current.sessionID !== sessionID) {
+        return sessions === current.sessions ? state : { modes: { ...state.modes, [mode]: { ...current, sessions } } };
       }
       return {
-        modes: { ...state.modes, [mode]: { ...current, turns } },
-        approvalEpoch: event.kind === "approval_needed" ? state.approvalEpoch + 1 : state.approvalEpoch,
+        modes: {
+          ...state.modes,
+          [mode]: { ...current, ...patch, sessions },
+        },
       };
     });
   };
 
-  const loadHistory = async (mode: Mode, resume: boolean): Promise<void> => {
-    const sessionID = get().modes[mode].sessionID;
-    if (sessionID === null) {
+  const refreshSessions = async (mode: Mode, projectID: string): Promise<SessionSummary[]> => {
+    const raw = (await ChatService.ListModeSessions(projectID, mode)) ?? [];
+    if (get().project?.ProjectID !== projectID) {
+      return raw;
+    }
+    const enriched = raw.map((item) => ({
+      ...item,
+      running: item.running || streams.has(item.session_id),
+    }));
+    patchMode(mode, { sessions: enriched });
+    return enriched;
+  };
+
+  // 追加一个事件只换掉它所属的那一轮，其余轮次保持原引用：界面按轮次记忆，没变的轮次不会重算。
+  const appendEvent = (mode: Mode, sessionID: string, event: TaskEvent): void => {
+    const entry = { seq: event.seq, kind: event.kind, text: event.payload };
+    const snap = snapshotOf(sessionID);
+    let changed = false;
+    const turns = snap.turns.map((turn) => {
+      if (turn.task_id !== event.task_id) {
+        return turn;
+      }
+      const events = turn.events ?? [];
+      if (events.some((existing) => existing.seq === event.seq)) {
+        return turn; // 重复的序号来自重放，丢掉它
+      }
+      changed = true;
+      return { ...turn, events: [...events, entry] };
+    });
+    if (!changed && !snap.turns.some((turn) => turn.task_id === event.task_id)) {
+      // 事件到了而这一轮还不在列表里（读取历史恰好失败）：先建一个进行中的占位，历史读通后会被替换。
+      turns.push({ task_id: event.task_id, state: "running", events: [entry] });
+      changed = true;
+    }
+    if (!changed) {
       return;
     }
+    sessionCache.set(sessionID, { ...snap, turns });
+    set((state) => {
+      const current = state.modes[mode];
+      const nextApproval = event.kind === "approval_needed" ? state.approvalEpoch + 1 : state.approvalEpoch;
+      if (current.sessionID !== sessionID) {
+        return nextApproval === state.approvalEpoch ? state : { approvalEpoch: nextApproval };
+      }
+      return {
+        modes: { ...state.modes, [mode]: { ...current, turns } },
+        approvalEpoch: nextApproval,
+      };
+    });
+  };
+
+  const loadHistory = async (mode: Mode, sessionID: string, resume: boolean): Promise<void> => {
     try {
       const turns = (await ChatService.ListHistory(sessionID)) ?? [];
-      if (get().modes[mode].sessionID !== sessionID) {
-        return;
-      }
-      patchMode(mode, { turns });
+      patchSession(mode, sessionID, { turns });
       // 刷新或重启后，还有任务在跑就接着上次的序号继续读，不重发任何模型请求。
-      if (!resume || streams.has(mode)) {
+      if (!resume || streams.has(sessionID)) {
         return;
       }
       const running = turns.filter((turn) => turn.state === "running").at(-1);
       if (running !== undefined) {
-        void follow(mode, running.task_id, maxSeq(running));
+        void follow(mode, sessionID, running.task_id, maxSeq(running));
       }
     } catch (error) {
-      patchMode(mode, { error: "读取对话历史失败：" + describeError(error) });
+      patchSession(mode, sessionID, { error: "读取对话历史失败：" + describeError(error) });
     }
   };
 
   // follow 读一个任务的事件流直到任务结束。连接闪断时接着上次的序号续读：事件都已落库，续读不丢也不会重复计费。
-  const follow = async (mode: Mode, taskID: string, afterSeq: number): Promise<void> => {
-    const sessionID = get().modes[mode].sessionID;
+  const follow = async (mode: Mode, sessionID: string, taskID: string, afterSeq: number): Promise<void> => {
     const controller = new AbortController();
-    streams.set(mode, controller);
-    patchMode(mode, { activeTaskID: taskID });
+    streams.set(sessionID, controller);
+    patchSession(mode, sessionID, { activeTaskID: taskID });
+    const projectID = get().project?.ProjectID ?? null;
     try {
       await followTask(
         afterSeq,
@@ -183,36 +233,34 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
           signal: controller.signal,
           open: (cursor, emit) => streamTaskEvents(get().eventURL, get().token, taskID, cursor, controller.signal, emit),
           isSettled: async () => {
-            await loadHistory(mode, false);
-            const turn = get().modes[mode].turns.find((item) => item.task_id === taskID);
+            await loadHistory(mode, sessionID, false);
+            const turn = snapshotOf(sessionID).turns.find((item) => item.task_id === taskID);
             return turn !== undefined && turn.state !== "running";
           },
         },
-        (event) => appendEvent(mode, event),
+        (event) => appendEvent(mode, sessionID, event),
         (reconnecting) => {
-          if (get().modes[mode].sessionID === sessionID) {
-            patchMode(mode, { notice: reconnecting ? { text: "事件流中断，正在重新连接…", action: null } : null });
-          }
+          patchSession(mode, sessionID, { notice: reconnecting ? { text: "事件流中断，正在重新连接…", action: null } : null });
         },
       );
     } catch (error) {
       if (!controller.signal.aborted) {
-        patchMode(mode, { error: "事件流中断，重新连接没有成功：" + describeError(error) });
+        patchSession(mode, sessionID, { error: "事件流中断，重新连接没有成功：" + describeError(error) });
       }
     } finally {
-      if (streams.get(mode) !== controller) {
+      if (streams.get(sessionID) !== controller) {
         return;
       }
-      streams.delete(mode);
-      // 期间切换过项目就不再去动新会话的状态。
-      if (get().modes[mode].sessionID !== sessionID) {
+      streams.delete(sessionID);
+      if (get().project?.ProjectID !== projectID) {
         return;
       }
-      await loadHistory(mode, false);
-      if (get().modes[mode].sessionID === sessionID) {
-        patchMode(mode, { activeTaskID: null });
-        await get().refreshUsage().catch((error: unknown) => patchMode(mode, { error: "读取用量失败：" + describeError(error) }));
+      await loadHistory(mode, sessionID, false);
+      patchSession(mode, sessionID, { activeTaskID: null });
+      if (projectID !== null) {
+        await refreshSessions(mode, projectID).catch(() => undefined);
       }
+      await get().refreshUsage().catch((error: unknown) => patchSession(mode, sessionID, { error: "读取用量失败：" + describeError(error) }));
     }
   };
 
@@ -227,7 +275,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         return true;
       } catch (error) {
         const message = "草稿保存失败：" + describeError(error);
-        if (get().modes[mode].sessionID === sessionID) patchMode(mode, { error: message });
+        patchSession(mode, sessionID, { error: message });
         set({ error: message });
         return false;
       }
@@ -238,25 +286,63 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     return saved;
   };
 
-  const clearDraftTimer = (mode: Mode): void => {
-    const pending = draftTimers.get(mode);
+  const clearDraftTimer = (sessionID: string): void => {
+    const pending = draftTimers.get(sessionID);
     if (pending !== undefined) {
       clearTimeout(pending);
-      draftTimers.delete(mode);
+      draftTimers.delete(sessionID);
     }
   };
 
-  const stopMode = (mode: Mode): void => {
-    streams.get(mode)?.abort();
-    streams.delete(mode);
-    clearDraftTimer(mode);
+  const stopAllSessions = (): void => {
+    for (const controller of streams.values()) {
+      controller.abort();
+    }
+    streams.clear();
+    for (const timer of draftTimers.values()) {
+      clearTimeout(timer);
+    }
+    draftTimers.clear();
   };
 
-  // flushDraft 立刻把一个模式的草稿写回后端；关窗前等不及防抖定时器时用它。
-  const flushDraft = async (mode: Mode): Promise<boolean> => {
-    clearDraftTimer(mode);
-    const { sessionID, draft } = get().modes[mode];
-    return sessionID === null || persistDraft(mode, sessionID, draft);
+  const flushSessionDraft = async (mode: Mode, sessionID: string): Promise<boolean> => {
+    clearDraftTimer(sessionID);
+    return persistDraft(mode, sessionID, snapshotOf(sessionID).draft);
+  };
+
+  const activateSession = async (
+    mode: Mode,
+    projectID: string,
+    sessionID: string,
+    fallbackDraft: string,
+    clearUnlockedDraft: boolean,
+  ): Promise<void> => {
+    const previousID = get().modes[mode].sessionID;
+    if (previousID !== null && previousID !== sessionID && draftTimers.has(previousID)) {
+      void flushSessionDraft(mode, previousID);
+    }
+    const cached = sessionCache.get(sessionID);
+    let snap: SessionSnapshot;
+    if (cached !== undefined) {
+      snap = cached;
+    } else {
+      const pending = draftJournal.read(sessionID);
+      const draftKey = workspaceDraftKey(projectID, mode);
+      const unlockedDraft = clearUnlockedDraft ? draftJournal.read(draftKey) : null;
+      const draft = pending ?? unlockedDraft ?? fallbackDraft;
+      snap = emptySnapshot(draft);
+      sessionCache.set(sessionID, snap);
+      savedDrafts.set(sessionID, fallbackDraft);
+      if ((pending !== null || unlockedDraft !== null) &&
+        (await persistDraft(mode, sessionID, draft)) && unlockedDraft !== null) {
+        draftJournal.acknowledge(draftKey, unlockedDraft);
+      }
+    }
+    patchMode(mode, { sessionID, ...snap });
+    await refreshSessions(mode, projectID);
+    if (!streams.has(sessionID)) {
+      await loadHistory(mode, sessionID, true);
+    }
   };
 
   const openMode = async (mode: Mode, projectID: string): Promise<void> => {
@@ -264,29 +350,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     if (session === null) {
       throw new Error("后端没有返回会话");
     }
-    const previous = get().modes[mode];
-    const isNew = previous.sessionID !== session.SessionID;
-    const pending = isNew ? draftJournal.read(session.SessionID) : null;
-    const draftKey = workspaceDraftKey(projectID, mode);
-    const unlockedDraft = isNew ? draftJournal.read(draftKey) : null;
-    const draft = isNew ? pending ?? unlockedDraft ?? session.DraftText : previous.draft;
-    patchMode(mode, {
-      sessionID: session.SessionID,
-      draft,
-      turns: isNew ? [] : previous.turns,
-      activeTaskID: isNew ? null : previous.activeTaskID,
-      notice: null,
-      error: null,
-    });
-    if (isNew) {
-      if (previous.sessionID !== null) savedDrafts.delete(previous.sessionID);
-      savedDrafts.set(session.SessionID, session.DraftText);
-      if ((pending !== null || unlockedDraft !== null) &&
-        (await persistDraft(mode, session.SessionID, draft)) && unlockedDraft !== null) {
-        draftJournal.acknowledge(draftKey, unlockedDraft);
-      }
-    }
-    await loadHistory(mode, true);
+    await activateSession(mode, projectID, session.SessionID, session.DraftText, true);
   };
 
   const loadRecent = async (): Promise<void> => {
@@ -302,20 +366,28 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     set({ busy: true, error: null });
     try {
       const revision = await ProjectService.CurrentRevision(project.ProjectID);
-      for (const mode of allModes) {
-        const state = get().modes[mode];
-        stopMode(mode);
-        if (state.sessionID !== null) {
-          await persistDraft(mode, state.sessionID, state.draft);
+      const sameProject = get().project?.ProjectID === project.ProjectID;
+      if (!sameProject) {
+        const pendingDraftIDs = new Set<string>(draftTimers.keys());
+        for (const mode of allModes) {
+          const sid = get().modes[mode].sessionID;
+          if (sid !== null) pendingDraftIDs.add(sid);
         }
+        stopAllSessions();
+        for (const sid of pendingDraftIDs) {
+          const owner: Mode = get().modes.audit.sessions.some((item) => item.session_id === sid) ? "audit" : "coding";
+          await persistDraft(owner, sid, snapshotOf(sid).draft);
+        }
+        sessionCache.clear();
+        savedDrafts.clear();
       }
       set((state) => ({
         project, revision,
         browseEpoch: state.browseEpoch + 1,
         directories: new Map(), files: [],
-        modes: state.project?.ProjectID === project.ProjectID ? state.modes : {
-          coding: { ...emptyMode(), draft: draftJournal.read(workspaceDraftKey(project.ProjectID, "coding")) ?? "" },
-          audit: { ...emptyMode(), draft: draftJournal.read(workspaceDraftKey(project.ProjectID, "audit")) ?? "" },
+        modes: sameProject ? state.modes : {
+          coding: emptyMode(draftJournal.read(workspaceDraftKey(project.ProjectID, "coding")) ?? ""),
+          audit: emptyMode(draftJournal.read(workspaceDraftKey(project.ProjectID, "audit")) ?? ""),
         },
       }));
       if (revision !== null) {
@@ -367,21 +439,29 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
   const setDraft = (mode: Mode, text: string): void => {
     const { modes, project } = get();
     const sessionID = modes[mode].sessionID;
-    patchMode(mode, { draft: text, notice: null });
+    if (sessionID !== null) {
+      patchSession(mode, sessionID, { draft: text, notice: null });
+    } else {
+      patchMode(mode, { draft: text, notice: null });
+    }
     const key = sessionID ?? (project === null ? null : workspaceDraftKey(project.ProjectID, mode));
     if (key === null) return;
     // 刷新和系统关窗不会等待 Go 调用；SQLite 确认保存前保留当前会话的待写内容。
     try {
       draftJournal.stage(key, text);
     } catch (error) {
-      patchMode(mode, { error: "无法暂存草稿：" + describeError(error) });
+      if (sessionID !== null) {
+        patchSession(mode, sessionID, { error: "无法暂存草稿：" + describeError(error) });
+      } else {
+        patchMode(mode, { error: "无法暂存草稿：" + describeError(error) });
+      }
     }
     if (sessionID === null) return;
-    clearDraftTimer(mode);
+    clearDraftTimer(sessionID);
     draftTimers.set(
-      mode,
+      sessionID,
       setTimeout(() => {
-        draftTimers.delete(mode);
+        draftTimers.delete(sessionID);
         void persistDraft(mode, sessionID, text);
       }, draftSaveDelay),
     );
@@ -506,9 +586,102 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
     },
 
+    newSession: async (mode) => {
+      const state = get();
+      const project = state.project;
+      if (project === null) {
+        patchMode(mode, { notice: { text: "请先在「项目」页打开一个文件夹。", action: "projects" } });
+        return;
+      }
+      if (state.busy) return;
+      set({ busy: true, error: null, nav: mode, lastMode: mode });
+      try {
+        if (get().revision === null) {
+          await lockRevision(project.ProjectID);
+        }
+        const session = await ChatService.CreateModeSession(project.ProjectID, mode);
+        if (session === null) {
+          throw new Error("后端没有返回新会话");
+        }
+        await activateSession(mode, project.ProjectID, session.SessionID, session.DraftText, false);
+      } catch (error) {
+        patchMode(mode, { error: "新建会话失败：" + describeError(error) });
+      } finally {
+        set({ busy: false });
+      }
+    },
+
+    selectSession: async (mode, sessionID) => {
+      const project = get().project;
+      if (project === null) return;
+      set({ nav: mode, lastMode: mode });
+      if (get().modes[mode].sessionID === sessionID) return;
+      try {
+        const target = get().modes[mode].sessions.find((item) => item.session_id === sessionID);
+        await activateSession(mode, project.ProjectID, sessionID, target?.draft_text ?? "", false);
+      } catch (error) {
+        patchMode(mode, { error: "切换会话失败：" + describeError(error) });
+      }
+    },
+
+    renameSession: async (mode, sessionID, title) => {
+      const project = get().project;
+      if (project === null) return;
+      try {
+        await ChatService.RenameSession(sessionID, title);
+        await refreshSessions(mode, project.ProjectID);
+      } catch (error) {
+        patchMode(mode, { error: "重命名会话失败：" + describeError(error) });
+      }
+    },
+
+    deleteSession: async (mode, sessionID) => {
+      const project = get().project;
+      if (project === null) return false;
+      clearDraftTimer(sessionID);
+      try {
+        const archived = await ChatService.DeleteSession(sessionID);
+        streams.get(sessionID)?.abort();
+        streams.delete(sessionID);
+        sessionCache.delete(sessionID);
+        savedDrafts.delete(sessionID);
+        const remaining = await refreshSessions(mode, project.ProjectID);
+        if (get().modes[mode].sessionID === sessionID) {
+          const next = remaining[0];
+          if (next !== undefined) {
+            await activateSession(mode, project.ProjectID, next.session_id, next.draft_text, false);
+          } else {
+            const created = await ChatService.CreateModeSession(project.ProjectID, mode);
+            if (created !== null) {
+              await activateSession(mode, project.ProjectID, created.SessionID, created.DraftText, false);
+            } else {
+              patchMode(mode, emptyMode());
+            }
+          }
+        }
+        return archived;
+      } catch (error) {
+        patchMode(mode, { error: sendFailure(error).replace(/^发送失败：/, "删除会话失败：") });
+        throw error;
+      }
+    },
+
     setDraft,
 
-    flushAllDrafts: async () => (await Promise.all(allModes.map(flushDraft))).every(Boolean),
+    flushAllDrafts: async () => {
+      const jobs: Promise<boolean>[] = [];
+      for (const mode of allModes) {
+        const sid = get().modes[mode].sessionID;
+        if (sid !== null) {
+          jobs.push(flushSessionDraft(mode, sid));
+        }
+      }
+      for (const sid of [...draftTimers.keys()]) {
+        const owner: Mode = get().modes.audit.sessions.some((item) => item.session_id === sid) ? "audit" : "coding";
+        jobs.push(flushSessionDraft(owner, sid));
+      }
+      return (await Promise.all(jobs)).every(Boolean);
+    },
 
     insertMention: (mode, start, end, path) => {
       const draft = get().modes[mode].draft;
@@ -541,10 +714,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         patchMode(mode, { notice: { text: "还没有可用的模型或密钥，请先到「设置」页配置。", action: "settings" } });
         return;
       }
-      patchMode(mode, { notice: null, error: null, sending: true });
       let sessionID = current.sessionID;
-      const isCurrent = (): boolean => get().project?.ProjectID === project.ProjectID &&
-        (sessionID === null || get().modes[mode].sessionID === sessionID);
+      if (sessionID !== null) {
+        patchSession(mode, sessionID, { notice: null, error: null, sending: true });
+      } else {
+        patchMode(mode, { notice: null, error: null, sending: true });
+      }
+      const isCurrent = (): boolean => get().project?.ProjectID === project.ProjectID;
       try {
         if (state.revision === null || sessionID === null) {
           set({ busy: true });
@@ -557,27 +733,35 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
           }
         }
         if (sessionID === null) throw new Error("后端没有返回会话");
+        patchSession(mode, sessionID, { sending: true, notice: null, error: null });
         const taskID = await ChatService.SendPrompt(sessionID, text, state.modelConfig);
-        if (get().modes[mode].sessionID !== sessionID) {
+        if (!isCurrent()) {
           return;
         }
-        if (get().modes[mode].draft === current.draft) {
-          setDraft(mode, "");
-          clearDraftTimer(mode);
+        if (snapshotOf(sessionID).draft === current.draft) {
+          if (get().modes[mode].sessionID === sessionID) {
+            setDraft(mode, "");
+          } else {
+            patchSession(mode, sessionID, { draft: "" });
+            draftJournal.stage(sessionID, "");
+          }
+          clearDraftTimer(sessionID);
           await persistDraft(mode, sessionID, "");
         }
-        await loadHistory(mode, false);
-        if (get().modes[mode].sessionID !== sessionID) {
-          return;
-        }
-        const turn = get().modes[mode].turns.find((item) => item.task_id === taskID);
-        await follow(mode, taskID, maxSeq(turn));
+        await refreshSessions(mode, project.ProjectID);
+        await loadHistory(mode, sessionID, false);
+        const turn = snapshotOf(sessionID).turns.find((item) => item.task_id === taskID);
+        await follow(mode, sessionID, taskID, maxSeq(turn));
       } catch (error) {
-        if (isCurrent()) {
+        if (sessionID !== null && isCurrent()) {
+          patchSession(mode, sessionID, { error: sendFailure(error) });
+        } else if (isCurrent()) {
           patchMode(mode, { error: sendFailure(error) });
         }
       } finally {
-        if (isCurrent()) {
+        if (sessionID !== null && isCurrent()) {
+          patchSession(mode, sessionID, { sending: false });
+        } else if (isCurrent()) {
           patchMode(mode, { sending: false });
         }
       }
@@ -591,7 +775,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       try {
         await ChatService.CancelPrompt(sessionID);
       } catch (error) {
-        patchMode(mode, { error: "取消失败：" + describeError(error) });
+        patchSession(mode, sessionID, { error: "取消失败：" + describeError(error) });
       }
     },
 

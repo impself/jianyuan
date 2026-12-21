@@ -139,6 +139,7 @@ func TestRunSemgrepDisabledAndNoContainer(t *testing.T) {
 		RevisionID:  env.rev.RevisionID,
 		WorkDir:     env.workDir,
 		DeniedPaths: []string{".env", "secrets"},
+		Ruleset:     "/workspace/rules.yml",
 	})
 	if err != nil || resBlocked.SkippedReason != ReasonRuntimeUnavailable || resBlocked.ExecutionID == "" {
 		t.Fatalf("unexpected blocked semgrep result: %+v err=%v", resBlocked, err)
@@ -332,36 +333,39 @@ func TestSemgrepRealContainerScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vulnPy := "def run_user(code):\n    return eval(code)\n"
+	fixture := "def message():\n    print('stage2 fixture')\n"
 	ruleYML := `rules:
-  - id: yj-no-eval
-    patterns:
-      - pattern: eval(...)
-    message: Avoid dynamic eval on untrusted input.
+  - id: yj-stage2-print
+    pattern: print("stage2 fixture")
+    message: Stage 2 local fixture
     languages: [python]
     severity: ERROR
 `
-	if err := os.WriteFile(filepath.Join(env.workDir, "app.py"), []byte(vulnPy), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(env.workDir, "app.py"), []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(env.workDir, "rules.yml"), []byte(ruleYML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(env.workDir, ".env"), []byte("SECRET_SENTINEL=eval('never_scan')\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(env.workDir, ".env"), []byte("SECRET_SENTINEL=never_scan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.workDir, "outside.py"), []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
 	res, err := RunSemgrep(ctx, runner, SemgrepOptions{
-		Enabled:     true,
-		ProjectID:   env.project.ProjectID,
-		RevisionID:  env.rev.RevisionID,
-		WorkDir:     env.workDir,
-		DeniedPaths: []string{".env"},
-		Image:       image,
-		Ruleset:     "/workspace/rules.yml",
-		Timeout:     120 * time.Second,
+		Enabled:      true,
+		ProjectID:    env.project.ProjectID,
+		RevisionID:   env.rev.RevisionID,
+		WorkDir:      env.workDir,
+		AllowedPaths: []string{"app.py", "rules.yml"},
+		DeniedPaths:  []string{".env"},
+		Image:        image,
+		Ruleset:      "/workspace/rules.yml",
+		Timeout:      120 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("RunSemgrep(%s): %v", image, err)
@@ -377,7 +381,7 @@ func TestSemgrepRealContainerScan(t *testing.T) {
 		t.Fatalf("expected 1 signal (and .env masked), got %d: %+v\nraw=%s", len(res.Signals), res.Signals, string(raw))
 	}
 	sig := res.Signals[0]
-	if sig.Path != "app.py" || sig.StartLine != 2 || !strings.HasSuffix(sig.RuleID, "yj-no-eval") || sig.Source != "semgrep" {
+	if sig.Path != "app.py" || sig.StartLine != 2 || !strings.HasSuffix(sig.RuleID, "yj-stage2-print") || sig.Source != "semgrep" {
 		t.Fatalf("unexpected StaticSignal: %+v", sig)
 	}
 	if strings.Contains(string(raw), "never_scan") {

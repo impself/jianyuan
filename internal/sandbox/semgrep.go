@@ -14,7 +14,7 @@ import (
 )
 
 // DefaultSemgrepImage 是容器化 Semgrep 旁路的默认镜像。
-const DefaultSemgrepImage = "semgrep/semgrep:latest"
+const DefaultSemgrepImage = "semgrep/semgrep:1.144.0"
 
 // StaticSignal 是归一化后的确定性静态安全信号（供阶段 1 打分与 Hunter 简报复用）。
 type StaticSignal struct {
@@ -29,16 +29,18 @@ type StaticSignal struct {
 
 // SemgrepOptions 描述一次容器化 Semgrep 旁路扫描。
 type SemgrepOptions struct {
-	Enabled     bool
-	ProjectID   string
-	TaskID      string
-	RevisionID  string
-	WorkDir     string
-	DeniedPaths []string
-	Image       string
-	Ruleset     string
-	Timeout     time.Duration
-	OnLogChunk  func(stream string, chunk []byte)
+	Enabled      bool
+	ProjectID    string
+	TaskID       string
+	RevisionID   string
+	WorkDir      string
+	AllowedPaths []string
+	DeniedPaths  []string
+	Image        string
+	Ruleset      string
+	Timeout      time.Duration
+	OnLogChunk   func(stream string, chunk []byte)
+	Observer     ExecutionObserver
 }
 
 // SemgrepResult 返回归一化告警与跳过原因（无容器或未启用时平滑跳过）。
@@ -75,11 +77,13 @@ func RunSemgrep(ctx context.Context, runner *Runner, opts SemgrepOptions) (*Semg
 	if runner == nil {
 		return &SemgrepResult{Signals: []StaticSignal{}, SkippedReason: ReasonRuntimeUnavailable}, nil
 	}
-	ruleset := cmp.Or(strings.TrimSpace(opts.Ruleset), "auto")
-	if strings.HasPrefix(ruleset, "-") || strings.ContainsAny(ruleset, "\r\n\x00") {
+	ruleset := strings.TrimSpace(opts.Ruleset)
+	if !strings.HasPrefix(ruleset, containerWorkRoot+"/") || strings.ContainsAny(ruleset, "\r\n\x00") {
 		return nil, fmt.Errorf("sandbox: invalid semgrep ruleset %q", ruleset)
 	}
 	image := cmp.Or(strings.TrimSpace(opts.Image), DefaultSemgrepImage)
+	var stdout bytes.Buffer
+	var truncated bool
 
 	res, err := runner.RunIsolated(ctx, ExecSpec{
 		ProjectID:    opts.ProjectID,
@@ -88,12 +92,25 @@ func RunSemgrep(ctx context.Context, runner *Runner, opts SemgrepOptions) (*Semg
 		Kind:         "semgrep",
 		WorkDir:      opts.WorkDir,
 		ReadOnlyWork: true,
+		AllowedPaths: opts.AllowedPaths,
 		DeniedPaths:  opts.DeniedPaths,
 		AllowNetwork: false,
 		Image:        image,
-		Command:      []string{"semgrep", "scan", "--json", "--no-git-ignore", "--config", ruleset, containerWorkRoot},
+		Command:      []string{"semgrep", "scan", "--json", "--metrics=off", "--disable-version-check", "--no-git-ignore", "--config", ruleset, containerWorkRoot},
 		Timeout:      opts.Timeout,
-		OnLogChunk:   opts.OnLogChunk,
+		Observer:     opts.Observer,
+		OnLogChunk: func(stream string, p []byte) {
+			if stream == "stdout" && !truncated {
+				if len(p) > maxCapturedBytes-stdout.Len() {
+					truncated = true
+				} else {
+					stdout.Write(p)
+				}
+			}
+			if opts.OnLogChunk != nil {
+				opts.OnLogChunk(stream, p)
+			}
+		},
 	})
 	if errors.Is(err, ErrContainerUnavailable) {
 		execID := ""
@@ -120,11 +137,13 @@ func RunSemgrep(ctx context.Context, runner *Runner, opts SemgrepOptions) (*Semg
 	if res.OutputArtID == "" {
 		return nil, fmt.Errorf("sandbox: semgrep execution %s produced no log artifact", res.ExecutionID)
 	}
-	raw, _, err := runner.db.ReadArtifact(ctx, res.OutputArtID)
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: read semgrep artifact: %w", err)
+	if res.Status != "passed" {
+		return nil, fmt.Errorf("sandbox: Semgrep execution %s failed (%s); log artifact %s", res.ExecutionID, res.Reason, res.OutputArtID)
 	}
-	signals, err := ParseSemgrepJSON(raw)
+	if truncated {
+		return nil, fmt.Errorf("sandbox: Semgrep JSON exceeds %d bytes; log artifact %s", maxCapturedBytes, res.OutputArtID)
+	}
+	signals, err := ParseSemgrepJSON(stdout.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: parse semgrep output (artifact %s): %w", res.OutputArtID, err)
 	}

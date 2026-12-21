@@ -195,7 +195,6 @@ func TestEditServiceMixedFeatureAndCleanupGroups(t *testing.T) {
 	task := seedEditTask(t, rig, "waiting_approval")
 	task.RevisionID = rev.RevisionID
 	task.BaseRevID = &rev.RevisionID
-	task.ConfigJSON = []byte(`{"hunk_groups":{"mixed.txt#2":"cleanup"}}`)
 	if err := rig.db.WriteTx(ctx, func(tx *sql.Tx) error { return rig.db.UpdateTask(ctx, tx, task) }); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +214,17 @@ func TestEditServiceMixedFeatureAndCleanupGroups(t *testing.T) {
 	}
 	if len(view.Files) != 1 || len(view.Files[0].Hunks) != 2 {
 		t.Fatalf("expected 1 file with 2 hunks, got %+v", view)
+	}
+	oldPreview := view.PreviewHash
+	if err := edits.SetHunkGroup(ctx, task.ProjectID, task.TaskID, oldPreview, view.Files[0].Hunks[1].ID, gitws.GroupCleanup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edits.ComputeSelectionHash(ctx, task.ProjectID, task.TaskID, oldPreview, view.AllIDs); !errors.Is(err, errWorktreePreviewChanged) {
+		t.Fatalf("previous classification was accepted: %v", err)
+	}
+	view, err = edits.GetWorktreeDiff(ctx, task.ProjectID, task.TaskID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	h0, h1 := view.Files[0].Hunks[0], view.Files[0].Hunks[1]
 	if h0.Group != gitws.GroupFeature || h1.Group != gitws.GroupCleanup {

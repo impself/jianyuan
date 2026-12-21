@@ -121,7 +121,7 @@ func TestBuildContainerArgsFiveLayerIsolation(t *testing.T) {
 	if d2, f2, err := runner.ensureEmptyMasks(); err != nil || d2 != maskDir || f2 != maskFile {
 		t.Fatalf("ensureEmptyMasks not idempotent: %q %q %v", d2, f2, err)
 	}
-	masks, err := collectDeniedMasks(env.workDir, []string{".env", "secrets"})
+	masks, err := collectDeniedMasks(env.workDir, nil, []string{".env", "secrets"})
 	if err != nil {
 		t.Fatalf("collectDeniedMasks: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestRunIsolatedValidationAndMaskLimit(t *testing.T) {
 			t.Errorf("expected invalid spec rejected: %+v", spec)
 		}
 	}
-	if _, err := collectDeniedMasks(env.workDir, []string{"../escape"}); err == nil {
+	if _, err := collectDeniedMasks(env.workDir, nil, []string{"../escape"}); err == nil {
 		t.Fatal("expected escaping denied_paths rejected")
 	}
 
@@ -205,7 +205,7 @@ func TestRunIsolatedValidationAndMaskLimit(t *testing.T) {
 	for i := range maxDeniedMounts + 1 {
 		writeFile(t, manyDir, fmt.Sprintf("d%d/.env", i), "x\n")
 	}
-	if _, err := collectDeniedMasks(manyDir, []string{".env"}); err == nil {
+	if _, err := collectDeniedMasks(manyDir, nil, []string{".env"}); err == nil {
 		t.Fatal("expected mask count limit error")
 	}
 	if isContainerID("abc; rm -rf /") || !isContainerID("0123456789abcdef") {

@@ -3,5 +3,7 @@
 
 export type {
     RuntimeInfo,
-    SkillDocument
+    SemgrepResult,
+    SkillDocument,
+    StaticSignal
 } from "./models.js";

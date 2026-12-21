@@ -182,7 +182,7 @@ func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID str
 		TaskID:        taskID,
 		TaskState:     task.State,
 		BaseRevID:     baseRevID,
-		PreviewHash:   worktreePreviewHash(raw),
+		PreviewHash:   worktreePreviewHash(raw, task.ConfigJSON),
 		SelectionHash: selHash,
 		AllIDs:        allIDs,
 		Files:         views,
@@ -230,14 +230,80 @@ func (s *EditService) loadApprovalDiff(ctx context.Context, projectID, taskID, p
 	if err != nil {
 		return nil, err
 	}
-	if previewHash != worktreePreviewHash(raw) {
+	if previewHash != worktreePreviewHash(raw, task.ConfigJSON) {
 		return nil, errWorktreePreviewChanged
 	}
 	return parseTaskGroupedDiff(raw, task)
 }
 
+// SetHunkGroup 保存用户对待审批改动块的分组，不改变候选文件。
+func (s *EditService) SetHunkGroup(ctx context.Context, projectID, taskID, previewHash, hunkID, group string) error {
+	if group != gitws.GroupFeature && group != gitws.GroupCleanup {
+		return fmt.Errorf("app: invalid hunk group %q", group)
+	}
+	task, err := s.approvalTask(ctx, projectID, taskID)
+	if err != nil {
+		return err
+	}
+	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return err
+	}
+	if previewHash != worktreePreviewHash(raw, task.ConfigJSON) {
+		return errWorktreePreviewChanged
+	}
+	files, err := parseTaskGroupedDiff(raw, task)
+	if err != nil {
+		return err
+	}
+	if _, err := gitws.ComputeSelectionHash(files, []string{hunkID}); err != nil {
+		return err
+	}
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(task.ConfigJSON, &config); err != nil {
+		return err
+	}
+	if config == nil {
+		return errors.New("app: task config must be a JSON object")
+	}
+	groups, err := readTaskHunkGroups(raw, task.ConfigJSON)
+	if err != nil {
+		return err
+	}
+	if groups == nil {
+		groups = make(map[string]string)
+	}
+	groups[hunkID] = group
+	config["hunk_groups"], err = json.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	config["hunk_group_source"] = json.RawMessage(fmt.Sprintf(`"%x"`, sha256.Sum256(raw)))
+	persisted, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE tasks SET config_json = ?, updated_at = ?
+			WHERE task_id = ? AND project_id = ? AND state = 'waiting_approval' AND config_json = ?`,
+			string(persisted), time.Now().UnixMilli(), taskID, projectID, string(task.ConfigJSON))
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errWorktreePreviewChanged
+		}
+		return nil
+	})
+}
+
 type taskDiffGroupConfig struct {
 	HunkGroups map[string]string `json:"hunk_groups"`
+	Source     string            `json:"hunk_group_source"`
 }
 
 // parseTaskGroupedDiff 解析 Worktree Diff，并按 tasks.config_json.hunk_groups 覆盖各 Hunk 的分组
@@ -248,17 +314,11 @@ func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error
 	if err != nil {
 		return nil, err
 	}
-	if task == nil || len(bytes.TrimSpace(task.ConfigJSON)) == 0 {
-		return files, nil
+	groups, err := readTaskHunkGroups(raw, task.ConfigJSON)
+	if err != nil {
+		return nil, err
 	}
-	var cfg taskDiffGroupConfig
-	if err := json.Unmarshal(task.ConfigJSON, &cfg); err != nil {
-		return nil, fmt.Errorf("app: parse task config_json for hunk_groups: %w", err)
-	}
-	if len(cfg.HunkGroups) == 0 {
-		return files, nil
-	}
-	for k, g := range cfg.HunkGroups {
+	for k, g := range groups {
 		if g != gitws.GroupFeature && g != gitws.GroupCleanup {
 			return nil, fmt.Errorf("app: invalid hunk group %q for %q", g, k)
 		}
@@ -266,9 +326,9 @@ func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error
 	for fi := range files {
 		for hi := range files[fi].Hunks {
 			hk := &files[fi].Hunks[hi]
-			if g, ok := cfg.HunkGroups[hk.ID]; ok {
+			if g, ok := groups[hk.ID]; ok {
 				hk.Group = g
-			} else if g, ok := cfg.HunkGroups[fmt.Sprintf("%s#%d", hk.Path, hk.Index)]; ok {
+			} else if g, ok := groups[fmt.Sprintf("%s#%d", hk.Path, hk.Index)]; ok {
 				hk.Group = g
 			}
 		}
@@ -276,8 +336,23 @@ func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error
 	return files, nil
 }
 
-func worktreePreviewHash(raw []byte) string {
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+func readTaskHunkGroups(raw, config []byte) (map[string]string, error) {
+	var cfg taskDiffGroupConfig
+	if err := json.Unmarshal(config, &cfg); err != nil {
+		return nil, fmt.Errorf("app: parse task hunk groups: %w", err)
+	}
+	if cfg.Source != "" && cfg.Source != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+		return nil, nil
+	}
+	return cfg.HunkGroups, nil
+}
+
+func worktreePreviewHash(raw, config []byte) string {
+	h := sha256.New()
+	h.Write(raw)
+	h.Write([]byte{0})
+	h.Write(config)
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
 }
 
 func (s *EditService) approvalTask(ctx context.Context, projectID, taskID string) (*store.Task, error) {

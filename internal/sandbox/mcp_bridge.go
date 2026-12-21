@@ -163,7 +163,7 @@ func (b *MCPBridge) launchMCPSession(ctx context.Context, id string, spec ExecSp
 	if err != nil {
 		return nil, err
 	}
-	masks, err := collectDeniedMasks(workDir, spec.DeniedPaths)
+	masks, err := collectDeniedMasks(workDir, nil, spec.DeniedPaths)
 	if err != nil {
 		return nil, err
 	}

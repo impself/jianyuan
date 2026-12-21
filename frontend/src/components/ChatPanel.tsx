@@ -25,6 +25,7 @@ import type { SlashCommandItem, SlashQuery } from "../lib/slash";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 import type { Mode } from "../stores/useWorkspaceStore";
+import { SessionBar } from "./SessionBar";
 import { TurnArticle } from "./TurnArticle";
 import { Banner, Button, Chip, Kbd, join } from "./ui";
 
@@ -349,6 +350,7 @@ export function ChatPanel({ mode }: Props) {
 
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label={copy.title}>
+      <SessionBar mode={mode} />
       <StickToBottom className="relative min-h-0 flex-1" resize="smooth" initial="instant">
         <StickToBottom.Content
           role="log"

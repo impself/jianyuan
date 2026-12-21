@@ -1,7 +1,7 @@
 # 开源参考源码只在本机阅读，不进仓库；.workbuddy 是本机的工作目录（验收脚本、诊断工具、日志、截图）
 openCode/
 .workbuddy/
-
+D:\desktop\jobs\projects\yuanjian\.workbuddy/
 # 桌面构建产物与前端依赖（frontend/dist/.gitkeep 要保留：Go 的 embed 需要它才能在没有前端产物时编译）
 bin/
 .task/

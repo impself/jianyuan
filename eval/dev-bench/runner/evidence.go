@@ -140,12 +140,17 @@ func archiveTaskEvidence(evidenceRoot, taskID, dataDir string, snap *evidenceSna
 	if err := ValidateIsolationPath(evidenceRoot); err != nil {
 		return "", "", false, err
 	}
+	if !isSafeTaskID(taskID) {
+		return "", "", false, fmt.Errorf("devbench: invalid evidence task id %q", taskID)
+	}
 	taskDir := filepath.Join(evidenceRoot, taskID)
-	if err := os.RemoveAll(taskDir); err != nil {
+	if err := os.Mkdir(taskDir, 0o700); err != nil {
 		return "", "", false, err
 	}
-	if err := os.MkdirAll(taskDir, 0o755); err != nil {
-		return "", "", false, err
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(filepath.Join(dataDir, "yuanjian.db"+suffix)); !errors.Is(err, os.ErrNotExist) {
+			return "", "", false, fmt.Errorf("devbench: SQLite sidecar %s not cleared: %v", suffix, err)
+		}
 	}
 	srcDB := filepath.Join(dataDir, "yuanjian.db")
 	dstDB := filepath.Join(taskDir, "ledger.sqlite")

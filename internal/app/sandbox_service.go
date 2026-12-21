@@ -5,9 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"yuanjian/internal/sandbox"
 	"yuanjian/internal/store"
+	"yuanjian/internal/workspace"
 )
 
 // ExecutionSummary 供前端状态栏与终端抽屉展示容器执行记录。
@@ -30,11 +35,53 @@ type ExecutionSummary struct {
 
 // SandboxService 向桌面端暴露容器运行时探测、历史执行日志回放与 SKILL.md 只读检查。
 type SandboxService struct {
-	db *store.DB
+	db     *store.DB
+	runner *sandbox.Runner
+	logs   *ExecutionLogHub
 }
 
-func NewSandboxService(db *store.DB) *SandboxService {
-	return &SandboxService{db: db}
+func NewSandboxService(db *store.DB, runner *sandbox.Runner, logs *ExecutionLogHub) *SandboxService {
+	return &SandboxService{db: db, runner: runner, logs: logs}
+}
+
+// ScanLocalRules 只在隔离容器中运行当前项目明确选择的本地规则。
+func (s *SandboxService) ScanLocalRules(ctx context.Context, projectID, rulesPath string) (*sandbox.SemgrepResult, error) {
+	if !filepath.IsLocal(rulesPath) {
+		return nil, workspace.ErrPathDenied
+	}
+	project, err := s.db.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := workspace.ScopeOf(project)
+	if err != nil {
+		return nil, err
+	}
+	offlineRule, err := workspace.ResolveSafePath(scope, rulesPath)
+	if err != nil {
+		return nil, err
+	}
+	if ext := strings.ToLower(filepath.Ext(offlineRule)); ext != ".yaml" && ext != ".yml" {
+		return nil, errors.New("app: Semgrep requires a project YAML rules file")
+	}
+	if info, err := os.Stat(offlineRule); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, workspace.ErrNotRegularFile
+	}
+	rel, err := filepath.Rel(scope.RootPath(), offlineRule)
+	if err != nil {
+		return nil, err
+	}
+	revision, err := workspace.CreateRevision(ctx, s.db, project)
+	if err != nil {
+		return nil, err
+	}
+	return sandbox.RunSemgrep(ctx, s.runner, sandbox.SemgrepOptions{
+		Enabled: true, ProjectID: projectID, RevisionID: revision.RevisionID, WorkDir: scope.RootPath(),
+		AllowedPaths: project.AllowedPaths, DeniedPaths: project.DeniedPaths,
+		Ruleset: "/workspace/" + filepath.ToSlash(rel), Timeout: 90 * time.Second, Observer: s.logs,
+	})
 }
 
 func (s *SandboxService) DetectRuntime(ctx context.Context) sandbox.RuntimeInfo {

@@ -26,6 +26,8 @@ export function failureLabel(code: string): string {
 const sendFailures: readonly (readonly [RegExp, string])[] = [
   [/configure a key/, "还没有可用的模型或密钥，请先到「设置」页配置。"],
   [/already has an active prompt/, "这个会话还有进行中的提问，请等它结束或先停止。"],
+  [/session has active or pending tasks/, "该会话仍有进行中或待审批的任务，请先停止或处理审批。"],
+  [/session is archived/, "该会话已归档，请新建或切换到其他会话。"],
   [/chat is closed/, "应用正在关闭，暂时不能发送提问。"],
   [/prompt is empty/, "提问内容不能为空。"],
 ];

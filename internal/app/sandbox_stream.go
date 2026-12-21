@@ -20,7 +20,7 @@ type ExecutionLogChunk struct {
 	ExecutionID string `json:"execution_id"`
 	Seq         int64  `json:"seq"`
 	Stream      string `json:"stream"`
-	Data        string `json:"data"`
+	Data        []byte `json:"data"`
 }
 
 type execLogStream struct {
@@ -43,6 +43,12 @@ type ExecutionLogHub struct {
 
 func NewExecutionLogHub() *ExecutionLogHub {
 	return &ExecutionLogHub{streams: make(map[string]*execLogStream)}
+}
+
+func (h *ExecutionLogHub) Start(executionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ensureLocked(executionID)
 }
 
 // Sink 返回可直接传入 sandbox.ExecSpec.OnLogChunk 的回调。
@@ -86,7 +92,7 @@ func (h *ExecutionLogHub) Publish(executionID, stream string, chunk []byte) {
 	if s.closed {
 		return
 	}
-	data := string(chunk)
+	data := append([]byte(nil), chunk...)
 	s.chunks = append(s.chunks, ExecutionLogChunk{
 		ExecutionID: executionID,
 		Seq:         s.nextSeq,

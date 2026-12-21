@@ -106,6 +106,8 @@ interface HunkGroupListProps {
   onSelectFile: (path: string) => void;
   onToggleHunk: (id: string, checked: boolean) => void;
   onToggleAll: (checked: boolean) => void;
+  onMove: (id: string) => void;
+  moving: boolean;
 }
 
 function HunkGroupList({
@@ -119,6 +121,8 @@ function HunkGroupList({
   onSelectFile,
   onToggleHunk,
   onToggleAll,
+  onMove,
+  moving,
 }: HunkGroupListProps) {
   const checkedCount = hunks.filter((item) => selectedSet.has(item.id)).length;
   const allChecked = hunks.length > 0 && checkedCount === hunks.length;
@@ -183,6 +187,14 @@ function HunkGroupList({
                     <span className="num text-bad">-{hunk.deletes}</span>
                   </span>
                 </button>
+                <button
+                  type="button"
+                  disabled={moving}
+                  className="shrink-0 rounded px-1 text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50"
+                  onClick={() => onMove(hunk.id)}
+                >
+                  {tone === "accent" ? "移到清理" : "移到功能"}
+                </button>
               </li>
             );
           })}
@@ -208,7 +220,7 @@ export function DiffApprovalPanel() {
   const [actor, setActor] = useState<string>(defaultActor);
   const [loading, setLoading] = useState(false);
   const [hashing, setHashing] = useState(false);
-  const [busyAction, setBusyAction] = useState<"apply" | "shelve" | "resume" | null>(null);
+  const [busyAction, setBusyAction] = useState<"apply" | "shelve" | "resume" | "group" | null>(null);
   const [banner, setBanner] = useState<DiffErrorInfo | null>(null);
 
   const editorWrapRef = useRef<HTMLDivElement>(null);
@@ -309,6 +321,20 @@ export function DiffApprovalPanel() {
   };
 
   const preview = diffView !== null && diffView.task_id === selectedTaskID && diffView.project_id === projectID ? diffView : null;
+
+  const moveHunk = async (id: string, group: "feature" | "cleanup"): Promise<void> => {
+    if (preview === null || busyAction !== null) return;
+    setBusyAction("group");
+    setBanner(null);
+    try {
+      await EditService.SetHunkGroup(preview.project_id, preview.task_id, preview.preview_hash, id, group);
+      await refreshDiff(preview.project_id, preview.task_id);
+    } catch (error) {
+      setBanner(classifyDiffError(describeError(error)));
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const updateSelection = async (nextIDs: string[]): Promise<void> => {
     setSelectedIDs(nextIDs);
@@ -506,6 +532,8 @@ export function DiffApprovalPanel() {
               onSelectFile={setActivePath}
               onToggleHunk={(id, checked) => void updateSelection(toggleHunkSelection(selectedIDs, id, checked))}
               onToggleAll={(checked) => void updateSelection(toggleGroupSelection(selectedIDs, grouped.feature, checked))}
+              onMove={(id) => void moveHunk(id, "cleanup")}
+              moving={busyAction !== null || hashing}
             />
             <HunkGroupList
               title="伴随清理"
@@ -518,6 +546,8 @@ export function DiffApprovalPanel() {
               onSelectFile={setActivePath}
               onToggleHunk={(id, checked) => void updateSelection(toggleHunkSelection(selectedIDs, id, checked))}
               onToggleAll={(checked) => void updateSelection(toggleGroupSelection(selectedIDs, grouped.cleanup, checked))}
+              onMove={(id) => void moveHunk(id, "feature")}
+              moving={busyAction !== null || hashing}
             />
           </div>
 

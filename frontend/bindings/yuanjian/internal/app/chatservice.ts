@@ -18,6 +18,22 @@ export function CancelPrompt(sessionID: string): $CancellablePromise<void> {
 }
 
 /**
+ * CreateModeSession 在同一项目同一模式下新建一条拥有独立 pi-session.jsonl 上下文的主会话。
+ */
+export function CreateModeSession(projectID: string, mode: string): $CancellablePromise<store$0.Session | null> {
+    return $Call.ByID(4264117246, projectID, mode);
+}
+
+/**
+ * DeleteSession 移除未归档会话：存在在途/待审批/暂存任务时拒绝；
+ * 无任何历史引用时物理删除并清理会话目录；有历史任务/账本引用时置 archived=1 隐藏，绝不销毁 model_calls 账本。
+ * 返回 archived=true 表示已归档保留账本，false 表示已物理删除。
+ */
+export function DeleteSession(sessionID: string): $CancellablePromise<boolean> {
+    return $Call.ByID(408439230, sessionID);
+}
+
+/**
  * ListHistory 返回会话最近的问答记录，用于界面刷新或重启后恢复对话。
  * 它只读已落库的事件，不启动 pi-runner，也不触发任何模型调用。
  */
@@ -25,8 +41,25 @@ export function ListHistory(sessionID: string): $CancellablePromise<$models.Chat
     return $Call.ByID(3202565075, sessionID);
 }
 
+/**
+ * ListModeSessions 返回该项目该模式下全部未归档主会话，按最近活跃倒序。
+ */
+export function ListModeSessions(projectID: string, mode: string): $CancellablePromise<$models.SessionSummary[] | null> {
+    return $Call.ByID(929786115, projectID, mode);
+}
+
+/**
+ * OpenModeSession 打开该项目该模式最近活跃的未归档主会话；不存在则自动创建第一条。
+ */
 export function OpenModeSession(projectID: string, mode: string): $CancellablePromise<store$0.Session | null> {
     return $Call.ByID(2458207082, projectID, mode);
+}
+
+/**
+ * RenameSession 设置自定义会话标题；传入空串时清空回退为首条提问自动标题。
+ */
+export function RenameSession(sessionID: string, title: string): $CancellablePromise<void> {
+    return $Call.ByID(496499053, sessionID, title);
 }
 
 export function SaveDraft(sessionID: string, text: string): $CancellablePromise<void> {

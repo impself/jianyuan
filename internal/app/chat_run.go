@@ -21,7 +21,11 @@ import (
 	"yuanjian/internal/store"
 )
 
-const maxChatSteps = 40
+const (
+	maxChatSteps     = 40
+	chatRunTimeout   = 10 * time.Minute
+	deltaFlushWindow = 100 * time.Millisecond
+)
 
 type chatOutcome struct {
 	result *piworker.TurnResult
@@ -43,7 +47,7 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 	token := rand.Text()
 	proxyURL, err := s.proxy.RegisterRun(modelproxy.RunGuard{RunToken: token, TaskID: task.TaskID,
 		SessionID: session.SessionID, Provider: model.Provider, UpstreamBase: base.Scheme + "://" + base.Host,
-		MaxSteps: maxChatSteps, MaxDuration: 2 * time.Minute})
+		MaxSteps: maxChatSteps, MaxDuration: chatRunTimeout})
 	if err != nil {
 		return chatOutcome{err: err, code: "proxy_register_failed"}
 	}
@@ -104,7 +108,7 @@ func (s *ChatService) run(ctx context.Context, cancel context.CancelFunc, task *
 	go func() {
 		finished <- s.execute(ctx, task, session, model, base, text, func(ev chatEvent) {
 			mu.Lock()
-			pending = append(pending, ev)
+			pending = appendChatEvent(pending, ev)
 			mu.Unlock()
 			select {
 			case ready <- struct{}{}:
@@ -131,17 +135,67 @@ func (s *ChatService) run(ctx context.Context, cancel context.CancelFunc, task *
 		seq += int64(len(events))
 		return nil
 	}
+	const (
+		pendingEmpty = iota
+		pendingDeltaOnly
+		pendingImmediate
+	)
+	inspectPending := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(pending) == 0 {
+			return pendingEmpty
+		}
+		for _, ev := range pending {
+			if !isDeltaKind(ev.kind) {
+				return pendingImmediate
+			}
+		}
+		return pendingDeltaOnly
+	}
+	// 短窗口合批仅用于流式分片：避免长思考每秒写入上百条细碎 SQLite 行，同时保证工具事件与结束状态零延迟落库。
+	timer := time.NewTimer(0)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+	timerArmed := false
 	var writeErr error
+	flush := func() {
+		if timerArmed {
+			timer.Stop()
+			timerArmed = false
+		}
+		if writeErr == nil {
+			writeErr = drain()
+			if writeErr != nil {
+				cancel()
+			}
+		}
+	}
 	for {
 		select {
 		case <-ready:
-			if writeErr == nil {
-				writeErr = drain()
-				if writeErr != nil {
-					cancel()
+			if writeErr != nil {
+				continue
+			}
+			switch inspectPending() {
+			case pendingImmediate:
+				flush()
+			case pendingDeltaOnly:
+				if !timerArmed {
+					timer.Reset(deltaFlushWindow)
+					timerArmed = true
 				}
 			}
+		case <-timer.C:
+			timerArmed = false
+			flush()
 		case out := <-finished:
+			if timerArmed {
+				timer.Stop()
+				timerArmed = false
+			}
 			if writeErr == nil {
 				writeErr = drain()
 			}
@@ -152,6 +206,18 @@ func (s *ChatService) run(ctx context.Context, cancel context.CancelFunc, task *
 			return
 		}
 	}
+}
+
+func isDeltaKind(kind string) bool {
+	return kind == "text_delta" || kind == "thinking_delta"
+}
+
+func appendChatEvent(pending []chatEvent, ev chatEvent) []chatEvent {
+	if n := len(pending); n > 0 && pending[n-1].kind == ev.kind && isDeltaKind(ev.kind) {
+		pending[n-1].text += ev.text
+		return pending
+	}
+	return append(pending, ev)
 }
 
 func (s *ChatService) appendEvents(ctx context.Context, tx *sql.Tx, taskID string, seq int64, events []chatEvent) error {

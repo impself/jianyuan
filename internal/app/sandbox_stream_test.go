@@ -12,6 +12,16 @@ import (
 	"yuanjian/internal/sandbox"
 )
 
+type liveLogObserver struct {
+	*ExecutionLogHub
+	started chan string
+}
+
+func (o liveLogObserver) Start(id string) {
+	o.ExecutionLogHub.Start(id)
+	o.started <- id
+}
+
 func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 	rt := sandbox.DetectRuntime(t.Context(), "")
 	if rt.Backend == sandbox.BackendNone {
@@ -40,21 +50,8 @@ func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 		t.Fatalf("missing token status = %d, want 401", badResp.StatusCode)
 	}
 
-	const execID = "live-exec-1"
-	hub.Publish(execID, "stdout", []byte("[init]\n"))
-
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, events.URL+"/api/executions/stream?execution_id="+execID+"&after_seq=0", nil)
-	req.Header.Set("X-Yuanjian-Token", events.Token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("stream status = %d", resp.StatusCode)
-	}
 
 	rev, err := rig.db.LatestRevision(t.Context(), rig.project.ProjectID)
 	if err != nil {
@@ -65,6 +62,7 @@ func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 		err error
 	}
 	execDone := make(chan doneResult, 1)
+	observer := liveLogObserver{ExecutionLogHub: hub, started: make(chan string, 1)}
 	go func() {
 		res, runErr := runner.RunIsolated(ctx, sandbox.ExecSpec{
 			ProjectID:    rig.project.ProjectID,
@@ -76,15 +74,31 @@ func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 			Image:        "alpine:3.20",
 			Command:      []string{"sh", "-c", `printf '\033[32mSTREAM_1\033[0m\n'; sleep 1; printf 'STREAM_2\nTAIL_NO_NL'`},
 			Timeout:      15 * time.Second,
-			OnLogChunk:   hub.Sink(execID),
+			Observer:     observer,
 		})
-		status := "failed"
-		if res != nil {
-			status = res.Status
-		}
-		hub.Finish(execID, status)
 		execDone <- doneResult{res: res, err: runErr}
 	}()
+	var execID string
+	select {
+	case execID = <-observer.started:
+	case got := <-execDone:
+		t.Fatalf("container did not start: %+v (%v)", got.res, got.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, events.URL+"/api/executions/stream?execution_id="+execID+"&after_seq=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Yuanjian-Token", events.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
 
 	var combined strings.Builder
 	var sawFirstAt, finishedAt time.Time
@@ -109,7 +123,7 @@ func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 				if err := json.Unmarshal([]byte(raw), &chunk); err != nil {
 					t.Fatalf("decode log_chunk: %v", err)
 				}
-				combined.WriteString(chunk.Data)
+				combined.Write(chunk.Data)
 				if sawFirstAt.IsZero() && strings.Contains(combined.String(), "STREAM_1") {
 					sawFirstAt = time.Now()
 				}
@@ -121,13 +135,13 @@ func TestExecutionStreamSSEAndRealContainer(t *testing.T) {
 	}
 
 	got := <-execDone
-	if got.err != nil || got.res == nil || got.res.Status != "passed" {
+	if got.err != nil || got.res == nil || got.res.Status != "passed" || got.res.ExecutionID != execID {
 		t.Fatalf("container run failed: %+v err=%v", got.res, got.err)
 	}
 	if sawFirstAt.IsZero() || finishedAt.Sub(sawFirstAt) < 400*time.Millisecond {
 		t.Fatalf("expected STREAM_1 before container exit (gap=%s, combined=%q)", finishedAt.Sub(sawFirstAt), combined.String())
 	}
-	if !strings.Contains(combined.String(), "[init]\n") || !strings.Contains(combined.String(), "STREAM_2\nTAIL_NO_NL") {
+	if !strings.Contains(combined.String(), "STREAM_2\nTAIL_NO_NL") {
 		t.Fatalf("missing streamed output parts: %q", combined.String())
 	}
 	art, _, err := rig.db.ReadArtifact(ctx, got.res.OutputArtID)

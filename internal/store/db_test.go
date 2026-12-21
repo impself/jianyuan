@@ -329,8 +329,8 @@ func TestOpen_ReopenIsIdempotent(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if !reflect.DeepEqual(versions, []int64{1, 2, 3}) {
-		t.Errorf("schema_migrations = %v, want [1 2 3]", versions)
+	if !reflect.DeepEqual(versions, []int64{1, 2, 3, 4}) {
+		t.Errorf("schema_migrations = %v, want [1 2 3 4]", versions)
 	}
 	gotProject, err := d2.GetProject(ctx, p.ProjectID)
 	if err != nil || !reflect.DeepEqual(gotProject, p) {
@@ -443,8 +443,8 @@ func TestMigration_RejectsModifiedOrUnknownAppliedMigration(t *testing.T) {
 	if err := d.migrate(ctx, migs); err != nil {
 		t.Errorf("原样迁移重复执行应当成功，实际: %v", err)
 	}
-	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 3 {
-		t.Errorf("schema_migrations = %d, want 3", n)
+	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 4 {
+		t.Errorf("schema_migrations = %d, want 4", n)
 	}
 }
 

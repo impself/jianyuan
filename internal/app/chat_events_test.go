@@ -4,8 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"yuanjian/internal/piworker"
 )
@@ -68,4 +73,87 @@ func TestToolJournalPairsRefusalsWithFailedResults(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("events\n got: %v\nwant: %v", got, want)
 	}
+}
+
+func TestAppendChatEventCoalescesAdjacentDeltasOnly(t *testing.T) {
+	var pending []chatEvent
+	inputs := []chatEvent{
+		{"thinking_delta", "先看"},
+		{"thinking_delta", "权限"},
+		{"text_delta", "结论"},
+		{"text_delta", "如下"},
+		{"tool_call", `{"call_id":"c1","tool":"read_file"}`},
+		{"tool_call", `{"call_id":"c2","tool":"read_file"}`},
+		{"thinking_delta", "再看"},
+		{"thinking_delta", "边界"},
+	}
+	for _, ev := range inputs {
+		pending = appendChatEvent(pending, ev)
+	}
+	want := []chatEvent{
+		{"thinking_delta", "先看权限"},
+		{"text_delta", "结论如下"},
+		{"tool_call", `{"call_id":"c1","tool":"read_file"}`},
+		{"tool_call", `{"call_id":"c2","tool":"read_file"}`},
+		{"thinking_delta", "再看边界"},
+	}
+	if !slices.Equal(pending, want) {
+		t.Fatalf("coalesced events\n got: %v\nwant: %v", pending, want)
+	}
+}
+
+func TestChatRunCoalescesThinkingDeltaBurst(t *testing.T) {
+	if chatRunTimeout != 10*time.Minute {
+		t.Fatalf("chatRunTimeout = %s, want 10m0s", chatRunTimeout)
+	}
+	rig := newChatRig(t)
+	ctx := t.Context()
+	const chunks = 20
+	var want strings.Builder
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for i := range chunks {
+			part := fmt.Sprintf("t%02d ", i)
+			want.WriteString(part)
+			openaiChunk(w, fmt.Sprintf(`{"role":"assistant","reasoning_content":%q}`, part), "null")
+			flusher.Flush()
+			time.Sleep(2 * time.Millisecond)
+		}
+		openaiChunk(w, `{"role":"assistant","content":"done"}`, "null")
+		openaiChunk(w, `{}`, `"stop"`)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+
+	session := openMode(t, rig.chat, rig.project.ProjectID, "audit")
+	taskID, err := rig.chat.SendPrompt(ctx, session.SessionID, "think deeply", rig.model(upstream.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readTaskStream(t, rig.server, taskID)
+
+	events, err := rig.db.ListTaskEvents(ctx, taskID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thinkRows int
+	var got strings.Builder
+	for _, ev := range events {
+		if ev.Kind == "thinking_delta" {
+			thinkRows++
+			var text string
+			if err := json.Unmarshal(ev.PayloadJSON, &text); err != nil {
+				t.Fatal(err)
+			}
+			got.WriteString(text)
+		}
+	}
+	if thinkRows == 0 || thinkRows >= chunks {
+		t.Fatalf("thinking_delta rows = %d, want between 1 and %d (coalesced)", thinkRows, chunks-1)
+	}
+	if got.String() != want.String() {
+		t.Fatalf("joined thinking = %q, want %q", got.String(), want.String())
+	}
+	t.Logf("coalesced %d thinking chunks into %d task_events row(s)", chunks, thinkRows)
 }

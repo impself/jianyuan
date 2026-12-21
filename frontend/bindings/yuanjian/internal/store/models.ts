@@ -89,6 +89,8 @@ export interface Session {
     "PISessionPath": string;
     "ParentSessionID": string | null;
     "DraftText": string;
+    "Title": string | null;
+    "Archived": boolean;
 
     /**
      * UTC 毫秒

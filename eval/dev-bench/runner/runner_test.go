@@ -42,6 +42,24 @@ func TestValidateIsolationPath(t *testing.T) {
 	}
 }
 
+func TestArchiveRefusesExistingEvidence(t *testing.T) {
+	evidence := t.TempDir()
+	dir := filepath.Join(evidence, "DEV-REG-01")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(dir, "ledger.sqlite")
+	if err := os.WriteFile(ledger, []byte("previous evidence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := archiveTaskEvidence(evidence, "DEV-REG-01", t.TempDir(), &evidenceSnapshot{}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("archive overwrite must be refused: %v", err)
+	}
+	if raw, err := os.ReadFile(ledger); err != nil || string(raw) != "previous evidence" {
+		t.Fatalf("previous evidence changed: %q (%v)", raw, err)
+	}
+}
+
 func TestLoadManifestAndIsolationGuard(t *testing.T) {
 	manifestPath := filepath.Join(findRepoRoot(), "eval", "dev-bench", "manifest.json")
 	m, baseDir, err := LoadManifest(manifestPath)

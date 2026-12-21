@@ -32,7 +32,6 @@ const (
 	headCapturedBytes  = 4 << 20
 	tailCapturedBytes  = maxCapturedBytes - headCapturedBytes
 	maxDeniedMounts    = 64
-	streamReadBufBytes = 4096
 
 	containerWorkRoot = "/workspace"
 	defaultCPUs       = "2"
@@ -54,6 +53,7 @@ type ExecSpec struct {
 	Kind          string
 	WorkDir       string
 	ReadOnlyWork  bool
+	AllowedPaths  []string
 	DeniedPaths   []string
 	AllowNetwork  bool
 	Image         string
@@ -61,6 +61,20 @@ type ExecSpec struct {
 	Timeout       time.Duration
 	BuildArtifact string
 	OnLogChunk    func(stream string, chunk []byte)
+	Observer      ExecutionObserver
+}
+
+type ExecutionObserver interface {
+	Start(executionID string)
+	Publish(executionID, stream string, chunk []byte)
+	Finish(executionID, status string)
+}
+
+type outputWriter func([]byte)
+
+func (write outputWriter) Write(p []byte) (int, error) {
+	write(p)
+	return len(p), nil
 }
 
 // ExecResult 返回本次容器执行的状态、退出码、日志原件与可选构建产物摘要。
@@ -161,7 +175,7 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	if err != nil {
 		return nil, err
 	}
-	masks, err := collectDeniedMasks(workDir, spec.DeniedPaths)
+	masks, err := collectDeniedMasks(workDir, spec.AllowedPaths, spec.DeniedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +187,11 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	}
 
 	// 事务外拉起容器：先记录 running，避免长耗时命令阻塞 SQLite 写通道。
+	finalStatus := "failed"
+	if spec.Observer != nil {
+		spec.Observer.Start(execID)
+		defer func() { spec.Observer.Finish(execID, finalStatus) }()
+	}
 	if err := r.insertExecution(ctx, execID, spec, "running", rt.Backend, isoRaw, cmdText, nil, "", "", "", startedAt, nil); err != nil {
 		return nil, fmt.Errorf("sandbox: insert running execution: %w", err)
 	}
@@ -183,39 +202,30 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	cmd.Env = minimalContainerEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return r.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return r.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-	}
-	if err := cmd.Start(); err != nil {
-		return r.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-	}
-
-	var logMu, emitMu sync.Mutex
+	var logMu sync.Mutex
 	captured := newHeadTailBuffer(headCapturedBytes, tailCapturedBytes)
 	recordChunk := func(stream string, chunk []byte) {
 		if len(chunk) == 0 {
 			return
 		}
 		logMu.Lock()
+		defer logMu.Unlock()
 		captured.Write(chunk)
-		logMu.Unlock()
+		if spec.Observer != nil {
+			spec.Observer.Publish(execID, stream, chunk)
+		}
 		if spec.OnLogChunk != nil {
-			emitMu.Lock()
 			spec.OnLogChunk(stream, slices.Clone(chunk))
-			emitMu.Unlock()
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Go(func() { pumpStream(stdoutPipe, "stdout", recordChunk) })
-	wg.Go(func() { pumpStream(stderrPipe, "stderr", recordChunk) })
-	waitErr := cmd.Wait()
-	wg.Wait()
+	cmd.Stdout = outputWriter(func(p []byte) { recordChunk("stdout", p) })
+	cmd.Stderr = outputWriter(func(p []byte) { recordChunk("stderr", p) })
+	// 让 os/exec 等待两路输出复制完成后再结束命令。
+	waitErr := cmd.Run()
+	if cmd.Process == nil && waitErr != nil {
+		return r.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, waitErr)
+	}
 
 	finalLog := captured.Bytes()
 	endedAt := time.Now().UTC().UnixMilli()
@@ -266,6 +276,7 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	if err := r.updateExecution(finalizeCtx, execID, status, exitCode, outputArtID, buildHash, reason, endedAt); err != nil {
 		return nil, fmt.Errorf("sandbox: update execution %s: %w", execID, err)
 	}
+	finalStatus = status
 	return &ExecResult{
 		ExecutionID:  execID,
 		Status:       status,
@@ -319,6 +330,9 @@ func buildContainerArgs(containerName, execID, workDir, maskDir, maskFile string
 		}
 		args = append(args, "-v", hostMask+":"+containerWorkRoot+"/"+m.Rel+":ro")
 	}
+	if spec.Kind == "semgrep" {
+		args = append(args, "--pull=never")
+	}
 	args = append(args, "-w", containerWorkRoot, spec.Image)
 	args = append(args, spec.Command...)
 	return args, isolationRecord{
@@ -365,8 +379,8 @@ func (r *Runner) ensureEmptyMasks() (maskDir, maskFile string, err error) {
 
 // collectDeniedMasks 复用 workspace.Scope 枚举工作区内全部现存禁读文件/目录（包含嵌套 .env 与 .git），
 // 分别以空只读文件或空只读目录覆盖挂载，杜绝容器内读取敏感内容。
-func collectDeniedMasks(workDir string, denied []string) ([]deniedMask, error) {
-	scope, err := workspace.NewScope(workDir, nil, denied)
+func collectDeniedMasks(workDir string, allowed, denied []string) ([]deniedMask, error) {
+	scope, err := workspace.NewScope(workDir, allowed, denied)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: validate denied_paths: %w", err)
 	}
@@ -459,19 +473,6 @@ func hashBuildArtifact(workDir string, denied []string, rel string) (string, err
 		return "", err
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func pumpStream(r io.Reader, stream string, emit func(string, []byte)) {
-	buf := make([]byte, streamReadBufBytes)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			emit(stream, buf[:n])
-		}
-		if err != nil {
-			return
-		}
-	}
 }
 
 // headTailBuffer 在不超过 headLimit+tailLimit 的前提下完整保存输出；

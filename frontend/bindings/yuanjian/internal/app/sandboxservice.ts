@@ -33,3 +33,10 @@ export function ListExecutions(projectID: string, limit: number): $CancellablePr
 export function ReadExecutionLog(executionID: string): $CancellablePromise<string> {
     return $Call.ByID(3095542080, executionID);
 }
+
+/**
+ * ScanLocalRules 只在隔离容器中运行当前项目明确选择的本地规则。
+ */
+export function ScanLocalRules(projectID: string, rulesPath: string): $CancellablePromise<sandbox$0.SemgrepResult | null> {
+    return $Call.ByID(207070827, projectID, rulesPath);
+}

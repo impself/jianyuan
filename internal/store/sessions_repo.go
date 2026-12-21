@@ -19,11 +19,13 @@ type Session struct {
 	PISessionPath   string
 	ParentSessionID *string
 	DraftText       string
+	Title           *string
+	Archived        bool
 	UpdatedAt       int64 // UTC 毫秒
 }
 
 const sessionColumns = `session_id, project_id, revision_id, mode, role, pi_session_path, parent_session_id,
-	draft_text, updated_at`
+	draft_text, title, archived, updated_at`
 
 // validate 检查会话的必填项。
 func (s *Session) validate() error {
@@ -46,9 +48,9 @@ func (d *DB) CreateSession(ctx context.Context, tx *sql.Tx, s *Session) error {
 	}
 	s.UpdatedAt = nowMillis()
 	_, err := tx.ExecContext(ctx, `INSERT INTO sessions (`+sessionColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.SessionID, s.ProjectID, s.RevisionID, s.Mode, s.Role, s.PISessionPath,
-		nullable(s.ParentSessionID), s.DraftText, s.UpdatedAt)
+		nullable(s.ParentSessionID), s.DraftText, nullable(s.Title), s.Archived, s.UpdatedAt)
 	return err
 }
 
@@ -57,7 +59,7 @@ func (d *DB) GetSession(ctx context.Context, sessionID string) (*Session, error)
 	s := &Session{}
 	err := d.ReadDB().QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE session_id = ?`, sessionID).
 		Scan(&s.SessionID, &s.ProjectID, &s.RevisionID, &s.Mode, &s.Role, &s.PISessionPath,
-			&s.ParentSessionID, &s.DraftText, &s.UpdatedAt)
+			&s.ParentSessionID, &s.DraftText, &s.Title, &s.Archived, &s.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
 	}
@@ -78,10 +80,10 @@ func (d *DB) UpdateSession(ctx context.Context, tx *sql.Tx, s *Session) error {
 	}
 	s.UpdatedAt = nowMillis()
 	res, err := tx.ExecContext(ctx, `UPDATE sessions SET project_id = ?, revision_id = ?, mode = ?, role = ?,
-		pi_session_path = ?, parent_session_id = ?, draft_text = ?, updated_at = ?
+		pi_session_path = ?, parent_session_id = ?, draft_text = ?, title = ?, archived = ?, updated_at = ?
 		WHERE session_id = ?`,
 		s.ProjectID, s.RevisionID, s.Mode, s.Role, s.PISessionPath,
-		nullable(s.ParentSessionID), s.DraftText, s.UpdatedAt, s.SessionID)
+		nullable(s.ParentSessionID), s.DraftText, nullable(s.Title), s.Archived, s.UpdatedAt, s.SessionID)
 	return errIfNoRows(res, err, "session", s.SessionID)
 }
 

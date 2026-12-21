@@ -54,6 +54,13 @@ export function ResumeDraft(projectID: string, taskID: string): $CancellableProm
 }
 
 /**
+ * SetHunkGroup 保存用户对待审批改动块的分组，不改变候选文件。
+ */
+export function SetHunkGroup(projectID: string, taskID: string, previewHash: string, hunkID: string, group: string): $CancellablePromise<void> {
+    return $Call.ByID(4110883480, projectID, taskID, previewHash, hunkID, group);
+}
+
+/**
  * ShelveDraft 打包当前 Worktree 差异并释放写锁，任务进入 shelved 状态。
  */
 export function ShelveDraft(projectID: string, taskID: string): $CancellablePromise<string> {

@@ -118,8 +118,13 @@ func run() (err error) {
 	if proxy, err = modelproxy.New(db, vault); err != nil {
 		return fmt.Errorf("yuanjian: start model proxy: %w", err)
 	}
-	if events, err = app.ListenEvents(db); err != nil {
+	logs := app.NewExecutionLogHub()
+	if events, err = app.ListenEventsWithLogs(db, logs); err != nil {
 		return fmt.Errorf("yuanjian: start event server: %w", err)
+	}
+	containerRunner, err := sandbox.NewRunner(db, dataDir, "")
+	if err != nil {
+		return fmt.Errorf("yuanjian: initialize container runner: %w", err)
 	}
 	node, err := resolveNode()
 	if err != nil {
@@ -172,7 +177,7 @@ func run() (err error) {
 			application.NewService(app.NewProjectService(db)),
 			application.NewService(chat),
 			application.NewService(app.NewEditService(db, gitMgr)),
-			application.NewService(app.NewSandboxService(db)),
+			application.NewService(app.NewSandboxService(db, containerRunner, logs)),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),
 			application.NewService(shell),
 		},

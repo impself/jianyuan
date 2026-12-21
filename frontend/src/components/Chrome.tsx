@@ -5,6 +5,8 @@ import { motion } from "framer-motion";
 import {
   AlertTriangle,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   CircleCheck,
   Code2,
   Copy,
@@ -18,12 +20,14 @@ import {
   Info,
   ListChecks,
   Loader2,
+  MessageSquarePlus,
   Minus,
   Moon,
   PanelLeft,
   Search,
   Settings,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   Sun,
   X,
@@ -110,7 +114,7 @@ export function WindowControls() {
 }
 
 const rowClass =
-  "relative flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px] transition-colors duration-150 motion-reduce:transition-none";
+  "relative flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] transition-colors duration-150 motion-reduce:transition-none";
 
 interface RowProps {
   navKey?: NavKey;
@@ -119,10 +123,11 @@ interface RowProps {
   onClick: () => void;
   disabled?: boolean;
   title?: string;
+  className?: string;
   children: ReactNode;
 }
 
-function Row({ navKey, active = false, pillId, onClick, disabled, title, children }: RowProps) {
+function Row({ navKey, active = false, pillId, onClick, disabled, title, className, children }: RowProps) {
   return (
     <button
       type="button"
@@ -135,6 +140,7 @@ function Row({ navKey, active = false, pillId, onClick, disabled, title, childre
         rowClass,
         active ? "font-medium text-fg" : "text-fg-subtle hover:bg-pill hover:text-fg",
         disabled && "cursor-not-allowed opacity-40",
+        className,
       )}
     >
       {active && pillId !== undefined && (
@@ -145,7 +151,7 @@ function Row({ navKey, active = false, pillId, onClick, disabled, title, childre
           className="absolute inset-0 -z-0 rounded-[8px] bg-hover shadow-[var(--prism-specular)]"
         />
       )}
-      <span className="relative z-10 flex w-full min-w-0 items-center gap-2.5">{children}</span>
+      <span className="relative z-10 flex w-full min-w-0 items-center gap-2">{children}</span>
     </button>
   );
 }
@@ -161,7 +167,11 @@ function Section({ title, actions }: { title: string; actions?: ReactNode }) {
 
 const modeIcon: Record<Mode, ComponentType<{ className?: string }>> = { coding: Code2, audit: ShieldAlert };
 
-/** Sidebar 左侧导航栏（Obsidian Prism 深邃侧栏层次 + 柔和选中态）。 */
+/**
+ * Sidebar 左侧导航栏（以项目为主导）：
+ * 当前打开的项目展开出「编码工作台 / 安全审计 / 概览与范围」子入口，两种模式明确服务于所属项目；
+ * 全站共用同一枚 layoutId="sidebar-nav-pill" 选中胶囊，杜绝父子同时泛灰高亮的视觉割裂。
+ */
 export function Sidebar() {
   const nav = useWorkspaceStore((store) => store.nav);
   const setNav = useWorkspaceStore((store) => store.setNav);
@@ -173,6 +183,8 @@ export function Sidebar() {
   const audit = useWorkspaceStore((store) => store.modes.audit);
   const openFolder = useWorkspaceStore((store) => store.openFolder);
   const openPath = useWorkspaceStore((store) => store.openPath);
+  const newSession = useWorkspaceStore((store) => store.newSession);
+  const selectSession = useWorkspaceStore((store) => store.selectSession);
 
   const setSidebarOpen = useLayoutStore((store) => store.setSidebarOpen);
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
@@ -180,26 +192,77 @@ export function Sidebar() {
   const privacyMode = useLayoutStore((store) => store.privacyMode);
   const togglePrivacyMode = useLayoutStore((store) => store.togglePrivacyMode);
 
-  const activeTasks = (coding.activeTaskID !== null ? 1 : 0) + (audit.activeTaskID !== null ? 1 : 0);
+  const activeTasks =
+    coding.sessions.filter((s) => s.running).length + audit.sessions.filter((s) => s.running).length ||
+    (coding.activeTaskID !== null ? 1 : 0) + (audit.activeTaskID !== null ? 1 : 0);
   const erroredTasks = (coding.error !== null ? 1 : 0) + (audit.error !== null ? 1 : 0);
 
-  const modeRow = (mode: Mode, label: string, state: typeof coding): ReactNode => {
+  const projectModeRow = (mode: Mode, label: string, state: typeof coding): ReactNode => {
     const Icon = modeIcon[mode];
-    const isRunning = state.activeTaskID !== null;
+    const isRunning = state.activeTaskID !== null || state.sessions.some((s) => s.running);
     const hasError = state.error !== null;
     const isActive = nav === mode;
     return (
-      <Row navKey={mode} active={isActive} pillId="sidebar-nav-pill" onClick={() => setNav(mode)}>
-        <Icon className={join("size-4 shrink-0", isActive ? "text-accent" : "text-fg-faint")} aria-hidden="true" />
-        <span className="flex-1 truncate">{label}</span>
-        {isRunning ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label="运行中" />
-        ) : hasError ? (
-          <AlertTriangle className="size-3.5 shrink-0 text-bad" aria-label="存在异常" />
-        ) : (
-          <span className="num text-[11px] text-fg-ghost">{state.turns.length}</span>
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-0.5">
+          <div className="min-w-0 flex-1">
+            <Row
+              navKey={mode}
+              active={isActive}
+              pillId="sidebar-nav-pill"
+              className="h-7.5 px-2 text-[12.5px]"
+              onClick={() => setNav(mode)}
+            >
+              <Icon className={join("size-3.5 shrink-0", isActive ? "text-accent" : "text-fg-faint")} aria-hidden="true" />
+              <span className="flex-1 truncate">{label}</span>
+              {isRunning ? (
+                <Loader2 className="size-3 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label="运行中" />
+              ) : hasError ? (
+                <AlertTriangle className="size-3 shrink-0 text-bad" aria-label="存在异常" />
+              ) : (
+                <span className="num text-[10.5px] text-fg-ghost">{state.sessions.length || state.turns.length}</span>
+              )}
+            </Row>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={mode === "coding" ? "新建编码会话" : "新建审计会话"}
+            title="新建独立会话"
+            onClick={() => void newSession(mode)}
+            className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-fg-ghost transition-colors hover:bg-pill hover:text-fg disabled:opacity-40"
+          >
+            <MessageSquarePlus className="size-3" aria-hidden="true" />
+          </button>
+        </div>
+        {isActive && state.sessions.length > 0 && (
+          <div className="ml-3 space-y-0.5 border-l border-line pl-1.5" role="list" aria-label={`${label}会话列表`}>
+            {state.sessions.map((session) => {
+              const selected = session.session_id === state.sessionID;
+              const title = session.title || "新对话";
+              return (
+                <button
+                  key={session.session_id}
+                  type="button"
+                  role="listitem"
+                  title={title}
+                  onClick={() => void selectSession(mode, session.session_id)}
+                  className={join(
+                    "flex h-6 w-full items-center gap-1.5 rounded-[6px] px-2 text-left text-[11px] transition-colors",
+                    selected ? "bg-accent-soft font-medium text-accent" : "text-fg-subtle hover:bg-pill hover:text-fg",
+                  )}
+                >
+                  {session.running && (
+                    <Loader2 className="size-2.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label="运行中" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{title}</span>
+                  <span className="num shrink-0 text-[10px] text-fg-ghost">{session.turn_count}</span>
+                </button>
+              );
+            })}
+          </div>
         )}
-      </Row>
+      </div>
     );
   };
 
@@ -245,56 +308,95 @@ export function Sidebar() {
       </div>
 
       <nav aria-label="主导航" className="no-drag min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
-        <Section title="并行工作台" />
-        <div className="space-y-0.5">
-          {modeRow("coding", "编码工作台", coding)}
-          {modeRow("audit", "安全审计", audit)}
-        </div>
-
         <Section
-          title="项目与工作区"
+          title="项目"
           actions={
             <Button
               variant="ghost"
               size="icon"
-              data-nav="projects"
-              aria-current={nav === "projects" ? "page" : undefined}
               aria-label="项目管理"
               title="打开、重新扫描与读取范围"
-              className={join("size-6 rounded-[6px]", nav === "projects" && "bg-accent-soft text-accent")}
+              className="size-6 rounded-[6px]"
               onClick={() => setNav("projects")}
             >
               <FolderCog className="size-3.5" aria-hidden="true" />
             </Button>
           }
         />
-        <div className="space-y-0.5">
+
+        <div className="space-y-1">
           {recent.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-xs text-fg-ghost">还没有登记过项目。</p>
+            <p className="px-2.5 py-2 text-xs text-fg-ghost">
+              尚未打开项目。点击上方「打开项目」后，编码与审计工作台将挂载在项目下。
+            </p>
           ) : (
             recent.map((item) => {
               const ItemIcon = item.IsGitRepo ? FolderGit2 : Folder;
               const isCurrent = item.ProjectID === project?.ProjectID;
               const displayPath = redactPath(item.RootPath, privacyMode);
+
+              if (!isCurrent) {
+                return (
+                  <Row
+                    key={item.ProjectID}
+                    disabled={busy}
+                    title={`切换到 ${displayPath}`}
+                    onClick={() => void openPath(item.RootPath)}
+                  >
+                    <ChevronRight className="size-3 shrink-0 text-fg-ghost" aria-hidden="true" />
+                    <ItemIcon className="size-3.5 shrink-0 text-fg-faint" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{item.Name}</span>
+                    <span className="num shrink-0 text-[10px] text-fg-ghost">{relativeTime(item.UpdatedAt)}</span>
+                  </Row>
+                );
+              }
+
               return (
-                <Row
-                  key={item.ProjectID}
-                  active={isCurrent}
-                  pillId="sidebar-project-pill"
-                  disabled={busy}
-                  title={isCurrent ? `${displayPath}（当前项目：点击查看详情）` : displayPath}
-                  onClick={() => (isCurrent ? setNav("projects") : void openPath(item.RootPath))}
-                >
-                  <ItemIcon className={join("size-3.5 shrink-0", isCurrent ? "text-accent" : "text-fg-faint")} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{item.Name}</span>
-                  <span className="num shrink-0 text-[10px] text-fg-ghost">{relativeTime(item.UpdatedAt)}</span>
-                </Row>
+                <div key={item.ProjectID} className="space-y-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title={`${displayPath}（当前项目）`}
+                    onClick={() => setNav("projects")}
+                    className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-semibold text-fg transition-colors hover:bg-pill"
+                  >
+                    <ChevronDown className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
+                    <ItemIcon className="size-4 shrink-0 text-accent" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{item.Name}</span>
+                    <span className="num shrink-0 text-[10px] font-normal text-fg-ghost">
+                      {relativeTime(item.UpdatedAt)}
+                    </span>
+                  </button>
+
+                  {/* 服务于当前项目的子入口：左轨清晰表达归属关系 */}
+                  <div
+                    role="group"
+                    aria-label={`${item.Name} 的工作台`}
+                    className="ml-4 space-y-0.5 border-l border-line-strong pl-2"
+                  >
+                    {projectModeRow("coding", "编码工作台", coding)}
+                    {projectModeRow("audit", "安全审计", audit)}
+                    <Row
+                      navKey="projects"
+                      active={nav === "projects"}
+                      pillId="sidebar-nav-pill"
+                      className="h-7.5 px-2 text-[12.5px]"
+                      onClick={() => setNav("projects")}
+                    >
+                      <SlidersHorizontal
+                        className={join("size-3.5 shrink-0", nav === "projects" ? "text-accent" : "text-fg-faint")}
+                        aria-hidden="true"
+                      />
+                      <span className="flex-1 truncate">概览与范围</span>
+                    </Row>
+                  </div>
+                </div>
               );
             })
           )}
         </div>
 
-        <Section title="知识与扩展" />
+        <Section title="扩展" />
         <div className="space-y-0.5">
           <Row navKey="settings" active={false} onClick={() => setNav("settings")} title="L1–L4 知识库与 Skills 随阶段 2/3 接入">
             <BookOpen className="size-3.5 shrink-0 text-fg-ghost" aria-hidden="true" />
@@ -347,10 +449,16 @@ interface PaneHeaderProps {
   icon: ComponentType<{ className?: string }>;
   title: ReactNode;
   actions?: ReactNode;
+  showWindowControls?: boolean;
 }
 
-/** PaneHeader 顶部精简光学上下文条（44px 高），边缘带克制半透明底。 */
-export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
+/**
+ * PaneHeader 顶部上下文条（项目主导面包屑）：
+ * `[项目名 · 分支@提交]` 在前，若处于编码/审计页，提供零开销的「编码 | 审计」项目内分段切换胶囊。
+ */
+export function PaneHeader({ icon: Icon, title, actions, showWindowControls = true }: PaneHeaderProps) {
+  const nav = useWorkspaceStore((store) => store.nav);
+  const setNav = useWorkspaceStore((store) => store.setNav);
   const project = useWorkspaceStore((store) => store.project);
   const revision = useWorkspaceStore((store) => store.revision);
   const fileCount = useWorkspaceStore((store) => store.files.length);
@@ -362,6 +470,7 @@ export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
   const containerRuntime = useWorkspaceStore((store) => store.containerRuntime);
   const containerBadge = formatContainerBadge(containerRuntime);
   const commit = (revision?.CommitOID ?? "").slice(0, 7);
+  const inProjectMode = nav === "coding" || nav === "audit";
 
   return (
     <header
@@ -380,39 +489,84 @@ export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
           <PanelLeft className="size-3.5" aria-hidden="true" />
         </Button>
       )}
-      <span className="flex shrink-0 items-center gap-1.5 text-[13.5px] font-semibold text-fg">
-        <Icon className="size-4 shrink-0 text-accent" aria-hidden="true" />
-        {title}
-      </span>
 
-      <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
-
+      {/* 项目上下文前置 */}
       {busy ? (
         <Pill>
           <Spinner />
-          正在准备工作区…
+          正在更新清单…
         </Pill>
-      ) : project !== null ? (
-        <Pill
-          className="max-w-[420px]"
-          title={revision === null ? "工作区已打开，尚未锁定版本" : "当前项目与锁定的版本"}
+      ) : project !== null && revision !== null ? (
+        <button
+          type="button"
+          onClick={() => setNav("projects")}
+          title={project.IsGitRepo ? "点击查看项目概览与读取范围" : "当前项目不是 Git 仓库"}
+          className="no-drag inline-flex h-6 max-w-[360px] min-w-0 items-center gap-1.5 rounded-full border border-line bg-pill px-2.5 text-xs text-fg-subtle transition-colors hover:border-line-strong hover:text-fg"
         >
           {project.IsGitRepo ? (
             <GitBranch className="size-3 shrink-0 text-accent" aria-hidden="true" />
           ) : (
             <Folder className="size-3 shrink-0 text-fg-subtle" aria-hidden="true" />
           )}
-          <span className="truncate font-medium text-fg">{project.Name}</span>
+          <span className="truncate font-semibold text-fg">{project.Name}</span>
           <span className="shrink-0 text-fg-ghost">·</span>
           <span className="truncate num">
-            {revision === null ? "尚未锁定版本" : project.IsGitRepo ? `${revision.GitBranch ?? "游离 HEAD"}@${commit || "无提交"}` : "普通文件夹"}
+            {project.IsGitRepo ? `${revision.GitBranch ?? "游离 HEAD"}@${commit || "无提交"}` : "普通文件夹"}
           </span>
           <span className="hidden shrink-0 text-fg-ghost lg:inline">·</span>
-          {revision !== null && <CircleCheck className="hidden size-3 shrink-0 text-ok lg:inline" aria-hidden="true" />}
-          <span className="hidden num lg:inline">已浏览 {fileCount} 个文件</span>
-        </Pill>
+          <CircleCheck className="hidden size-3 shrink-0 text-ok lg:inline" aria-hidden="true" />
+          <span className="hidden num lg:inline">{fileCount} 文件</span>
+        </button>
       ) : (
         <span className="truncate text-xs text-fg-faint">未打开项目</span>
+      )}
+
+      <ChevronRight className="size-3.5 shrink-0 text-fg-ghost" aria-hidden="true" />
+
+      {/* 在编码/审计工作台内提供项目级零开销分段切换 */}
+      {inProjectMode && project !== null ? (
+        <div role="tablist" aria-label="项目工作模式" className="no-drag flex items-center gap-0.5 rounded-full bg-pill p-0.5">
+          {(
+            [
+              { key: "coding", label: "编码", icon: Code2 },
+              { key: "audit", label: "审计", icon: ShieldAlert },
+            ] as const
+          ).map((item) => {
+            const ModeIcon = item.icon;
+            const active = nav === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setNav(item.key)}
+                className={join(
+                  "relative inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs transition-colors",
+                  active ? "font-medium text-accent" : "text-fg-subtle hover:text-fg",
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="header-mode-pill"
+                    transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-hover shadow-[var(--prism-specular)]"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1">
+                  <ModeIcon className="size-3 shrink-0" aria-hidden="true" />
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <span className="flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-fg">
+          <Icon className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+          {title}
+        </span>
       )}
 
       <span className="flex-1" />
@@ -445,8 +599,8 @@ export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
         </Pill>
       </button>
 
-      <div className="flex items-center gap-0.5">{actions}</div>
-      <WindowControls />
+      <div className={join("flex items-center gap-0.5", !showWindowControls && "pr-2")}>{actions}</div>
+      {showWindowControls && <WindowControls />}
     </header>
   );
 }

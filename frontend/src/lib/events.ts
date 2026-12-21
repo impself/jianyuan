@@ -11,7 +11,7 @@ export interface ExecutionLogChunk {
   execution_id: string;
   seq: number;
   stream: string;
-  data: string;
+  data: Uint8Array;
 }
 
 interface SSEFrame {
@@ -138,5 +138,5 @@ function parseLogChunk(raw: string): ExecutionLogChunk {
   if (typeof executionID !== "string" || typeof seq !== "number" || typeof stream !== "string" || typeof data !== "string") {
     throw new Error("日志帧字段类型不正确");
   }
-  return { execution_id: executionID, seq, stream, data };
+  return { execution_id: executionID, seq, stream, data: Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0)) };
 }

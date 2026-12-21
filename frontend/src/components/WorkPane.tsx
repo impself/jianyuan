@@ -33,6 +33,7 @@ import { useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { FileGlyph } from "./FileGlyph";
 import { FileTree } from "./FileTree";
+import { WindowControls } from "./Chrome";
 import { CodePreviewSkeleton } from "./Skeleton";
 import { Banner, Button, Chip, Spinner, join } from "./ui";
 
@@ -304,8 +305,11 @@ export function WorkPane() {
         onValueChange={(value) => setInspectorTab(value as InspectorTab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="drag-region flex h-[44px] shrink-0 items-center justify-between border-b border-line bg-base/85 px-2 backdrop-blur-md">
-          <Tabs.List aria-label="检查器标签页" className="no-drag flex items-center gap-0.5">
+        <div className="drag-region flex h-[44px] shrink-0 items-center justify-between gap-1 border-b border-line bg-base/85 pl-2 backdrop-blur-md">
+          <Tabs.List
+            aria-label="检查器标签页"
+            className="no-drag flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+          >
             {inspectorTabs.map((item) => {
               const Icon = item.icon;
               const isSelected = inspectorTab === item.value;
@@ -314,7 +318,7 @@ export function WorkPane() {
                   key={item.value}
                   value={item.value}
                   className={join(
-                    "relative inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors",
+                    "relative inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors",
                     isSelected ? "font-medium text-accent" : "text-fg-subtle hover:bg-pill hover:text-fg",
                   )}
                 >
@@ -335,7 +339,7 @@ export function WorkPane() {
             })}
           </Tabs.List>
 
-          <div className="no-drag flex items-center gap-0.5">
+          <div className="no-drag flex shrink-0 items-center gap-0.5">
             <Button
               variant="ghost"
               size="icon"
@@ -357,6 +361,8 @@ export function WorkPane() {
             >
               <PanelRightClose className="size-3.5" aria-hidden="true" />
             </Button>
+            <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
+            <WindowControls />
           </div>
         </div>
 

@@ -110,6 +110,14 @@ func main() {
 		if err := os.MkdirAll(rc.EvidenceDir, 0o755); err != nil {
 			fatalf("create evidence dir: %v", err)
 		}
+		for _, task := range manifest.Tasks {
+			if len(filter) > 0 && !filter[task.ID] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(rc.EvidenceDir, task.ID)); !os.IsNotExist(err) {
+				fatalf("evidence directory for %s is already occupied or inaccessible; choose a new --evidence-dir", task.ID)
+			}
+		}
 	}
 
 	ctx := context.Background()
@@ -183,7 +191,32 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		res.Error = fmt.Sprintf("open db: %v", err)
 		return res
 	}
-	defer db.Close()
+	defer func() {
+		var snap *evidenceSnapshot
+		if res.ModelTaskID != "" {
+			if err := loadModelUsage(ctx, db, res.ModelTaskID, &res); err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("load model usage: %v", err))
+			}
+		}
+		if rc.EvidenceDir != "" {
+			var err error
+			snap, err = captureEvidenceSnapshot(ctx, db, dataDir)
+			if err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("capture evidence: %v", err))
+			}
+		}
+		if err := db.Close(); err != nil {
+			res.Error = joinErr(res.Error, fmt.Sprintf("close evidence database: %v", err))
+			return
+		}
+		if snap != nil {
+			var err error
+			res.EvidenceDir, res.LedgerPath, res.ArtifactsVerified, err = archiveTaskEvidence(rc.EvidenceDir, spec.ID, dataDir, snap)
+			if err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("archive evidence: %v", err))
+			}
+		}
+	}()
 
 	vault, err := secrets.OpenVault(dataDir)
 	if err != nil {
@@ -202,7 +235,9 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = proxy.Close(closeCtx)
+		if err := proxy.Close(closeCtx); err != nil {
+			res.Error = joinErr(res.Error, fmt.Sprintf("close model proxy: %v", err))
+		}
 	}()
 
 	gitMgr, err := gitws.NewManager(db, dataDir, "")
@@ -343,29 +378,6 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		res.Error = joinErr(res.Error, fmt.Sprintf("sandbox exec: %v", execErr))
 	}
 
-	if err := loadModelUsage(ctx, db, taskID, &res); err != nil {
-		res.Error = joinErr(res.Error, fmt.Sprintf("load model usage: %v", err))
-	}
-	if rc.EvidenceDir != "" {
-		snap, snapErr := captureEvidenceSnapshot(ctx, db, dataDir)
-		if snapErr != nil {
-			res.Error = joinErr(res.Error, fmt.Sprintf("capture evidence: %v", snapErr))
-		} else {
-			chat.Close()
-			closeCtx, cancelClose := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = proxy.Close(closeCtx)
-			cancelClose()
-			if err := db.Close(); err != nil {
-				res.Error = joinErr(res.Error, fmt.Sprintf("close db for evidence: %v", err))
-			} else if evDir, ledgerPath, verified, archErr := archiveTaskEvidence(rc.EvidenceDir, spec.ID, dataDir, snap); archErr != nil {
-				res.Error = joinErr(res.Error, fmt.Sprintf("archive evidence: %v", archErr))
-			} else {
-				res.EvidenceDir = evDir
-				res.LedgerPath = ledgerPath
-				res.ArtifactsVerified = verified
-			}
-		}
-	}
 	return res
 }
 

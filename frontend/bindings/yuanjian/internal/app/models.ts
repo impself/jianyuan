@@ -110,6 +110,21 @@ export interface ResumedDraft {
 }
 
 /**
+ * SessionSummary 是前端侧栏与顶部切换栏展示的会话摘要。
+ */
+export interface SessionSummary {
+    "session_id": string;
+    "project_id": string;
+    "mode": string;
+    "title": string;
+    "custom_title": boolean;
+    "draft_text": string;
+    "turn_count": number;
+    "running": boolean;
+    "updated_at": number;
+}
+
+/**
  * WorktreeDiffView 是某个任务当前 Worktree 的审批视图数据。
  */
 export interface WorktreeDiffView {

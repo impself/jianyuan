@@ -45,6 +45,9 @@ export function TerminalDrawer() {
   const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
   const [selectedID, setSelectedID] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [rulesPath, setRulesPath] = useState("");
+  const [scan, setScan] = useState<{ projectID: string; startedAt: number } | null>(null);
+  const [scanMessage, setScanMessage] = useState("");
 
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -67,17 +70,17 @@ export function TerminalDrawer() {
     term.write(normalizeTerminalNewlines(text));
   }, []);
 
-  const appendBuffer = useCallback((text: string) => {
+  const appendBuffer = useCallback((text: string | Uint8Array) => {
     const term = termRef.current;
     if (term === null) return;
-    term.write(normalizeTerminalNewlines(text));
+    term.write(text);
   }, []);
 
   useEffect(() => {
     const node = hostRef.current;
     if (node === null) return;
     const term = new Terminal({
-      convertEol: false,
+      convertEol: true,
       disableStdin: true,
       cursorBlink: false,
       fontSize: 12,
@@ -216,6 +219,49 @@ export function TerminalDrawer() {
     void refreshAll(false);
   }, [projectID]);
 
+  useEffect(() => {
+    if (scan === null || scan.projectID !== projectID) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const discover = async (): Promise<void> => {
+      try {
+        const list = (await SandboxService.ListExecutions(projectID, 30)) ?? [];
+        if (disposed) return;
+        const entry = list.find((item) => item.kind === "semgrep" && item.started_at >= scan.startedAt);
+        if (entry) {
+          setExecutions(list);
+          await loadLog(entry);
+          return;
+        }
+        timer = setTimeout(() => void discover(), 250);
+      } catch (error) {
+        if (!disposed) setScanMessage(`读取扫描进度失败：${describeError(error)}`);
+      }
+    };
+    void discover();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [loadLog, projectID, scan]);
+
+  const scanLocalRules = async (): Promise<void> => {
+    const path = rulesPath.trim();
+    if (projectID === "" || path === "" || scan !== null) return;
+    setScan({ projectID, startedAt: Date.now() });
+    setScanMessage("正在启动只读扫描…");
+    try {
+      const result = await SandboxService.ScanLocalRules(projectID, path);
+      if (useWorkspaceStore.getState().project?.ProjectID !== projectID) return;
+      setScanMessage(result?.skipped_reason ? `扫描未运行：${result.skipped_reason}` : `扫描结束：${result?.signals?.length ?? 0} 条结果`);
+    } catch (error) {
+      setScanMessage(`扫描失败：${describeError(error)}`);
+    } finally {
+      setScan(null);
+      if (termRef.current !== null && useWorkspaceStore.getState().project?.ProjectID === projectID) await refreshAll(false);
+    }
+  };
+
   return (
     <section
       aria-label="容器终端抽屉"
@@ -250,6 +296,18 @@ export function TerminalDrawer() {
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
+
+      {projectID !== "" && (
+        <form className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1 text-xs"
+          onSubmit={(event) => { event.preventDefault(); void scanLocalRules(); }}>
+          <label className="shrink-0" htmlFor="semgrep-local-rules">项目内规则文件</label>
+          <input id="semgrep-local-rules" value={rulesPath} placeholder="例如 rules.yml"
+            className="min-w-0 rounded border border-line bg-base px-1.5 py-0.5"
+            onChange={(event) => setRulesPath(event.target.value)} />
+          <Button type="submit" size="small" disabled={scan !== null || rulesPath.trim() === ""}>运行 Semgrep</Button>
+          <span role="status" className="min-w-0 truncate text-fg-subtle" title={scanMessage}>{scanMessage}</span>
+        </form>
+      )}
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-base/40">

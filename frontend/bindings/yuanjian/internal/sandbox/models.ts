@@ -27,6 +27,16 @@ export interface RuntimeInfo {
 }
 
 /**
+ * SemgrepResult 返回归一化告警与跳过原因（无容器或未启用时平滑跳过）。
+ */
+export interface SemgrepResult {
+    "signals": StaticSignal[] | null;
+    "execution_id": string;
+    "output_art_id": string;
+    "skipped_reason": string;
+}
+
+/**
  * SkillDocument 是只读解析后的 SKILL.md 描述；ReadOnly 恒为 true。
  */
 export interface SkillDocument {
@@ -36,4 +46,17 @@ export interface SkillDocument {
     "read_only": boolean;
     "has_scripts": boolean;
     "script_files": string[] | null;
+}
+
+/**
+ * StaticSignal 是归一化后的确定性静态安全信号（供阶段 1 打分与 Hunter 简报复用）。
+ */
+export interface StaticSignal {
+    "path": string;
+    "start_line": number;
+    "end_line": number;
+    "rule_id": string;
+    "severity": string;
+    "message": string;
+    "source": string;
 }

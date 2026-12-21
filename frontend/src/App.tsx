@@ -147,6 +147,7 @@ export default function App() {
                   <PaneHeader
                     icon={pageMeta[nav].icon}
                     title={pageMeta[nav].title}
+                    showWindowControls={!workOpen}
                     actions={
                       inChat ? (
                         <>

@@ -24,6 +24,7 @@ export type {
     ModelConfig,
     ModelUsage,
     ResumedDraft,
+    SessionSummary,
     WorktreeDiffView,
     WorktreeTaskSummary
 } from "./models.js";
