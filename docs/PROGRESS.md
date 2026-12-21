@@ -20,6 +20,9 @@
 | `S2-04a`（[S2-04](sdd/S2-04.md)） | 分组 Diff 解析（`feature/cleanup`）、`selection_hash` 与防冲突原子落盘 | 阶段 2（D02） | **通过** | 2026-12-21，`ee4affb` + 工作区改动（用户验收通过）。`internal/gitws/hunks.go` + `hunks_test.go`；`gofmt`、`go vet`、`staticcheck` 均以 `0` 退出；`internal/gitws` `-race` 12/12 通过（`9.620s`）。见[开发与验收](outputs/S2-04a-开发与验收.md)。 |
 | `S2-04b`（[S2-04](sdd/S2-04.md)） | `EditService`、编码模式受控 Worktree 写工具与 Wails 绑定 | 阶段 2（D02） | **通过** | 2026-12-21，`ee4affb` + 工作区改动（用户验收通过）。`edit_service.go`、`edit_tools.go`、`bridge-tools.ts`、`main.go` 接线及 `sse.go` 修复。`pi-runner` 10/10、`gofmt`、`go vet`、`staticcheck`、`internal/app` 13/13（`-race`）、`cmd/yuanjian` 4/4（`-race`）及 Wails 绑定生成均以 `0` 退出。见[开发与验收](outputs/S2-04b-开发与验收.md)。 |
 | `S2-04c`（[S2-04](sdd/S2-04.md)） | 前端本地 Monaco 分栏审批面板与真实桌面 E2E | 阶段 2（D02） | **通过** | 2026-12-21，`ee4affb` + 工作区改动（用户验收通过，已清理未用的 `@monaco-editor/react`）。`DiffApprovalPanel.tsx`（直调 `monaco-editor`）、`monaco.ts` 同源 worker、`diffSelection.ts` 与懒加载接入 `WorkPane.tsx`。`npm.cmd test` 51/51、`vite build`（零 CDN 字符串）及真实 WebView2 6 步 E2E 冒烟通过（`exit.code=0`、`fatalErrors=[]`）。见[开发与验收](outputs/S2-04c-开发与验收.md)。 |
+| `S2-05`（[S2-05](sdd/S2-05.md)） | Windows Docker/Podman 五重隔离执行器与无容器降级 | 阶段 2（D02） | **通过** | 2026-12-21，`9e1e8bd` + 工作区改动（用户验收通过）。`internal/sandbox`（`runtime.go`、`runner.go`、`sandbox_test.go`）；`gofmt`、`go vet`、`staticcheck` 均以 `0` 退出；Docker Desktop Server `29.3.0` + `alpine:3.20` 实测 `sandbox` `-race` 4/4 通过（`8.564s`）。见[开发与验收](outputs/S2-05-开发与验收.md)。 |
+| `S2-06a`（[S2-06](sdd/S2-06.md)） | 容器化 Semgrep 旁路、容器 stdio MCP 透传、`SKILL.md` 只读校验与 `SandboxService` | 阶段 2（D02） | **通过** | 2026-12-21，`9e1e8bd` + 工作区改动（用户验收通过）。`semgrep.go`、`mcp_bridge.go`、`sandbox_service.go`、`main.go` 接线及 `forceRemoveContainer` 幂等修复。`gofmt`、`go vet`、`staticcheck`、`sandbox` `-race` 9/9（`7.382s`，含 `RevokeMCP` `102.8ms` 销毁）、`cmd/yuanjian` 4/4 及 Wails 绑定生成均以 `0` 退出。见[开发与验收](outputs/S2-06a-开发与验收.md)。 |
+| `S2-06b`（[S2-06](sdd/S2-06.md)） | 前端 `@xterm/xterm` 终端抽屉与真实容器状态徽章 | 阶段 2（D02） | **通过** | 2026-12-21，`9e1e8bd` + 工作区改动（用户指示提交签收）。新增 `@xterm/xterm`、`@xterm/addon-fit`、`TerminalDrawer.tsx`、`sandbox.ts` 与 `sandbox.test.ts`，接入顶部真实容器状态徽章、状态栏按钮与 ``Ctrl+` `` 快捷键。`npm.cmd test` 53/53、`vite build`（懒加载 `TerminalDrawer` `336.09 kB`）、独立验收构建与真实 WebView2 E2E 冒烟（Docker `alpine:3.20` ANSI 日志回放、`defaultCollapsed=true`、`terminalLoaded=true`、`fatalErrors=[]`、`exit.code=0`）均以 `0` 退出。缺项备注：当前为历史日志 Artifact 回放与刷新，尚未接实时执行中 SSE 输出流；`semgrep/semgrep` 镜像未安装。见[开发与验收](outputs/S2-06b-开发与验收.md)。 |
 
 **首次导入按需读取（2026-12-21，A02 专项通过）：** 打开文件夹不扫描或分析；文件树和预览按需读取，手动锁定或首次发送对话才生成快照。桌面实测验证导入和预览后均无快照、会话或模型调用，路径检查专项 6/6 通过。见[开发与验收](outputs/首次导入按需读取-开发与验收.md)。
 
@@ -55,7 +58,7 @@
 | A05 | 代码大扫除与 L1–L4 知识库 | 阶段 3 | 待实现 | — |
 | A06 | 安全阶段 0 预处理与 A/B/C 切片 | 阶段 2 / 阶段 4 | 开发中 | `S2-01`、`S2-02` 已通过符号和入口提取、跨文件调用图及可达性验收；风险评分与切片待后续任务。 |
 | A07 | 并行调度与写入串行 | 阶段 2 / 阶段 4 | 开发中 | `S2-03` 已通过 `worktree_leases` 项目独占写锁与 Shelve/Resume 暂存草案验收；ScanFlow 并行调度留待阶段 4。 |
-| A08 | 容器五重隔离与无容器降级 | 阶段 2 | 待实现 | — |
+| A08 | 容器五重隔离与无容器降级 | 阶段 2 | **通过** | `S2-05` 已通过无容器 `blocked` 降级与 Docker Desktop `29.3.0` 真实容器五重隔离实证（禁读遮罩、默认断网、2s 超时强杀零残留、日志 Artifact 落库），见[开发与验收](outputs/S2-05-开发与验收.md)。 |
 | A09 | 对抗盲复核、补丁判据与变体循环 | 阶段 4 | 待实现 | — |
 | A10 | 轻量用量熔断与崩溃恢复 | 阶段 1 / 阶段 4 | 开发中 | `S1-03` 已通过；`S1-05` 的两次真实模型调用均结算为 `settled`；阶段 1 全量 review 把“崩溃后未知调用恢复”接到启动流程，并新增遗留提问的启动收尾（进程被强行结束后重启，在途调用记为未知、提问收尾为已取消，桌面实测通过）；断点恢复待阶段 4 |
 | A11 | Git 交付与三档轻量门禁 | 阶段 3 | 待实现 | — |

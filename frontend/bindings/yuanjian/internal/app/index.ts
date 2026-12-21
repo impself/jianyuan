@@ -4,11 +4,13 @@
 import * as ChatService from "./chatservice.js";
 import * as EditService from "./editservice.js";
 import * as ProjectService from "./projectservice.js";
+import * as SandboxService from "./sandboxservice.js";
 import * as SettingsService from "./settingsservice.js";
 export {
     ChatService,
     EditService,
     ProjectService,
+    SandboxService,
     SettingsService
 };
 
@@ -17,6 +19,7 @@ export type {
     ChatEvent,
     ChatTurn,
     DiffFileView,
+    ExecutionSummary,
     FileContent,
     ModelConfig,
     ModelUsage,

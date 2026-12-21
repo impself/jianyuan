@@ -1,0 +1,191 @@
+package sandbox
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseSemgrepJSONAndDedup(t *testing.T) {
+	raw := []byte(`warning: noisy preamble
+{
+  "results": [
+    {
+      "check_id": "c.buf-overflow",
+      "path": "/workspace/src/parser.c",
+      "start": {"line": 42},
+      "end": {"line": 45},
+      "extra": {"severity": "error", "message": "unsafe strcpy"}
+    },
+    {
+      "check_id": "c.buf-overflow",
+      "path": "/workspace/src/parser.c",
+      "start": {"line": 42},
+      "end": {"line": 45},
+      "extra": {"severity": "error", "message": "duplicate finding"}
+    },
+    {
+      "check_id": "py.exec-use",
+      "path": "./app/run.py",
+      "start": {"line": 7},
+      "end": {"line": 7},
+      "extra": {"severity": "warning", "message": "avoid eval"}
+    }
+  ]
+}`)
+	signals, err := ParseSemgrepJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseSemgrepJSON: %v", err)
+	}
+	if len(signals) != 2 {
+		t.Fatalf("expected 2 deduplicated signals, got %+v", signals)
+	}
+	if signals[0].Path != "app/run.py" || signals[0].RuleID != "py.exec-use" || signals[0].Severity != "WARNING" {
+		t.Fatalf("unexpected signal[0]: %+v", signals[0])
+	}
+	if signals[1].Path != "src/parser.c" || signals[1].StartLine != 42 || signals[1].Severity != "ERROR" || signals[1].Message != "unsafe strcpy" {
+		t.Fatalf("unexpected signal[1]: %+v", signals[1])
+	}
+	if _, err := ParseSemgrepJSON([]byte("not-json")); err == nil {
+		t.Fatal("expected error for invalid semgrep JSON")
+	}
+}
+
+func TestRunSemgrepDisabledAndNoContainer(t *testing.T) {
+	env := newSandboxEnv(t)
+	runner, err := NewRunner(env.db, env.dataDir, BackendNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resDisabled, err := RunSemgrep(t.Context(), runner, SemgrepOptions{Enabled: false})
+	if err != nil || resDisabled.SkippedReason != "semgrep_disabled" {
+		t.Fatalf("unexpected disabled result: %+v err=%v", resDisabled, err)
+	}
+	resBlocked, err := RunSemgrep(t.Context(), runner, SemgrepOptions{
+		Enabled:     true,
+		ProjectID:   env.project.ProjectID,
+		RevisionID:  env.rev.RevisionID,
+		WorkDir:     env.workDir,
+		DeniedPaths: []string{".env", "secrets"},
+	})
+	if err != nil || resBlocked.SkippedReason != ReasonRuntimeUnavailable || resBlocked.ExecutionID == "" {
+		t.Fatalf("unexpected blocked semgrep result: %+v err=%v", resBlocked, err)
+	}
+	var status, kind string
+	if err := env.db.ReadDB().QueryRowContext(t.Context(),
+		`SELECT kind, status FROM executions WHERE execution_id = ?`, resBlocked.ExecutionID).
+		Scan(&kind, &status); err != nil {
+		t.Fatalf("query semgrep execution: %v", err)
+	}
+	if kind != "semgrep" || status != "blocked" {
+		t.Fatalf("expected semgrep/blocked, got %s/%s", kind, status)
+	}
+}
+
+func TestSkillReadOnlyNeverExecutesScripts(t *testing.T) {
+	dir := t.TempDir()
+	sentinel := filepath.Join(t.TempDir(), "script-must-not-run.txt")
+	writeFile(t, dir, "SKILL.md", "# Demo Skill\nRead-only instructions.\n")
+	writeFile(t, dir, "scripts/helper.sh", "#!/bin/sh\necho pwned > "+sentinel+"\n")
+
+	doc, err := ReadSkillReadOnly(dir)
+	if err != nil {
+		t.Fatalf("ReadSkillReadOnly: %v", err)
+	}
+	if !doc.ReadOnly || !doc.HasScripts || !slices.Equal(doc.ScriptFiles, []string{"scripts/helper.sh"}) {
+		t.Fatalf("unexpected skill document: %+v", doc)
+	}
+	if _, statErr := os.Stat(sentinel); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("skill script must NEVER run implicitly")
+	}
+	if err := AuthorizeSkillScriptExecution(false); !errors.Is(err, ErrSkillScriptDenied) {
+		t.Fatalf("expected ErrSkillScriptDenied, got %v", err)
+	}
+	if err := AuthorizeSkillScriptExecution(true); err != nil {
+		t.Fatalf("explicit authorization should pass: %v", err)
+	}
+}
+
+func TestMCPBlockedWithoutContainer(t *testing.T) {
+	env := newSandboxEnv(t)
+	bridge, err := NewMCPBridge(env.db, env.dataDir, BackendNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bridge.Close() }()
+
+	err = bridge.StartMCPInContainer(t.Context(), MCPConfig{
+		ID:          "demo-mcp",
+		ProjectID:   env.project.ProjectID,
+		RevisionID:  env.rev.RevisionID,
+		WorkDir:     env.workDir,
+		DeniedPaths: []string{".env", "secrets"},
+		Image:       "alpine:3.20",
+		Command:     []string{"cat"},
+	})
+	if !errors.Is(err, ErrContainerUnavailable) {
+		t.Fatalf("expected ErrContainerUnavailable, got %v", err)
+	}
+	var count int
+	if err := env.db.ReadDB().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM executions WHERE kind = 'mcp' AND status = 'blocked' AND reason = ?`,
+		ReasonRuntimeUnavailable).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected 1 blocked mcp execution, got %d err=%v", count, err)
+	}
+}
+
+func TestMCPRealContainerStdioAndRevoke(t *testing.T) {
+	ctx := t.Context()
+	rt := DetectRuntime(ctx, "")
+	if rt.Backend == BackendNone {
+		t.Skipf("BLOCKED: no active container runtime (%s)", rt.Reason)
+	}
+	env := newSandboxEnv(t)
+	bridge, err := NewMCPBridge(env.db, env.dataDir, rt.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bridge.Close() }()
+
+	if err := bridge.StartMCPInContainer(ctx, MCPConfig{
+		ID:          "echo-mcp",
+		ProjectID:   env.project.ProjectID,
+		RevisionID:  env.rev.RevisionID,
+		WorkDir:     env.workDir,
+		DeniedPaths: []string{".env", "secrets"},
+		Image:       "alpine:3.20",
+		Command:     []string{"sh", "-c", "while IFS= read -r line; do printf '%s\\n' \"$line\"; done"},
+	}); err != nil {
+		t.Fatalf("StartMCPInContainer: %v", err)
+	}
+
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	resp, err := bridge.CallTool(ctx, "echo-mcp", req)
+	if err != nil || string(resp) != string(req) {
+		t.Fatalf("CallTool echo mismatch: %q err=%v", string(resp), err)
+	}
+
+	startRevoke := time.Now()
+	if err := bridge.RevokeMCP("echo-mcp"); err != nil {
+		t.Fatalf("RevokeMCP: %v", err)
+	}
+	elapsed := time.Since(startRevoke)
+	t.Logf("RevokeMCP terminated container in %v", elapsed)
+
+	if _, err := bridge.CallTool(ctx, "echo-mcp", req); !errors.Is(err, ErrMCPRevoked) {
+		t.Fatalf("expected ErrMCPRevoked after revoke, got %v", err)
+	}
+	out, err := runCLI(ctx, rt.Binary, "ps", "-a", "-q", "--filter", "label="+AppLabelKey+"="+AppLabelVal)
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("orphan mcp container left behind: %q err=%v", string(out), err)
+	}
+	var reason string
+	if err := env.db.ReadDB().QueryRowContext(ctx,
+		`SELECT reason FROM executions WHERE kind = 'mcp' ORDER BY started_at DESC LIMIT 1`).Scan(&reason); err != nil || reason != "revoked_by_user" {
+		t.Fatalf("expected revoked_by_user reason, got %q err=%v", reason, err)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"yuanjian/internal/app"
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
+	"yuanjian/internal/sandbox"
 	"yuanjian/internal/secrets"
 	"yuanjian/internal/store"
 )
@@ -137,6 +138,13 @@ func run() (err error) {
 	} else if len(orphans) > 0 {
 		log.Printf("yuanjian: removed %d orphan worktree path(s)", len(orphans))
 	}
+	if rt := sandbox.DetectRuntime(context.Background(), ""); rt.Backend != sandbox.BackendNone {
+		if removed, err := sandbox.CleanupOrphans(context.Background(), rt); err != nil {
+			log.Printf("yuanjian: cleanup orphan containers: %v", err)
+		} else if removed > 0 {
+			log.Printf("yuanjian: removed %d orphan container(s)", removed)
+		}
+	}
 	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{
 		NodePath: node, RunnerPath: runner, DataDir: dataDir,
 		StaticGraphTools: os.Getenv("YUANJIAN_STATIC_GRAPH_TOOLS") == "1",
@@ -159,6 +167,7 @@ func run() (err error) {
 			application.NewService(app.NewProjectService(db)),
 			application.NewService(chat),
 			application.NewService(app.NewEditService(db, gitMgr)),
+			application.NewService(app.NewSandboxService(db)),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),
 			application.NewService(shell),
 		},

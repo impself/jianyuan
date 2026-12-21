@@ -40,8 +40,8 @@
 | `S2-02` | 五种语言的跨文件调用图、BFS 五档 `reachability` 与 Pi 只读工具 | 见子任务 | `S2-01` | [S2-02](S2-02.md) | **`done`** |
 | `S2-03` | 内嵌 MinGit + 普通目录影子裸仓 + `worktree_leases` 写锁与 `Shelve/Resume` 暂存草案 | ~500 行 | `S1-07` | [S2-03](S2-03.md) | **`done`** |
 | `S2-04` | 分组 Diff 解析（`feature/cleanup`）与防冲突落盘 + 前端 Monaco 分栏审批面板 | 见子任务（`a/b/c`） | `S2-03` | [S2-04](S2-04.md) | **`done`**（[a](../outputs/S2-04a-开发与验收.md) · [b](../outputs/S2-04b-开发与验收.md) · [c](../outputs/S2-04c-开发与验收.md)） |
-| `S2-05` | Windows Docker/Podman 探测 + 五重隔离执行器 + 无容器 `blocked` 优雅降级 | ~500 行 | `S1-07` | [S2-05](S2-05.md) | `draft` |
-| `S2-06` | 容器化 Semgrep 旁路 + 命令型 MCP 透传 + 前端 `xterm.js` 底部终端抽屉 | ~450 行 | `S2-05` | [S2-06](S2-06.md) | `draft` |
+| `S2-05` | Windows Docker/Podman 探测 + 五重隔离执行器 + 无容器 `blocked` 优雅降级 | ~500 行 | `S1-07` | [S2-05](S2-05.md) | **`done`** |
+| `S2-06` | 容器化 Semgrep 旁路 + 命令型 MCP 透传 + 前端 `xterm.js` 底部终端抽屉 | 见子任务（`a/b`） | `S2-05` | [S2-06](S2-06.md) | **`done`**（[a](../outputs/S2-06a-开发与验收.md) · [b](../outputs/S2-06b-开发与验收.md)） |
 | `S2-07` | 开发基准集（`eval/dev-bench/`）搭建与 **平台内 G0（原生 Pi）基线留档** | ~350 行 | `S2-02`, `S2-04`, `S2-06` | [S2-07](S2-07.md) | `draft` |
 
 ---

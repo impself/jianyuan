@@ -7,13 +7,15 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "build": "tsc --noEmit && vite build",
-    "test": "npm run typecheck && node --test test/diffSelection.test.ts test/draftJournal.test.ts test/errors.test.ts test/events.test.ts test/fileTree.test.ts test/follow.test.ts test/format.test.ts test/markdown.test.ts test/mention.test.ts test/redact.test.ts test/slash.test.ts test/toolGroups.test.ts test/turns.test.ts",
+    "test": "npm run typecheck && node --test test/diffSelection.test.ts test/draftJournal.test.ts test/errors.test.ts test/events.test.ts test/fileTree.test.ts test/follow.test.ts test/format.test.ts test/markdown.test.ts test/mention.test.ts test/redact.test.ts test/sandbox.test.ts test/slash.test.ts test/toolGroups.test.ts test/turns.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@wailsio/runtime": "3.1.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "cmdk": "^1.1.1",
     "framer-motion": "^15.0.3",
     "lucide-react": "^1.94.0",

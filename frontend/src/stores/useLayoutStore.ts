@@ -121,6 +121,7 @@ interface LayoutState {
   inspectorTab: InspectorTab;
   inspectorPinned: boolean;
   diffVersion: number;
+  terminalOpen: boolean;
   selectedTool: ToolTrace | null;
 
   tabs: string[];
@@ -139,6 +140,7 @@ interface LayoutState {
   setWorkWidth(width: number): void;
   setInspectorTab(tab: InspectorTab): void;
   setInspectorPinned(pinned: boolean): void;
+  setTerminalOpen(open: boolean): void;
   openToolTrace(trace: ToolTrace): void;
 
   openFile(path: string, line?: number): void;
@@ -257,6 +259,7 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
     inspectorTab: "files",
     inspectorPinned: saved.inspectorPinned ?? false,
     diffVersion: 0,
+    terminalOpen: false,
     ...emptyPanes,
 
     setTheme: (pref) => {
@@ -335,6 +338,8 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
       set({ inspectorPinned: pinned });
       persist();
     },
+
+    setTerminalOpen: (open) => set({ terminalOpen: open }),
 
     openToolTrace: (trace) => set({ workOpen: true, inspectorTab: "tool", selectedTool: trace }),
 

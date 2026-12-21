@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import type { ComponentType } from "react";
 import { MotionConfig } from "framer-motion";
 import { Code2, FolderOpen, ListChecks, PanelRight, RefreshCw, Settings, ShieldAlert, Square, X } from "lucide-react";
@@ -12,8 +12,12 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { WorkbenchSkeleton } from "./components/Skeleton";
 import { StatusBar } from "./components/StatusBar";
-import { Banner, Button, join } from "./components/ui";
+import { Banner, Button, Spinner, join } from "./components/ui";
 import { WorkPane } from "./components/WorkPane";
+
+const TerminalDrawer = lazy(() =>
+  import("./components/TerminalDrawer").then((mod) => ({ default: mod.TerminalDrawer })),
+);
 import { sidebarBounds, useLayoutStore, workBounds } from "./stores/useLayoutStore";
 import type { Mode, NavKey } from "./stores/useWorkspaceStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
@@ -62,6 +66,8 @@ export default function App() {
   const setWorkOpen = useLayoutStore((store) => store.setWorkOpen);
   const setWorkWidth = useLayoutStore((store) => store.setWorkWidth);
   const setCommandOpen = useLayoutStore((store) => store.setCommandOpen);
+  const terminalOpen = useLayoutStore((store) => store.terminalOpen);
+  const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
   const togglePrivacyMode = useLayoutStore((store) => store.togglePrivacyMode);
 
   useEffect(() => {
@@ -86,6 +92,9 @@ export default function App() {
       } else if (!event.shiftKey && key === "j") {
         event.preventDefault();
         setWorkOpen(!useLayoutStore.getState().workOpen);
+      } else if (!event.shiftKey && event.key === "`") {
+        event.preventDefault();
+        setTerminalOpen(!useLayoutStore.getState().terminalOpen);
       } else if (event.shiftKey && key === "p") {
         event.preventDefault();
         togglePrivacyMode();
@@ -100,7 +109,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onkeydown);
     return () => window.removeEventListener("keydown", onkeydown);
-  }, [openFolder, setCommandOpen, setSidebarOpen, setWorkOpen, togglePrivacyMode]);
+  }, [openFolder, setCommandOpen, setSidebarOpen, setTerminalOpen, setWorkOpen, togglePrivacyMode]);
 
   const inChat = nav === "coding" || nav === "audit";
   const mode: Mode = nav === "audit" ? "audit" : "coding";
@@ -266,6 +275,18 @@ export default function App() {
             </Group>
           </div>
 
+          {terminalOpen && (
+            <Suspense
+              fallback={
+                <div className="flex h-[240px] shrink-0 items-center justify-center gap-2 border-t border-line bg-side text-xs text-fg-ghost">
+                  <Spinner className="size-3.5" />
+                  <span>加载容器终端…</span>
+                </div>
+              }
+            >
+              <TerminalDrawer />
+            </Suspense>
+          )}
           <StatusBar />
           <CommandPalette />
           <Toaster

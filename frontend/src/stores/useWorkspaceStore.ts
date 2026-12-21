@@ -1,8 +1,9 @@
 import { create } from "zustand";
 
 import { ShellService } from "../../bindings/yuanjian/cmd/yuanjian";
-import { ChatService, ProjectService, SettingsService } from "../../bindings/yuanjian/internal/app";
+import { ChatService, ProjectService, SandboxService, SettingsService } from "../../bindings/yuanjian/internal/app";
 import type { ChatTurn, ModelConfig, ModelUsage } from "../../bindings/yuanjian/internal/app";
+import type { RuntimeInfo } from "../../bindings/yuanjian/internal/sandbox";
 import type { Project, Revision } from "../../bindings/yuanjian/internal/store";
 import { draftJournal } from "../lib/draftJournal";
 import { describeError, sendFailure } from "../lib/errors";
@@ -63,6 +64,7 @@ interface WorkspaceState {
   modelConfig: ModelConfig;
   providers: string[];
   usage: ModelUsage[];
+  containerRuntime: RuntimeInfo | null;
 
   init(): Promise<void>;
   setNav(nav: NavKey): void;
@@ -81,6 +83,7 @@ interface WorkspaceState {
   saveModelConfig(config: ModelConfig): Promise<void>;
   saveProviderKey(provider: string, apiKey: string): Promise<void>;
   refreshUsage(): Promise<void>;
+  refreshContainerRuntime(): Promise<void>;
 }
 
 const emptyModelConfig: ModelConfig = { Provider: "", BaseURL: "", Model: "", API: "anthropic-messages" };
@@ -357,6 +360,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       set({ error: "启动失败：" + describeError(error) });
     } finally {
       set({ ready: true });
+      void get().refreshContainerRuntime();
     }
   };
 
@@ -403,6 +407,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     modelConfig: emptyModelConfig,
     providers: [],
     usage: [],
+    containerRuntime: null,
 
     init: () => (booting ??= boot()),
 
@@ -602,6 +607,21 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
 
     refreshUsage: async () => {
       set({ usage: (await SettingsService.GetUsageSummary()) ?? [] });
+    },
+
+    refreshContainerRuntime: async () => {
+      try {
+        set({ containerRuntime: await SandboxService.DetectRuntime() });
+      } catch (error) {
+        set({
+          containerRuntime: {
+            backend: "none",
+            binary: "",
+            version: "",
+            reason: describeError(error),
+          },
+        });
+      }
     },
   };
 });

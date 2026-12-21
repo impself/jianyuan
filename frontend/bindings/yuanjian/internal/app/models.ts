@@ -52,6 +52,26 @@ export interface DiffFileView {
 }
 
 /**
+ * ExecutionSummary 供前端状态栏与终端抽屉展示容器执行记录。
+ */
+export interface ExecutionSummary {
+    "execution_id": string;
+    "task_id": string;
+    "revision_id": string;
+    "kind": string;
+    "status": string;
+    "runtime_backend": string;
+    "image_ref": string;
+    "command_text": string;
+    "build_art_hash": string;
+    "exit_code": number | null;
+    "output_art_id": string;
+    "reason": string;
+    "started_at": number;
+    "ended_at": number | null;
+}
+
+/**
  * FileContent 是一次只读预览的结果。Code 非空表示读取被工作区规则拒绝（与模型工具相同的稳定代码），此时 Content 为空。
  */
 export interface FileContent {

@@ -32,12 +32,11 @@ import {
 import { describeError } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 import { redactPath } from "../lib/redact";
+import { formatContainerBadge } from "../lib/sandbox";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import type { Mode, NavKey } from "../stores/useWorkspaceStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { Button, Kbd, Pill, Spinner, join } from "./ui";
-
-const containerHint = "容器隔离在阶段 2 接入 Docker / Podman；当前只支持只读对话与受控编辑。";
 
 function report(what: string, error: unknown): void {
   useWorkspaceStore.setState({ error: `${what}失败：` + describeError(error) });
@@ -359,6 +358,9 @@ export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
   const sidebarOpen = useLayoutStore((store) => store.sidebarOpen);
   const setSidebarOpen = useLayoutStore((store) => store.setSidebarOpen);
   const setCommandOpen = useLayoutStore((store) => store.setCommandOpen);
+  const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
+  const containerRuntime = useWorkspaceStore((store) => store.containerRuntime);
+  const containerBadge = formatContainerBadge(containerRuntime);
   const commit = (revision?.CommitOID ?? "").slice(0, 7);
 
   return (
@@ -427,10 +429,21 @@ export function PaneHeader({ icon: Icon, title, actions }: PaneHeaderProps) {
         <Kbd>Ctrl+K</Kbd>
       </button>
 
-      <Pill title={containerHint} className="hidden xl:inline-flex">
-        <Info className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
-        容器未启用
-      </Pill>
+      <button
+        type="button"
+        onClick={() => setTerminalOpen(true)}
+        title={containerBadge.hint}
+        className="no-drag hidden xl:inline-flex"
+      >
+        <Pill className={containerBadge.ready ? "border-ok/30 bg-ok-soft text-ok" : ""}>
+          {containerBadge.ready ? (
+            <CircleCheck className="size-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <Info className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
+          )}
+          {containerBadge.label}
+        </Pill>
+      </button>
 
       <div className="flex items-center gap-0.5">{actions}</div>
       <WindowControls />

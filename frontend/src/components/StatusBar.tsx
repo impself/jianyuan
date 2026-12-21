@@ -1,4 +1,4 @@
-import { Activity, Command, Cpu, Eye, EyeOff, Folder, GitBranch, Wifi, WifiOff } from "lucide-react";
+import { Activity, Command, Cpu, Eye, EyeOff, Folder, GitBranch, Terminal, Wifi, WifiOff } from "lucide-react";
 import { Tooltip } from "radix-ui";
 import { toast } from "sonner";
 
@@ -77,6 +77,8 @@ export function StatusBar() {
   const privacyMode = useLayoutStore((store) => store.privacyMode);
   const togglePrivacyMode = useLayoutStore((store) => store.togglePrivacyMode);
   const setCommandOpen = useLayoutStore((store) => store.setCommandOpen);
+  const terminalOpen = useLayoutStore((store) => store.terminalOpen);
+  const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
 
   const activeCount = (coding.activeTaskID !== null ? 1 : 0) + (audit.activeTaskID !== null ? 1 : 0);
   const reconnecting = coding.notice?.text.includes("重新连接") || audit.notice?.text.includes("重新连接");
@@ -210,6 +212,11 @@ export function StatusBar() {
           ) : (
             <Eye className="size-3 shrink-0 text-fg-ghost" aria-hidden="true" />
           )}
+        </StatusItem>
+
+        <StatusItem tip="打开或收起容器终端（Ctrl+`）" onClick={() => setTerminalOpen(!terminalOpen)}>
+          <Terminal className={join("size-3 shrink-0", terminalOpen ? "text-accent" : "text-fg-ghost")} aria-hidden="true" />
+          <span className={join("hidden sm:inline", terminalOpen && "text-accent")}>终端</span>
         </StatusItem>
 
         <StatusItem tip="打开命令面板（Ctrl+K）" onClick={() => setCommandOpen(true)}>
