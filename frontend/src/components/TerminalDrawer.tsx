@@ -7,6 +7,7 @@ import { ChevronDown, RefreshCw, Terminal as TerminalIcon } from "lucide-react";
 import { SandboxService } from "../../bindings/yuanjian/internal/app";
 import type { ExecutionSummary } from "../../bindings/yuanjian/internal/app";
 import { describeError } from "../lib/errors";
+import { streamExecutionLogs } from "../lib/events";
 import {
   executionStatusLabel,
   executionStatusTone,
@@ -36,6 +37,8 @@ export function TerminalDrawer() {
   const projectID = useWorkspaceStore((store) => store.project?.ProjectID ?? "");
   const containerRuntime = useWorkspaceStore((store) => store.containerRuntime);
   const refreshContainerRuntime = useWorkspaceStore((store) => store.refreshContainerRuntime);
+  const eventURL = useWorkspaceStore((store) => store.eventURL);
+  const token = useWorkspaceStore((store) => store.token);
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
 
@@ -46,13 +49,27 @@ export function TerminalDrawer() {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const reqSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const badge = formatContainerBadge(containerRuntime);
+
+  const stopLiveStream = useCallback(() => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+  }, []);
 
   const writeBuffer = useCallback((text: string) => {
     const term = termRef.current;
     if (term === null) return;
     term.reset();
+    term.write(normalizeTerminalNewlines(text));
+  }, []);
+
+  const appendBuffer = useCallback((text: string) => {
+    const term = termRef.current;
+    if (term === null) return;
     term.write(normalizeTerminalNewlines(text));
   }, []);
 
@@ -84,12 +101,13 @@ export function TerminalDrawer() {
     observer?.observe(node);
 
     return () => {
+      stopLiveStream();
       observer?.disconnect();
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
     };
-  }, []);
+  }, [stopLiveStream]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -100,7 +118,47 @@ export function TerminalDrawer() {
 
   const loadLog = useCallback(
     async (exec: ExecutionSummary) => {
+      stopLiveStream();
+      const seq = ++reqSeqRef.current;
       setSelectedID(exec.execution_id);
+      if (exec.status === "running" && eventURL !== "" && token !== "") {
+        const controller = new AbortController();
+        streamAbortRef.current = controller;
+        writeBuffer(`\x1b[90m$ ${exec.command_text}\x1b[0m\n\x1b[36m[实时输出流已连接]\x1b[0m\n`);
+        let doneStatus: string | null = null;
+        try {
+          await streamExecutionLogs(
+            eventURL,
+            token,
+            exec.execution_id,
+            0,
+            controller.signal,
+            (chunk) => {
+              if (reqSeqRef.current === seq) appendBuffer(chunk.data);
+            },
+            (status) => {
+              doneStatus = status;
+            },
+          );
+          if (reqSeqRef.current !== seq || controller.signal.aborted) return;
+          if (doneStatus !== null) {
+            const list = (await SandboxService.ListExecutions(projectID, 30)) ?? [];
+            if (reqSeqRef.current !== seq) return;
+            setExecutions(list);
+            const updated = list.find((item) => item.execution_id === exec.execution_id);
+            if (updated && updated.output_art_id !== "") {
+              const log = await SandboxService.ReadExecutionLog(updated.execution_id);
+              if (reqSeqRef.current === seq) {
+                writeBuffer(`\x1b[90m$ ${updated.command_text}\x1b[0m\n` + (log || "\x1b[90m（空输出）\x1b[0m"));
+              }
+            }
+          }
+        } catch (error) {
+          if (controller.signal.aborted || reqSeqRef.current !== seq) return;
+          appendBuffer(`\n\x1b[31m实时输出流中断：${describeError(error)}\x1b[0m\n`);
+        }
+        return;
+      }
       if (exec.output_art_id === "") {
         const header = `\x1b[36m[${exec.kind}]\x1b[0m ${exec.command_text}\n\x1b[33m状态：${executionStatusLabel(exec.status)}${exec.reason ? ` (${exec.reason})` : ""}\x1b[0m\n无日志产物。`;
         writeBuffer(header);
@@ -108,40 +166,54 @@ export function TerminalDrawer() {
       }
       try {
         const log = await SandboxService.ReadExecutionLog(exec.execution_id);
+        if (reqSeqRef.current !== seq) return;
         const prefix = `\x1b[90m$ ${exec.command_text}\x1b[0m\n`;
         writeBuffer(prefix + (log || "\x1b[90m（空输出）\x1b[0m"));
       } catch (error) {
+        if (reqSeqRef.current !== seq) return;
         writeBuffer(`\x1b[31m读取日志失败：${describeError(error)}\x1b[0m\n`);
       }
     },
-    [writeBuffer],
+    [appendBuffer, eventURL, projectID, stopLiveStream, token, writeBuffer],
   );
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      await refreshContainerRuntime();
-      const list = (await SandboxService.ListExecutions(projectID, 30)) ?? [];
-      setExecutions(list);
-      const next = (selectedID ? list.find((item) => item.execution_id === selectedID) : undefined) ?? list[0] ?? null;
-      if (next !== null) {
-        await loadLog(next);
-      } else {
-        setSelectedID(null);
-        const currentBadge = formatContainerBadge(useWorkspaceStore.getState().containerRuntime);
-        writeBuffer(
-          `\x1b[36m源鉴隔离容器终端\x1b[0m\n${currentBadge.ready ? `\x1b[32m${currentBadge.label}\x1b[0m` : `\x1b[33m${currentBadge.hint}\x1b[0m`}\n\x1b[90m当前项目暂无容器执行记录，运行构建、测试、Semgrep 或 MCP 后可在此回放 ANSI 日志。\x1b[0m\n`,
-        );
+  const refreshAll = useCallback(
+    async (keepSelected: boolean) => {
+      stopLiveStream();
+      const refreshSeq = ++refreshSeqRef.current;
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      try {
+        await refreshContainerRuntime();
+        const list = (await SandboxService.ListExecutions(projectID, 30)) ?? [];
+        if (reqSeqRef.current !== seq) return;
+        setExecutions(list);
+        const preferred = keepSelected ? selectedID : null;
+        const next = (preferred ? list.find((item) => item.execution_id === preferred) : undefined) ?? list[0] ?? null;
+        if (next !== null) {
+          await loadLog(next);
+        } else {
+          setSelectedID(null);
+          const currentBadge = formatContainerBadge(useWorkspaceStore.getState().containerRuntime);
+          writeBuffer(
+            `\x1b[36m源鉴隔离容器终端\x1b[0m\n${currentBadge.ready ? `\x1b[32m${currentBadge.label}\x1b[0m` : `\x1b[33m${currentBadge.hint}\x1b[0m`}\n\x1b[90m当前项目暂无容器执行记录，运行构建、测试、Semgrep 或 MCP 后可在此查看实时输出与历史 ANSI 日志。\x1b[0m\n`,
+          );
+        }
+      } catch (error) {
+        if (reqSeqRef.current === seq) {
+          writeBuffer(`\x1b[31m加载执行记录失败：${describeError(error)}\x1b[0m\n`);
+        }
+      } finally {
+        if (refreshSeqRef.current === refreshSeq) {
+          setLoading(false);
+        }
       }
-    } catch (error) {
-      writeBuffer(`\x1b[31m加载执行记录失败：${describeError(error)}\x1b[0m\n`);
-    } finally {
-      setLoading(false);
-    }
-  }, [loadLog, projectID, refreshContainerRuntime, selectedID, writeBuffer]);
+    },
+    [loadLog, projectID, refreshContainerRuntime, selectedID, stopLiveStream, writeBuffer],
+  );
 
   useEffect(() => {
-    void refreshAll();
+    void refreshAll(false);
   }, [projectID]);
 
   return (
@@ -163,7 +235,7 @@ export function TerminalDrawer() {
           aria-label="刷新容器状态与日志"
           title="刷新容器状态与执行日志"
           disabled={loading}
-          onClick={() => void refreshAll()}
+          onClick={() => void refreshAll(true)}
         >
           {loading ? <Spinner className="size-3" /> : <RefreshCw className="size-3" aria-hidden="true" />}
         </Button>

@@ -304,3 +304,88 @@ cat
 		t.Fatalf("wrong response after timeout: %q (%v)", got, err)
 	}
 }
+
+func findLocalSemgrepImage(t *testing.T, rt RuntimeInfo) string {
+	t.Helper()
+	out, err := runCLI(t.Context(), rt.Binary, "images", "--format", "{{.Repository}}:{{.Tag}}", "semgrep/semgrep")
+	if err != nil {
+		t.Skipf("cannot query local semgrep images: %v", err)
+	}
+	for line := range strings.Lines(string(out)) {
+		ref := strings.TrimSpace(line)
+		if ref != "" && !strings.Contains(ref, "<none>") {
+			return ref
+		}
+	}
+	t.Skip("no local semgrep/semgrep image available")
+	return ""
+}
+
+func TestSemgrepRealContainerScan(t *testing.T) {
+	rt := DetectRuntime(t.Context(), "")
+	if rt.Backend == BackendNone {
+		t.Skipf("BLOCKED: %s", rt.Reason)
+	}
+	image := findLocalSemgrepImage(t, rt)
+	env := newSandboxEnv(t)
+	runner, err := NewRunner(env.db, env.dataDir, rt.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vulnPy := "def run_user(code):\n    return eval(code)\n"
+	ruleYML := `rules:
+  - id: yj-no-eval
+    patterns:
+      - pattern: eval(...)
+    message: Avoid dynamic eval on untrusted input.
+    languages: [python]
+    severity: ERROR
+`
+	if err := os.WriteFile(filepath.Join(env.workDir, "app.py"), []byte(vulnPy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.workDir, "rules.yml"), []byte(ruleYML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.workDir, ".env"), []byte("SECRET_SENTINEL=eval('never_scan')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+	defer cancel()
+	res, err := RunSemgrep(ctx, runner, SemgrepOptions{
+		Enabled:     true,
+		ProjectID:   env.project.ProjectID,
+		RevisionID:  env.rev.RevisionID,
+		WorkDir:     env.workDir,
+		DeniedPaths: []string{".env"},
+		Image:       image,
+		Ruleset:     "/workspace/rules.yml",
+		Timeout:     120 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("RunSemgrep(%s): %v", image, err)
+	}
+	if res.SkippedReason != "" || res.ExecutionID == "" || res.OutputArtID == "" {
+		t.Fatalf("unexpected Semgrep result metadata: %+v", res)
+	}
+	raw, _, err := env.db.ReadArtifact(ctx, res.OutputArtID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Signals) != 1 {
+		t.Fatalf("expected 1 signal (and .env masked), got %d: %+v\nraw=%s", len(res.Signals), res.Signals, string(raw))
+	}
+	sig := res.Signals[0]
+	if sig.Path != "app.py" || sig.StartLine != 2 || !strings.HasSuffix(sig.RuleID, "yj-no-eval") || sig.Source != "semgrep" {
+		t.Fatalf("unexpected StaticSignal: %+v", sig)
+	}
+	if strings.Contains(string(raw), "never_scan") {
+		t.Fatalf("denied .env leaked into semgrep artifact")
+	}
+	out, err := runCLI(ctx, rt.Binary, "ps", "-a", "-q", "--filter", "label="+AppLabelKey+"="+AppLabelVal)
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("orphan semgrep container left behind: %q err=%v", string(out), err)
+	}
+	t.Logf("semgrep image=%s exec=%s art=%s signal=%+v", image, res.ExecutionID, res.OutputArtID, sig)
+}

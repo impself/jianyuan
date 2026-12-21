@@ -57,6 +57,9 @@ type TaskResult struct {
 	DiffLinesRemoved  int            `json:"diff_lines_removed"`
 	DiffArtifactID    string         `json:"diff_artifact_id,omitempty"`
 	DiffPath          string         `json:"diff_path,omitempty"`
+	EvidenceDir       string         `json:"evidence_dir,omitempty"`
+	LedgerPath        string         `json:"ledger_path,omitempty"`
+	ArtifactsVerified bool           `json:"artifacts_verified,omitempty"`
 	ExecutionID       string         `json:"execution_id"`
 	ExecutionStatus   string         `json:"execution_status"`
 	RuntimeBackend    string         `json:"runtime_backend"`

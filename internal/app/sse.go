@@ -18,6 +18,7 @@ import (
 
 type EventServer struct {
 	URL, Token string
+	Logs       *ExecutionLogHub
 	server     *http.Server
 	done       chan struct{}
 	serveErr   error
@@ -42,13 +43,20 @@ func allowedDesktopOrigin(origin string) bool {
 }
 
 func ListenEvents(db *store.DB) (*EventServer, error) {
+	return ListenEventsWithLogs(db, NewExecutionLogHub())
+}
+
+func ListenEventsWithLogs(db *store.DB, logs *ExecutionLogHub) (*EventServer, error) {
+	if logs == nil {
+		logs = NewExecutionLogHub()
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	token := rand.Text()
 	mux := http.NewServeMux()
-	mux.HandleFunc("OPTIONS /api/events", func(w http.ResponseWriter, r *http.Request) {
+	handleOptions := func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if !allowedDesktopOrigin(origin) || r.Header.Get("Access-Control-Request-Method") != "GET" {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -59,25 +67,22 @@ func ListenEvents(db *store.DB) (*EventServer, error) {
 		w.Header().Set("Access-Control-Allow-Headers", "X-Yuanjian-Token")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}
+	mux.HandleFunc("OPTIONS /api/events", handleOptions)
+	mux.HandleFunc("OPTIONS /api/executions/stream", handleOptions)
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Vary", "Origin")
-		origin := r.Header.Get("Origin")
-		switch {
-		case allowedDesktopOrigin(origin):
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-		case origin == "":
-		default:
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Yuanjian-Token")), []byte(token)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if !authorizeEventRequest(w, r, token) {
 			return
 		}
 		streamTaskEvents(db, w, r)
 	})
-	s := &EventServer{URL: "http://" + listener.Addr().String(), Token: token,
+	mux.HandleFunc("GET /api/executions/stream", func(w http.ResponseWriter, r *http.Request) {
+		if !authorizeEventRequest(w, r, token) {
+			return
+		}
+		streamExecutionLogs(logs, w, r)
+	})
+	s := &EventServer{URL: "http://" + listener.Addr().String(), Token: token, Logs: logs,
 		done: make(chan struct{}), server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}}
 	go func() {
 		defer close(s.done)
@@ -86,6 +91,24 @@ func ListenEvents(db *store.DB) (*EventServer, error) {
 		}
 	}()
 	return s, nil
+}
+
+func authorizeEventRequest(w http.ResponseWriter, r *http.Request, token string) bool {
+	w.Header().Add("Vary", "Origin")
+	origin := r.Header.Get("Origin")
+	switch {
+	case allowedDesktopOrigin(origin):
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+	case origin == "":
+	default:
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Yuanjian-Token")), []byte(token)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	return true
 }
 
 func (s *EventServer) Close() error {

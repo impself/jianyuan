@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"yuanjian/internal/gitws"
@@ -171,5 +173,81 @@ func TestRecoverInterruptedWorktrees(t *testing.T) {
 		if n := dbCount(t, rig.db, `SELECT COUNT(*) FROM worktree_leases`); n != 0 {
 			t.Fatalf("lease still held after recover or shelve: %d", n)
 		}
+	}
+}
+
+func TestEditServiceMixedFeatureAndCleanupGroups(t *testing.T) {
+	rig, mgr, edits := newEditRig(t)
+	ctx := t.Context()
+
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line-%02d", i+1)
+	}
+	orig := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(rig.project.RootPath, "mixed.txt"), []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := rig.projects.RefreshRevision(ctx, rig.project.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := seedEditTask(t, rig, "waiting_approval")
+	task.RevisionID = rev.RevisionID
+	task.BaseRevID = &rev.RevisionID
+	task.ConfigJSON = []byte(`{"hunk_groups":{"mixed.txt#2":"cleanup"}}`)
+	if err := rig.db.WriteTx(ctx, func(tx *sql.Tx) error { return rig.db.UpdateTask(ctx, tx, task) }); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := mgr.AcquireLease(ctx, task.ProjectID, task.TaskID, rev.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[2] = "line-03-feature"
+	lines[26] = "line-27-cleanup"
+	if err := writeWorktreeContent(lease.WorktreePath, "mixed.txt", []byte(strings.Join(lines, "\n")+"\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := edits.GetWorktreeDiff(ctx, task.ProjectID, task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Files) != 1 || len(view.Files[0].Hunks) != 2 {
+		t.Fatalf("expected 1 file with 2 hunks, got %+v", view)
+	}
+	h0, h1 := view.Files[0].Hunks[0], view.Files[0].Hunks[1]
+	if h0.Group != gitws.GroupFeature || h1.Group != gitws.GroupCleanup {
+		t.Fatalf("expected feature + cleanup groups, got %q and %q", h0.Group, h1.Group)
+	}
+	featureHash, err := edits.ComputeSelectionHash(ctx, task.ProjectID, task.TaskID, view.PreviewHash, []string{h0.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if featureHash == view.SelectionHash {
+		t.Fatal("selecting only feature hunk must change selection hash")
+	}
+	if _, err := edits.ApplySelectedHunks(ctx, ApplyHunksInput{
+		ProjectID:             task.ProjectID,
+		TaskID:                task.TaskID,
+		Actor:                 "reviewer",
+		SelectedIDs:           []string{h0.ID},
+		ExpectedPreviewHash:   view.PreviewHash,
+		ExpectedSelectionHash: featureHash,
+	}); err != nil {
+		t.Fatalf("ApplySelectedHunks(feature only): %v", err)
+	}
+	applied, err := os.ReadFile(filepath.Join(rig.project.RootPath, "mixed.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(applied), "line-03-feature") || strings.Contains(string(applied), "line-27-cleanup") || !strings.Contains(string(applied), "line-27\n") {
+		t.Fatalf("unexpected mixed apply result: %q", string(applied))
+	}
+
+	badTask := seedEditTask(t, rig, "waiting_approval")
+	badTask.ConfigJSON = []byte(`{"hunk_groups":{"mixed.txt#1":"invalid"}}`)
+	if _, err := parseTaskGroupedDiff([]byte("diff --git a/mixed.txt b/mixed.txt\n"), badTask); err == nil {
+		t.Fatal("expected error for invalid hunk group")
 	}
 }

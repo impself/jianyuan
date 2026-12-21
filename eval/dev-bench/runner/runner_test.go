@@ -169,19 +169,30 @@ func TestRunTaskPipelineWithLocalModel(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	diffDir := t.TempDir()
+	evidenceDir := t.TempDir()
 	res := runTask(t.Context(), runConfig{
-		Manifest:   manifest,
-		BaseDir:    baseDir,
-		Group:      "G0",
-		Model:      app.ModelConfig{Provider: "local-test", BaseURL: upstream.URL + "/v1", Model: "mock-g0", API: "openai-completions"},
-		APIKey:     "local-placeholder",
-		NodePath:   nodePath,
-		RunnerPath: runnerPath,
-		DiffDir:    diffDir,
+		Manifest:    manifest,
+		BaseDir:     baseDir,
+		Group:       "G0",
+		Model:       app.ModelConfig{Provider: "local-test", BaseURL: upstream.URL + "/v1", Model: "mock-g0", API: "openai-completions"},
+		APIKey:      "local-placeholder",
+		NodePath:    nodePath,
+		RunnerPath:  runnerPath,
+		DiffDir:     diffDir,
+		EvidenceDir: evidenceDir,
 	}, manifest.Tasks[0])
 
 	if !res.FirstPass || res.TaskState != "waiting_approval" || res.ExecutionStatus != "passed" {
 		t.Fatalf("unexpected task result: %+v", res)
+	}
+	if !res.ArtifactsVerified || res.LedgerPath == "" || res.EvidenceDir == "" {
+		t.Fatalf("expected verified archived ledger and artifacts: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(evidenceDir, manifest.Tasks[0].ID, "secrets.bin")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("secrets.bin must never be archived, stat err=%v", err)
+	}
+	if _, err := os.Stat(res.LedgerPath); err != nil {
+		t.Fatalf("archived ledger.sqlite missing: %v", err)
 	}
 	if !slices.Equal(res.ModelCallStates, []string{"settled", "settled"}) || res.TotalTokens != 330 {
 		t.Fatalf("unexpected model calls/tokens: states=%v total=%d", res.ModelCallStates, res.TotalTokens)

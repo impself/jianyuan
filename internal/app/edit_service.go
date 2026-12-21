@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -132,7 +133,7 @@ func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID str
 	if err != nil {
 		return nil, err
 	}
-	files, err := gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
+	files, err := parseTaskGroupedDiff(raw, task)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +222,8 @@ func (s *EditService) loadApprovalDiff(ctx context.Context, projectID, taskID, p
 	if s.git == nil {
 		return nil, errors.New("app: worktree manager is unavailable")
 	}
-	if _, err := s.approvalTask(ctx, projectID, taskID); err != nil {
+	task, err := s.approvalTask(ctx, projectID, taskID)
+	if err != nil {
 		return nil, err
 	}
 	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
@@ -231,7 +233,47 @@ func (s *EditService) loadApprovalDiff(ctx context.Context, projectID, taskID, p
 	if previewHash != worktreePreviewHash(raw) {
 		return nil, errWorktreePreviewChanged
 	}
-	return gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
+	return parseTaskGroupedDiff(raw, task)
+}
+
+type taskDiffGroupConfig struct {
+	HunkGroups map[string]string `json:"hunk_groups"`
+}
+
+// parseTaskGroupedDiff 解析 Worktree Diff，并按 tasks.config_json.hunk_groups 覆盖各 Hunk 的分组
+// （仅支持 "feature" / "cleanup"，键名可为精确 hunk.ID 或 "<path>#<index>"）。
+// 预览、选区摘要重算与应用落盘共用此入口，确保分组与 selection_hash 一致。
+func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error) {
+	files, err := gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
+	if err != nil {
+		return nil, err
+	}
+	if task == nil || len(bytes.TrimSpace(task.ConfigJSON)) == 0 {
+		return files, nil
+	}
+	var cfg taskDiffGroupConfig
+	if err := json.Unmarshal(task.ConfigJSON, &cfg); err != nil {
+		return nil, fmt.Errorf("app: parse task config_json for hunk_groups: %w", err)
+	}
+	if len(cfg.HunkGroups) == 0 {
+		return files, nil
+	}
+	for k, g := range cfg.HunkGroups {
+		if g != gitws.GroupFeature && g != gitws.GroupCleanup {
+			return nil, fmt.Errorf("app: invalid hunk group %q for %q", g, k)
+		}
+	}
+	for fi := range files {
+		for hi := range files[fi].Hunks {
+			hk := &files[fi].Hunks[hi]
+			if g, ok := cfg.HunkGroups[hk.ID]; ok {
+				hk.Group = g
+			} else if g, ok := cfg.HunkGroups[fmt.Sprintf("%s#%d", hk.Path, hk.Index)]; ok {
+				hk.Group = g
+			}
+		}
+	}
+	return files, nil
 }
 
 func worktreePreviewHash(raw []byte) string {

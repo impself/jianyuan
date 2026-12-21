@@ -25,15 +25,16 @@ import (
 const taskWaitTimeout = 150 * time.Second
 
 type runConfig struct {
-	Manifest   *Manifest
-	BaseDir    string
-	Group      string
-	Model      app.ModelConfig
-	APIKey     string
-	NodePath   string
-	RunnerPath string
-	DiffDir    string
-	TaskFilter map[string]bool
+	Manifest    *Manifest
+	BaseDir     string
+	Group       string
+	Model       app.ModelConfig
+	APIKey      string
+	NodePath    string
+	RunnerPath  string
+	DiffDir     string
+	EvidenceDir string
+	TaskFilter  map[string]bool
 }
 
 func main() {
@@ -41,6 +42,7 @@ func main() {
 	groupFlag := flag.String("group", "G0", "experiment group (only G0 is implemented in stage 2)")
 	outFlag := flag.String("out", "eval/dev-bench/baseline-g0.json", "output JSON path")
 	diffDirFlag := flag.String("diff-dir", ".workbuddy/s2-07/diffs", "optional directory to save per-task diffs and test logs")
+	evidenceDirFlag := flag.String("evidence-dir", "", "optional directory to archive SQLite ledger, artifacts, and call/execution JSON (never secrets)")
 	tasksFlag := flag.String("tasks", "", "optional comma-separated task IDs")
 	hygieneFlag := flag.String("hygiene", "", "optional JSON file mapping task_id to HygieneReview")
 	flag.Parse()
@@ -51,6 +53,11 @@ func main() {
 	if *diffDirFlag != "" {
 		if err := ValidateIsolationPath(*diffDirFlag); err != nil {
 			fatalf("invalid --diff-dir: %v", err)
+		}
+	}
+	if *evidenceDirFlag != "" {
+		if err := ValidateIsolationPath(*evidenceDirFlag); err != nil {
+			fatalf("invalid --evidence-dir: %v", err)
 		}
 	}
 	if *hygieneFlag != "" {
@@ -83,19 +90,25 @@ func main() {
 
 	filter := parseTaskFilter(*tasksFlag)
 	rc := runConfig{
-		Manifest:   manifest,
-		BaseDir:    baseDir,
-		Group:      *groupFlag,
-		Model:      app.ModelConfig{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model, API: cfg.API},
-		APIKey:     key,
-		NodePath:   nodePath,
-		RunnerPath: runnerPath,
-		DiffDir:    *diffDirFlag,
-		TaskFilter: filter,
+		Manifest:    manifest,
+		BaseDir:     baseDir,
+		Group:       *groupFlag,
+		Model:       app.ModelConfig{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model, API: cfg.API},
+		APIKey:      key,
+		NodePath:    nodePath,
+		RunnerPath:  runnerPath,
+		DiffDir:     *diffDirFlag,
+		EvidenceDir: *evidenceDirFlag,
+		TaskFilter:  filter,
 	}
 	if rc.DiffDir != "" {
 		if err := os.MkdirAll(rc.DiffDir, 0o755); err != nil {
 			fatalf("create diff dir: %v", err)
+		}
+	}
+	if rc.EvidenceDir != "" {
+		if err := os.MkdirAll(rc.EvidenceDir, 0o755); err != nil {
+			fatalf("create evidence dir: %v", err)
 		}
 	}
 
@@ -332,6 +345,26 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 
 	if err := loadModelUsage(ctx, db, taskID, &res); err != nil {
 		res.Error = joinErr(res.Error, fmt.Sprintf("load model usage: %v", err))
+	}
+	if rc.EvidenceDir != "" {
+		snap, snapErr := captureEvidenceSnapshot(ctx, db, dataDir)
+		if snapErr != nil {
+			res.Error = joinErr(res.Error, fmt.Sprintf("capture evidence: %v", snapErr))
+		} else {
+			chat.Close()
+			closeCtx, cancelClose := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = proxy.Close(closeCtx)
+			cancelClose()
+			if err := db.Close(); err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("close db for evidence: %v", err))
+			} else if evDir, ledgerPath, verified, archErr := archiveTaskEvidence(rc.EvidenceDir, spec.ID, dataDir, snap); archErr != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("archive evidence: %v", archErr))
+			} else {
+				res.EvidenceDir = evDir
+				res.LedgerPath = ledgerPath
+				res.ArtifactsVerified = verified
+			}
+		}
 	}
 	return res
 }

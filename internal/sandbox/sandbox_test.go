@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -290,5 +291,67 @@ func TestRealContainerFiveLayerIsolation(t *testing.T) {
 	out, err := runCLI(ctx, rt.Binary, "ps", "-a", "-q", "--filter", "label="+AppLabelKey+"="+AppLabelVal)
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("orphan container left behind: %q err=%v", string(out), err)
+	}
+}
+
+func TestHeadTailBufferPreservesTail(t *testing.T) {
+	small := newHeadTailBuffer(16, 16)
+	small.Write([]byte("hello world"))
+	if got := string(small.Bytes()); got != "hello world" {
+		t.Fatalf("small buffer = %q", got)
+	}
+
+	exact := newHeadTailBuffer(4, 4)
+	exact.Write([]byte("12345678"))
+	if got := string(exact.Bytes()); got != "12345678" {
+		t.Fatalf("exact buffer = %q", got)
+	}
+
+	big := newHeadTailBuffer(6, 8)
+	big.Write([]byte("HEAD__"))
+	big.Write([]byte(strings.Repeat("x", 100)))
+	big.Write([]byte("TAIL_END"))
+	got := string(big.Bytes())
+	if !strings.HasPrefix(got, "HEAD__") || !strings.HasSuffix(got, "TAIL_END") || !strings.Contains(got, "[truncated 100 bytes]") {
+		t.Fatalf("headTailBuffer lost head/tail/marker: %q", got)
+	}
+}
+
+func TestContainerOutputTailAndStreamingChunks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	rt := DetectRuntime(ctx, "")
+	if rt.Backend == BackendNone {
+		t.Skipf("BLOCKED: %s", rt.Reason)
+	}
+	env := newSandboxEnv(t)
+	runner, err := NewRunner(env.db, env.dataDir, rt.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamed strings.Builder
+	res, err := runner.RunIsolated(ctx, ExecSpec{
+		ProjectID:    env.project.ProjectID,
+		RevisionID:   env.rev.RevisionID,
+		Kind:         "terminal",
+		WorkDir:      env.workDir,
+		ReadOnlyWork: true,
+		Image:        "alpine:3.20",
+		Command:      []string{"sh", "-c", `printf 'HEAD_LINE\n'; printf 'TAIL_NO_NEWLINE'`},
+		Timeout:      15 * time.Second,
+		OnLogChunk: func(_ string, chunk []byte) {
+			streamed.Write(chunk)
+		},
+	})
+	if err != nil || res.Status != "passed" || res.OutputArtID == "" {
+		t.Fatalf("unexpected result: %+v err=%v", res, err)
+	}
+	artBytes, _, err := env.db.ReadArtifact(ctx, res.OutputArtID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "HEAD_LINE\nTAIL_NO_NEWLINE"
+	if string(artBytes) != want || streamed.String() != want {
+		t.Fatalf("output tail mismatch: artifact=%q streamed=%q want=%q", string(artBytes), streamed.String(), want)
 	}
 }

@@ -29,6 +29,8 @@ import (
 const (
 	defaultExecTimeout = 60 * time.Second
 	maxCapturedBytes   = 8 << 20
+	headCapturedBytes  = 4 << 20
+	tailCapturedBytes  = maxCapturedBytes - headCapturedBytes
 	maxDeniedMounts    = 64
 	streamReadBufBytes = 4096
 
@@ -194,23 +196,13 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	}
 
 	var logMu, emitMu sync.Mutex
-	var captured bytes.Buffer
-	var truncated bool
+	captured := newHeadTailBuffer(headCapturedBytes, tailCapturedBytes)
 	recordChunk := func(stream string, chunk []byte) {
 		if len(chunk) == 0 {
 			return
 		}
 		logMu.Lock()
-		if rem := maxCapturedBytes - captured.Len(); rem > 0 {
-			if len(chunk) > rem {
-				captured.Write(chunk[:rem])
-				truncated = true
-			} else {
-				captured.Write(chunk)
-			}
-		} else {
-			truncated = true
-		}
+		captured.Write(chunk)
 		logMu.Unlock()
 		if spec.OnLogChunk != nil {
 			emitMu.Lock()
@@ -225,9 +217,7 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	waitErr := cmd.Wait()
 	wg.Wait()
 
-	if truncated {
-		captured.WriteString("\n[truncated]\n")
-	}
+	finalLog := captured.Bytes()
 	endedAt := time.Now().UTC().UnixMilli()
 	status, reason := "passed", ""
 	var exitCode *int
@@ -257,7 +247,7 @@ func (r *Runner) RunIsolated(ctx context.Context, spec ExecSpec) (*ExecResult, e
 	defer stopFinalize()
 
 	var outputArtID string
-	if meta, artErr := r.db.PutArtifact(finalizeCtx, spec.ProjectID, "log", captured.Bytes(), false); artErr == nil {
+	if meta, artErr := r.db.PutArtifact(finalizeCtx, spec.ProjectID, "log", finalLog, false); artErr == nil {
 		outputArtID = meta.ArtifactID
 	} else {
 		reason = strings.TrimSpace(reason + " log_artifact_failed")
@@ -482,6 +472,89 @@ func pumpStream(r io.Reader, stream string, emit func(string, []byte)) {
 			return
 		}
 	}
+}
+
+// headTailBuffer 在不超过 headLimit+tailLimit 的前提下完整保存输出；
+// 超限时同时保留头部与尾部，确保报错栈与测试汇总不会因截断丢失。
+type headTailBuffer struct {
+	headLimit int
+	tailLimit int
+	head      bytes.Buffer
+	tail      []byte
+	tailPos   int
+	tailFull  bool
+	dropped   int64
+}
+
+func newHeadTailBuffer(headLimit, tailLimit int) *headTailBuffer {
+	return &headTailBuffer{headLimit: headLimit, tailLimit: tailLimit}
+}
+
+func (b *headTailBuffer) Write(p []byte) {
+	if rem := b.headLimit - b.head.Len(); rem > 0 {
+		n := min(len(p), rem)
+		b.head.Write(p[:n])
+		p = p[n:]
+	}
+	if len(p) == 0 {
+		return
+	}
+	if b.tailLimit <= 0 {
+		b.dropped += int64(len(p))
+		return
+	}
+	if len(b.tail) == 0 {
+		b.tail = make([]byte, b.tailLimit)
+	}
+	if len(p) >= b.tailLimit {
+		if b.tailFull {
+			b.dropped += int64(b.tailLimit)
+		} else {
+			b.dropped += int64(b.tailPos)
+		}
+		b.dropped += int64(len(p) - b.tailLimit)
+		copy(b.tail, p[len(p)-b.tailLimit:])
+		b.tailPos = 0
+		b.tailFull = true
+		return
+	}
+	for _, ch := range p {
+		if b.tailFull {
+			b.dropped++
+		}
+		b.tail[b.tailPos] = ch
+		b.tailPos++
+		if b.tailPos == b.tailLimit {
+			b.tailPos = 0
+			b.tailFull = true
+		}
+	}
+}
+
+func (b *headTailBuffer) Bytes() []byte {
+	if b.tailPos == 0 && !b.tailFull && b.dropped == 0 {
+		return b.head.Bytes()
+	}
+	var tail []byte
+	if b.tailFull {
+		tail = make([]byte, 0, b.tailLimit)
+		tail = append(tail, b.tail[b.tailPos:]...)
+		tail = append(tail, b.tail[:b.tailPos]...)
+	} else {
+		tail = b.tail[:b.tailPos]
+	}
+	if b.dropped == 0 {
+		out := make([]byte, 0, b.head.Len()+len(tail))
+		out = append(out, b.head.Bytes()...)
+		out = append(out, tail...)
+		return out
+	}
+	marker := fmt.Sprintf("\n...[truncated %d bytes]...\n", b.dropped)
+	out := make([]byte, 0, b.head.Len()+len(marker)+len(tail))
+	out = append(out, b.head.Bytes()...)
+	out = append(out, marker...)
+	out = append(out, tail...)
+	return out
 }
 
 func (r *Runner) insertExecution(ctx context.Context, execID string, spec ExecSpec, status, backend string, isoRaw []byte,

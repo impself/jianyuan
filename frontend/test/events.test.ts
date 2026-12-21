@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { streamTaskEvents, type TaskEvent } from "../src/lib/events.ts";
+import { streamExecutionLogs, streamTaskEvents, type ExecutionLogChunk, type TaskEvent } from "../src/lib/events.ts";
 
 const encoder = new TextEncoder();
 
@@ -104,4 +104,30 @@ test("取消信号会中断正在读取的事件流", { timeout: 5000 }, async (
 
   await assert.rejects(pending, (error: unknown) => error === controller.signal.reason);
   assert.deepEqual(events, [{ task_id: "t1", seq: 2, kind: "text_delta", payload: "你" }]);
+});
+
+test("streamExecutionLogs 解析 log_chunk 与 log_done 帧", async (t) => {
+  const server = serveEvents(t, [
+    'id: 1\nevent: log_chunk\ndata: {"execution_id":"e 1","seq":1,"stream":"stdout","data":"STREAM_1\\n"}\n\n',
+    'event: log_done\ndata: {"execution_id":"e 1","status":"passed"}\n\n',
+  ]);
+  const chunks: ExecutionLogChunk[] = [];
+  let doneStatus = "";
+  const controller = new AbortController();
+  await streamExecutionLogs(
+    "",
+    "tok",
+    "e 1",
+    0,
+    controller.signal,
+    (chunk) => chunks.push(chunk),
+    (status) => {
+      doneStatus = status;
+    },
+  );
+  assert.deepEqual(chunks, [{ execution_id: "e 1", seq: 1, stream: "stdout", data: "STREAM_1\n" }]);
+  assert.equal(doneStatus, "passed");
+  assert.deepEqual(server.requests, [
+    { url: "/api/executions/stream?execution_id=e%201&after_seq=0", token: "tok", signal: controller.signal },
+  ]);
 });
