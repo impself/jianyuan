@@ -98,6 +98,11 @@ func ScopeOf(project *store.Project) (Scope, error) {
 
 func (s Scope) RootPath() string { return s.real }
 
+// Allows 检查根目录内的相对路径（正斜杠分隔）是否符合允许与禁读规则。
+func (s Scope) Allows(rel string, isDir bool) error {
+	return s.check(rel, isDir)
+}
+
 func (s Scope) WithRevisionFiles(files map[string]string) Scope {
 	s.files = files
 	return s

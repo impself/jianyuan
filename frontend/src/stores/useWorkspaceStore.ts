@@ -58,6 +58,7 @@ interface WorkspaceState {
   directories: ReadonlyMap<string, DirectoryListing>;
   files: string[];
   recent: Project[];
+  approvalEpoch: number;
   modes: Record<Mode, ModeState>;
   modelConfig: ModelConfig;
   providers: string[];
@@ -132,7 +133,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         turns.push({ task_id: event.task_id, state: "running", events: [entry] });
         changed = true;
       }
-      return changed ? { modes: { ...state.modes, [mode]: { ...current, turns } } } : state;
+      if (!changed) {
+        return state;
+      }
+      return {
+        modes: { ...state.modes, [mode]: { ...current, turns } },
+        approvalEpoch: event.kind === "approval_needed" ? state.approvalEpoch + 1 : state.approvalEpoch,
+      };
     });
   };
 
@@ -391,6 +398,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     directories: new Map(),
     files: [],
     recent: [],
+    approvalEpoch: 0,
     modes: { coding: emptyMode(), audit: emptyMode() },
     modelConfig: emptyModelConfig,
     providers: [],

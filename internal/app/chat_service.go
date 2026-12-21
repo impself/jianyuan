@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/piworker"
 	"yuanjian/internal/secrets"
@@ -31,6 +32,7 @@ const (
 type ChatRuntime struct {
 	NodePath, RunnerPath, DataDir string
 	StaticGraphTools              bool
+	EditManager                   *gitws.Manager
 }
 
 type ModelConfig struct{ Provider, BaseURL, Model, API string }

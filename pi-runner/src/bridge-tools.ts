@@ -44,6 +44,21 @@ const workspaceTools = new Map([
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum results. Defaults to 25." })),
     }, { additionalProperties: false }),
   }],
+  ["write_worktree_file", {
+    description: "Create or overwrite a text file inside the task's isolated worktree. The user's original workspace is not modified until approved.",
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, description: "File path relative to the project root." }),
+      content: Type.String({ description: "Full UTF-8 file content to write." }),
+    }, { additionalProperties: false }),
+  }],
+  ["edit_worktree_file", {
+    description: "Replace one exact text snippet inside an existing file in the task's isolated worktree. Fails if old_text is missing or matches more than once.",
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, description: "File path relative to the project root." }),
+      old_text: Type.String({ minLength: 1, description: "Exact existing text to replace (must occur once)." }),
+      new_text: Type.String({ description: "Replacement UTF-8 text." }),
+    }, { additionalProperties: false }),
+  }],
 ] satisfies [string, Pick<ToolDefinition, "description" | "parameters">][]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

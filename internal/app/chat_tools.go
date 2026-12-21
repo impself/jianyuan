@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 
+	"yuanjian/internal/gitws"
 	"yuanjian/internal/piworker"
 	"yuanjian/internal/workspace"
 )
@@ -92,6 +93,7 @@ var toolRefusals = []struct {
 	{workspace.ErrTooLarge, "too_large"},
 	{fs.ErrNotExist, "not_found"},
 	{fs.ErrPermission, "permission_denied"},
+	{gitws.ErrLeaseHeld, "lease_held"},
 	{context.Canceled, "cancelled"},
 	{context.DeadlineExceeded, "cancelled"},
 }

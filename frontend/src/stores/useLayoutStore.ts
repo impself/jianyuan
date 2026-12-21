@@ -120,6 +120,7 @@ interface LayoutState {
 
   inspectorTab: InspectorTab;
   inspectorPinned: boolean;
+  diffVersion: number;
   selectedTool: ToolTrace | null;
 
   tabs: string[];
@@ -143,6 +144,7 @@ interface LayoutState {
   openFile(path: string, line?: number): void;
   closeFile(path: string): void;
   showFile(path: string): void;
+  invalidatePreviews(paths: readonly string[]): void;
 }
 
 const emptyPanes = {
@@ -186,6 +188,9 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
   });
 
   useWorkspaceStore.subscribe((state, previous) => {
+    if (state.approvalEpoch !== previous.approvalEpoch) {
+      set((cur) => ({ workOpen: true, inspectorTab: "diff", diffVersion: cur.diffVersion + 1 }));
+    }
     const projectChanged = state.project?.ProjectID !== previous.project?.ProjectID;
     const revisionChanged = state.revision?.RevisionID !== previous.revision?.RevisionID;
     if (!projectChanged && !revisionChanged && state.browseEpoch === previous.browseEpoch) return;
@@ -251,6 +256,7 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
 
     inspectorTab: "files",
     inspectorPinned: saved.inspectorPinned ?? false,
+    diffVersion: 0,
     ...emptyPanes,
 
     setTheme: (pref) => {
@@ -361,5 +367,14 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
       }),
 
     showFile: (path) => set({ inspectorTab: "files", active: path, line: 0 }),
+
+    invalidatePreviews: (paths) =>
+      set((state) => {
+        const previews = { ...state.previews };
+        for (const path of paths) {
+          delete previews[path];
+        }
+        return { previews };
+      }),
   };
 });

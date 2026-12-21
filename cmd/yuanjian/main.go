@@ -17,6 +17,7 @@ import (
 
 	"yuanjian"
 	"yuanjian/internal/app"
+	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/secrets"
 	"yuanjian/internal/store"
@@ -127,9 +128,19 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
+	gitMgr, err := gitws.NewManager(db, dataDir, "")
+	if err != nil {
+		return fmt.Errorf("yuanjian: initialize worktree manager: %w", err)
+	}
+	if orphans, err := gitMgr.RecoverOrphanWorktrees(context.Background()); err != nil {
+		log.Printf("yuanjian: recover orphan worktrees: %v", err)
+	} else if len(orphans) > 0 {
+		log.Printf("yuanjian: removed %d orphan worktree path(s)", len(orphans))
+	}
 	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{
 		NodePath: node, RunnerPath: runner, DataDir: dataDir,
 		StaticGraphTools: os.Getenv("YUANJIAN_STATIC_GRAPH_TOOLS") == "1",
+		EditManager:      gitMgr,
 	})
 	// 上次运行被强行结束（断电、崩溃、被任务管理器结束）时留下的提问，在接受任何新提问之前先收尾。
 	interrupted, err := chat.RecoverInterrupted(context.Background())
@@ -147,6 +158,7 @@ func run() (err error) {
 		Services: []application.Service{
 			application.NewService(app.NewProjectService(db)),
 			application.NewService(chat),
+			application.NewService(app.NewEditService(db, gitMgr)),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),
 			application.NewService(shell),
 		},

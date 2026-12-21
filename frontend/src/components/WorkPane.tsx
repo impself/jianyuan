@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AtSign,
@@ -35,6 +35,10 @@ import { FileGlyph } from "./FileGlyph";
 import { FileTree } from "./FileTree";
 import { CodePreviewSkeleton } from "./Skeleton";
 import { Banner, Button, Chip, Spinner, join } from "./ui";
+
+const DiffApprovalPanel = lazy(() =>
+  import("./DiffApprovalPanel").then((mod) => ({ default: mod.DiffApprovalPanel })),
+);
 
 function Breadcrumb({ path }: { path: string }) {
   return (
@@ -405,11 +409,16 @@ export function WorkPane() {
         </Tabs.Content>
 
         <Tabs.Content value="diff" className="flex min-h-0 flex-1 flex-col outline-none">
-          <PlaceholderSlot
-            icon={FileDiff}
-            title="Diff 与分组审批"
-            description="Worktree 隔离修改与逐 Hunk 审批视图随阶段 3 接入，当前版本为严格只读对话模式。"
-          />
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center gap-2 text-xs text-fg-ghost">
+                <Spinner className="size-3.5" />
+                <span>加载 Diff 审批面板…</span>
+              </div>
+            }
+          >
+            <DiffApprovalPanel />
+          </Suspense>
         </Tabs.Content>
 
         <Tabs.Content value="log" className="flex min-h-0 flex-1 flex-col outline-none">

@@ -159,7 +159,7 @@ func streamTaskEvents(db *store.DB, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch task.State {
-		case "completed", "partial", "failed", "cancelled":
+		case "completed", "partial", "failed", "cancelled", "waiting_approval", "shelved":
 			return
 		}
 		select {

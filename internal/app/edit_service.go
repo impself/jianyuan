@@ -1,0 +1,339 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"yuanjian/internal/gitws"
+	"yuanjian/internal/store"
+	"yuanjian/internal/workspace"
+)
+
+const maxDiffPreviewBytes = 1 << 20
+
+// EditService 对外提供受控 Worktree Diff 查询、逐 Hunk 审批落盘及草案暂存/恢复。
+type EditService struct {
+	db  *store.DB
+	git *gitws.Manager
+}
+
+func NewEditService(db *store.DB, git *gitws.Manager) *EditService {
+	return &EditService{db: db, git: git}
+}
+
+// WorktreeTaskSummary 供前端展示当前项目待审批与已暂存的修改任务。
+type WorktreeTaskSummary struct {
+	TaskID      string `json:"task_id"`
+	State       string `json:"state"`
+	BaseRevID   string `json:"base_rev_id"`
+	DraftArtID  string `json:"draft_art_id"`
+	HasWorktree bool   `json:"has_worktree"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+// DiffFileView 为 Monaco DiffEditor 提供分组 Hunk 与左右全文对比内容。
+type DiffFileView struct {
+	gitws.FileDiff
+	OriginalContent string `json:"original_content"`
+	ModifiedContent string `json:"modified_content"`
+	Truncated       bool   `json:"truncated"`
+}
+
+// WorktreeDiffView 是某个任务当前 Worktree 的审批视图数据。
+type WorktreeDiffView struct {
+	ProjectID     string         `json:"project_id"`
+	TaskID        string         `json:"task_id"`
+	TaskState     string         `json:"task_state"`
+	BaseRevID     string         `json:"base_rev_id"`
+	SelectionHash string         `json:"selection_hash"`
+	AllIDs        []string       `json:"all_ids"`
+	Files         []DiffFileView `json:"files"`
+}
+
+// ApplyHunksInput 是前端提交逐 Hunk 审批落盘的请求；后端重新读取真实 Worktree Diff 核验。
+type ApplyHunksInput struct {
+	ProjectID             string   `json:"project_id"`
+	TaskID                string   `json:"task_id"`
+	Actor                 string   `json:"actor"`
+	SelectedIDs           []string `json:"selected_ids"`
+	ExpectedSelectionHash string   `json:"expected_selection_hash"`
+}
+
+// ResumedDraft 返回恢复后的任务租约与最新 Diff 视图。
+type ResumedDraft struct {
+	TaskID       string            `json:"task_id"`
+	WorktreePath string            `json:"worktree_path"`
+	BaseRevID    string            `json:"base_rev_id"`
+	Diff         *WorktreeDiffView `json:"diff"`
+}
+
+// ListWorktreeTasks 列出项目当前持有写锁或已暂存草案（shelved）的任务。
+func (s *EditService) ListWorktreeTasks(ctx context.Context, projectID string) ([]WorktreeTaskSummary, error) {
+	if _, err := s.projectScope(ctx, projectID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.ReadDB().QueryContext(ctx, `SELECT t.task_id, t.state, COALESCE(t.base_rev_id, t.revision_id),
+		COALESCE(t.draft_art_id, ''), CASE WHEN l.task_id IS NULL THEN 0 ELSE 1 END, t.updated_at
+		FROM tasks t
+		LEFT JOIN worktree_leases l ON l.task_id = t.task_id
+		WHERE t.project_id = ? AND (l.task_id IS NOT NULL OR t.state = 'shelved')
+		ORDER BY t.updated_at DESC`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("app: list worktree tasks: %w", err)
+	}
+	defer rows.Close()
+	out := []WorktreeTaskSummary{}
+	for rows.Next() {
+		var item WorktreeTaskSummary
+		var hasWT int
+		if err := rows.Scan(&item.TaskID, &item.State, &item.BaseRevID, &item.DraftArtID, &hasWT, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("app: scan worktree task: %w", err)
+		}
+		item.HasWorktree = hasWT == 1
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// GetWorktreeDiff 读取任务 Worktree 当前差异，返回分组 Hunk、默认全选摘要与 Monaco 对比文本。
+func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID string) (*WorktreeDiffView, error) {
+	if s.git == nil {
+		return nil, errors.New("app: worktree manager is unavailable")
+	}
+	project, err := s.db.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := workspace.ScopeOf(project)
+	if err != nil {
+		return nil, err
+	}
+	task, err := s.db.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.ProjectID != projectID {
+		return nil, fmt.Errorf("app: task %s does not belong to project %s", taskID, projectID)
+	}
+	wtPath, err := s.activeWorktreePath(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	files, err := s.loadWorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	baseRevID := task.RevisionID
+	if task.BaseRevID != nil && *task.BaseRevID != "" {
+		baseRevID = *task.BaseRevID
+	}
+
+	origRoot, err := os.OpenRoot(scope.RootPath())
+	if err != nil {
+		return nil, err
+	}
+	defer origRoot.Close()
+	wtRoot, err := os.OpenRoot(wtPath)
+	if err != nil {
+		return nil, err
+	}
+	defer wtRoot.Close()
+
+	allIDs := []string{}
+	views := make([]DiffFileView, 0, len(files))
+	for _, f := range files {
+		view := DiffFileView{FileDiff: f}
+		for _, hk := range f.Hunks {
+			allIDs = append(allIDs, hk.ID)
+		}
+		if !f.Binary && scope.Allows(f.Path, false) == nil {
+			origText, origTrunc := readPreviewText(origRoot, f.Path, !f.NewFile)
+			modText, modTrunc := readPreviewText(wtRoot, f.Path, !f.Deleted)
+			view.OriginalContent = origText
+			view.ModifiedContent = modText
+			view.Truncated = origTrunc || modTrunc
+		}
+		views = append(views, view)
+	}
+
+	selHash := ""
+	if len(allIDs) > 0 {
+		selHash, err = gitws.ComputeSelectionHash(files, allIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &WorktreeDiffView{
+		ProjectID:     projectID,
+		TaskID:        taskID,
+		TaskState:     task.State,
+		BaseRevID:     baseRevID,
+		SelectionHash: selHash,
+		AllIDs:        allIDs,
+		Files:         views,
+	}, nil
+}
+
+// ComputeSelectionHash 基于真实 Worktree Diff 重新计算选区摘要；空选区返回空串，非法 ID 报错。
+func (s *EditService) ComputeSelectionHash(ctx context.Context, projectID, taskID string, selectedIDs []string) (string, error) {
+	if len(selectedIDs) == 0 {
+		return "", nil
+	}
+	files, err := s.loadWorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return "", err
+	}
+	return gitws.ComputeSelectionHash(files, selectedIDs)
+}
+
+// ApplySelectedHunks 重新解析真实 Worktree Diff，核验 selection_hash 与原文件基线 SHA-256 后应用选区。
+func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksInput) (*gitws.ApplyResult, error) {
+	files, err := s.loadWorktreeDiff(ctx, input.ProjectID, input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	return s.git.ApplySelectedHunks(ctx, gitws.ApplyRequest{
+		ProjectID:             input.ProjectID,
+		TaskID:                input.TaskID,
+		Actor:                 input.Actor,
+		Files:                 files,
+		SelectedIDs:           input.SelectedIDs,
+		ExpectedSelectionHash: input.ExpectedSelectionHash,
+		ReleaseLease:          true,
+	})
+}
+
+func (s *EditService) loadWorktreeDiff(ctx context.Context, projectID, taskID string) ([]gitws.FileDiff, error) {
+	if s.git == nil {
+		return nil, errors.New("app: worktree manager is unavailable")
+	}
+	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
+}
+
+// ShelveDraft 打包当前 Worktree 差异并释放写锁，任务进入 shelved 状态。
+func (s *EditService) ShelveDraft(ctx context.Context, projectID, taskID string) (string, error) {
+	if s.git == nil {
+		return "", errors.New("app: worktree manager is unavailable")
+	}
+	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return "", err
+	}
+	return s.git.ShelveDraft(ctx, projectID, taskID, raw)
+}
+
+// ResumeDraft 恢复暂存草案：重核最新基线、重新抢锁并在隔离 Worktree 内重放 Patch。
+func (s *EditService) ResumeDraft(ctx context.Context, projectID, taskID string) (*ResumedDraft, error) {
+	if s.git == nil {
+		return nil, errors.New("app: worktree manager is unavailable")
+	}
+	lease, patch, err := s.git.ResumeDraft(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(patch)) > 0 {
+		// 仅在隔离 Worktree 内重放暂存 Patch，不触碰用户原目录；重放失败立即回滚并保持 shelved。
+		if err := applyPatchToWorktree(ctx, lease.WorktreePath, patch); err != nil {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			_ = s.db.WriteTx(cleanCtx, func(tx *sql.Tx) error {
+				_, execErr := tx.ExecContext(cleanCtx, `UPDATE tasks SET state = 'shelved', updated_at = ? WHERE task_id = ? AND project_id = ?`,
+					time.Now().UTC().UnixMilli(), taskID, projectID)
+				return execErr
+			})
+			return nil, errors.Join(fmt.Errorf("app: replay shelved patch: %w", err), s.git.ReleaseLease(cleanCtx, projectID, taskID))
+		}
+	}
+	diff, err := s.GetWorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return &ResumedDraft{
+		TaskID:       taskID,
+		WorktreePath: lease.WorktreePath,
+		BaseRevID:    lease.BaseRevID,
+		Diff:         diff,
+	}, nil
+}
+
+func (s *EditService) projectScope(ctx context.Context, projectID string) (workspace.Scope, error) {
+	project, err := s.db.GetProject(ctx, projectID)
+	if err != nil {
+		return workspace.Scope{}, err
+	}
+	return workspace.ScopeOf(project)
+}
+
+func (s *EditService) activeWorktreePath(ctx context.Context, projectID, taskID string) (string, error) {
+	var wtPath string
+	err := s.db.ReadDB().QueryRowContext(ctx,
+		`SELECT worktree_path FROM worktree_leases WHERE project_id = ? AND task_id = ?`,
+		projectID, taskID).Scan(&wtPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", gitws.ErrLeaseNotHeld
+	}
+	if err != nil {
+		return "", err
+	}
+	return wtPath, nil
+}
+
+func applyPatchToWorktree(ctx context.Context, wtPath string, patch []byte) error {
+	tmpDir := filepath.Join(filepath.Dir(filepath.Dir(wtPath)), "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(tmpDir, "gitws-patch-*")
+	if err != nil {
+		return err
+	}
+	patchPath := tmpFile.Name()
+	defer os.Remove(patchPath)
+	if _, err := tmpFile.Write(patch); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	_, err = gitws.RunGit(ctx, "", wtPath, "apply", "--whitespace=nowarn", patchPath)
+	return err
+}
+
+func readPreviewText(root *os.Root, rel string, expect bool) (string, bool) {
+	if !expect {
+		return "", false
+	}
+	f, err := root.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxDiffPreviewBytes+1))
+	if err != nil {
+		return "", false
+	}
+	truncated := len(data) > maxDiffPreviewBytes
+	if truncated {
+		data = data[:maxDiffPreviewBytes]
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
+	return string(data), truncated
+}
