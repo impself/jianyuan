@@ -209,6 +209,8 @@ function onSessionEvent(event: AgentSessionEvent): void {
   if (event.type === "message_update") {
     if (event.assistantMessageEvent.type === "text_delta") {
       send({ v: 1, type: "text_delta", req_id: turn.reqId, delta: event.assistantMessageEvent.delta });
+    } else if (event.assistantMessageEvent.type === "thinking_delta") {
+      send({ v: 1, type: "thinking_delta", req_id: turn.reqId, delta: event.assistantMessageEvent.delta });
     }
     return;
   }

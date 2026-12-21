@@ -30,7 +30,12 @@ const (
 
 // DetectGit 报告 root 是不是一个 Git 工作区。它只看不碰：普通目录不会被建出 .git。
 func DetectGit(root string) (bool, error) {
-	info, err := os.Stat(filepath.Join(root, vcsDir))
+	workspace, err := (Scope{real: root}).openRoot()
+	if err != nil {
+		return false, err
+	}
+	defer workspace.Close()
+	info, err := workspace.Lstat(vcsDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -46,6 +51,19 @@ type FileManifest struct {
 	Path   string `json:"path"`   // 相对根目录，正斜杠
 	SHA256 string `json:"sha256"` // sha256:<64 位小写十六进制>
 	Bytes  int64  `json:"bytes"`
+}
+
+// ReadManifest 读取并校验版本清单原件。
+func ReadManifest(ctx context.Context, db *store.DB, revision *store.Revision) ([]FileManifest, error) {
+	raw, _, err := db.ReadArtifact(ctx, revision.ManifestArtID)
+	if err != nil {
+		return nil, err
+	}
+	var manifest []FileManifest
+	if err := jsonv2.Unmarshal(raw, &manifest); err != nil {
+		return nil, fmt.Errorf("workspace: decode revision manifest: %w", err)
+	}
+	return manifest, nil
 }
 
 // CreateRevision 扫描 project 的根目录，为所有允许访问的文件计算 SHA-256，把完整清单存成 Artifact，
@@ -81,10 +99,16 @@ func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (
 	// 分支与提交号只是展示用的附加信息：.git 读不了就留空并记一条本地日志，不让整次扫描失败。
 	isGit, err := DetectGit(scope.RootPath())
 	if err != nil {
+		if errors.Is(err, ErrRootChanged) {
+			return nil, err
+		}
 		log.Printf("workspace: detect git in %s: %v", scope.RootPath(), err)
 	} else if isGit {
 		branch, commit, err := GitState(scope.RootPath())
 		if err != nil {
+			if errors.Is(err, ErrRootChanged) {
+				return nil, err
+			}
 			log.Printf("workspace: read git state in %s: %v", scope.RootPath(), err)
 		}
 		if branch != "" {

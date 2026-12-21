@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { CircleCheck, Folder, FolderGit2, FolderOpen, RefreshCw } from "lucide-react";
+import { CircleCheck, Code2, Folder, FolderGit2, FolderOpen, RefreshCw, ShieldAlert } from "lucide-react";
 
 import type { Project } from "../../bindings/yuanjian/internal/store";
 import { Button, Chip, Field, PageHeader, SectionCard, Spinner, monoAreaClass, monoFieldClass } from "../components/ui";
+import { redactPath } from "../lib/redact";
+import { useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 
 function toLines(paths: string[] | null): string {
@@ -16,25 +18,33 @@ function fromLines(text: string): string[] {
     .filter((line) => line !== "");
 }
 
-interface ScopeEditorProps {
-  project: Project;
-  onSave: (allowed: string[], denied: string[]) => void;
-}
-
-/** ScopeEditor 编辑允许与禁读的相对路径（每行一条）。外层用 key 让它随项目变化重置。 */
-function ScopeEditor({ project, onSave }: ScopeEditorProps) {
+function ScopeEditor({ project, onSave }: { project: Project; onSave: (allowed: string[], denied: string[]) => void }) {
   const [allowed, setAllowed] = useState(() => toLines(project.AllowedPaths));
   const [denied, setDenied] = useState(() => toLines(project.DeniedPaths));
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <Field label="允许读取的路径" htmlFor="scope-allowed" hint="每行一条相对路径；留空表示整个项目。">
-        <textarea id="scope-allowed" value={allowed} onChange={(event) => setAllowed(event.target.value)} rows={4} spellCheck={false} className={monoAreaClass} />
+        <textarea
+          id="scope-allowed"
+          value={allowed}
+          onChange={(event) => setAllowed(event.target.value)}
+          rows={4}
+          spellCheck={false}
+          className={monoAreaClass}
+        />
       </Field>
       <Field label="禁读的路径" htmlFor="scope-denied" hint="每行一条相对路径。.git 始终禁读，不必填写。">
-        <textarea id="scope-denied" value={denied} onChange={(event) => setDenied(event.target.value)} rows={4} spellCheck={false} className={monoAreaClass} />
+        <textarea
+          id="scope-denied"
+          value={denied}
+          onChange={(event) => setDenied(event.target.value)}
+          rows={4}
+          spellCheck={false}
+          className={monoAreaClass}
+        />
       </Field>
       <div className="md:col-span-2">
-        <Button variant="primary" onClick={() => onSave(fromLines(allowed), fromLines(denied))}>
+        <Button variant="primary" size="small" onClick={() => onSave(fromLines(allowed), fromLines(denied))}>
           <RefreshCw className="size-3.5" aria-hidden="true" />
           保存读取范围并重新扫描
         </Button>
@@ -43,7 +53,7 @@ function ScopeEditor({ project, onSave }: ScopeEditorProps) {
   );
 }
 
-/** ProjectsView 打开文件夹、切换最近项目，并维护读取范围。 */
+/** ProjectsView 打开文件夹、切换最近项目，并维护读取范围与快速启动模式入口。 */
 export function ProjectsView() {
   const project = useWorkspaceStore((store) => store.project);
   const revision = useWorkspaceStore((store) => store.revision);
@@ -54,27 +64,40 @@ export function ProjectsView() {
   const openPath = useWorkspaceStore((store) => store.openPath);
   const refreshRevision = useWorkspaceStore((store) => store.refreshRevision);
   const updateScope = useWorkspaceStore((store) => store.updateScope);
+  const setNav = useWorkspaceStore((store) => store.setNav);
+  const privacyMode = useLayoutStore((store) => store.privacyMode);
   const [path, setPath] = useState("");
   const locked = revision === null ? "" : new Date(revision.CreatedAt).toLocaleString("zh-CN", { hour12: false });
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex max-w-3xl flex-col gap-6 px-8 py-8">
+      <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-7">
         <PageHeader
-          title="项目"
-          description="打开一个本地文件夹或 Git 仓库。源鉴只读扫描并锁定一份文件版本清单：不会在普通文件夹里创建 .git，也不修改任何项目文件。"
+          title="项目与工作区"
+          description="打开本地文件夹或 Git 仓库，按需浏览文件。锁定版本时才生成文件清单。"
         />
 
-        <section aria-label="打开项目" className="rounded-xl border border-line bg-card p-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button variant="primary" disabled={busy} onClick={() => void openFolder()}>
-              <FolderOpen className="size-4" aria-hidden="true" />
+        <section aria-label="打开项目" className="prism-surface rounded-[12px] border border-line p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="small" disabled={busy} onClick={() => void openFolder()}>
+              <FolderOpen className="size-3.5" aria-hidden="true" />
               打开文件夹
             </Button>
-            <span className="text-[13px] text-fg-subtle">也可以直接粘贴文件夹路径</span>
+            {project !== null && (
+              <>
+                <Button variant="secondary" size="small" onClick={() => setNav("coding")}>
+                  <Code2 className="size-3.5" aria-hidden="true" />
+                  进入编码工作台
+                </Button>
+                <Button variant="secondary" size="small" onClick={() => setNav("audit")}>
+                  <ShieldAlert className="size-3.5" aria-hidden="true" />
+                  进入安全审计
+                </Button>
+              </>
+            )}
           </div>
           <form
-            className="mt-4 flex gap-2"
+            className="mt-3 flex gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               void openPath(path);
@@ -88,14 +111,14 @@ export function ProjectsView() {
               spellCheck={false}
               className={monoFieldClass}
             />
-            <Button type="submit" disabled={busy || path.trim() === ""}>
+            <Button type="submit" size="small" className="h-8 px-3" disabled={busy || path.trim() === ""}>
               打开
             </Button>
           </form>
           {busy && (
-            <p role="status" className="mt-3 flex items-center gap-1.5 text-[13px] text-fg-subtle">
+            <p role="status" className="mt-2.5 flex items-center gap-1.5 text-xs text-fg-subtle">
               <Spinner />
-              正在扫描文件清单，请稍候…
+              正在处理项目，请稍候…
             </p>
           )}
         </section>
@@ -104,21 +127,25 @@ export function ProjectsView() {
           <>
             <SectionCard
               title="当前项目"
-              description="重新扫描会按当前读取范围锁定一份新的文件版本，之后的对话都读这一版。"
+              description="文件树和预览按需读取。手动锁定版本或首次发送对话时生成文件清单。"
               actions={
-                <Button disabled={busy} onClick={() => void refreshRevision()}>
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
-                  重新扫描版本
+                <Button size="small" disabled={busy} onClick={() => void refreshRevision()}>
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  {revision === null ? "锁定版本" : "重新扫描"}
                 </Button>
               }
             >
-              <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
+              <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
                 <dt className="text-fg-subtle">根目录</dt>
-                <dd className="truncate font-mono text-fg">{project.RootPath}</dd>
+                <dd className="truncate font-mono text-xs text-fg">{redactPath(project.RootPath, privacyMode)}</dd>
                 <dt className="text-fg-subtle">类型</dt>
                 <dd className="text-fg">{project.IsGitRepo ? "Git 仓库" : "普通文件夹"}</dd>
-                <dt className="text-fg-subtle">版本</dt>
-                <dd className="text-fg">已锁定 {fileCount} 个可读文件 · {locked}</dd>
+                <dt className="text-fg-subtle">版本锁定</dt>
+                <dd className="num text-xs text-fg">
+                  {locked === "" ? "尚未锁定版本" : locked}
+                </dd>
+                <dt className="text-fg-subtle">已浏览</dt>
+                <dd className="num text-xs text-fg">{fileCount} 个文件</dd>
               </dl>
             </SectionCard>
 
@@ -132,11 +159,11 @@ export function ProjectsView() {
           </>
         )}
 
-        <SectionCard title="最近项目" description="重新打开会核对目录是否还在，并扫描出一份新的文件版本。">
+        <SectionCard title="最近项目" description="打开已有工作区，按需读取目录和文件。">
           {recent.length === 0 ? (
             <p className="text-[13px] text-fg-subtle">还没有登记过项目。</p>
           ) : (
-            <ul className="-mx-2 flex flex-col gap-1">
+            <ul className="divide-y divide-line">
               {recent.map((item) => {
                 const current = item.ProjectID === project?.ProjectID;
                 const ItemIcon = item.IsGitRepo ? FolderGit2 : Folder;
@@ -146,20 +173,22 @@ export function ProjectsView() {
                       type="button"
                       disabled={busy}
                       onClick={() => void openPath(item.RootPath)}
-                      className="flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-2 text-left transition-colors duration-150 hover:border-line hover:bg-card disabled:opacity-50 motion-reduce:transition-none"
+                      className="flex w-full items-center gap-3 px-1 py-2 text-left transition-colors hover:bg-hover disabled:opacity-50"
                     >
                       <ItemIcon className="size-4 shrink-0 text-fg-subtle" aria-hidden="true" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-medium text-fg">{item.Name}</span>
-                        <span className="block truncate font-mono text-[11px] text-fg-faint">{item.RootPath}</span>
+                        <span className="block truncate font-mono text-[11px] text-fg-faint">
+                          {redactPath(item.RootPath, privacyMode)}
+                        </span>
                       </span>
                       {current ? (
                         <Chip tone="ok">
                           <CircleCheck className="size-3" aria-hidden="true" />
-                          当前项目
+                          当前
                         </Chip>
                       ) : (
-                        <Chip>{item.IsGitRepo ? "Git 仓库" : "普通文件夹"}</Chip>
+                        <Chip>{item.IsGitRepo ? "Git" : "目录"}</Chip>
                       )}
                     </button>
                   </li>

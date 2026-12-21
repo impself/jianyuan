@@ -101,12 +101,17 @@ func ListAllowedDir(s Scope, requested string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, entry := range entries {
+		kind := entry.Type()
+		symlink := kind&fs.ModeSymlink != 0
+		if !entry.IsDir() && !kind.IsRegular() && !symlink {
+			continue
+		}
 		name := entry.Name()
 		child := path.Join(prefix, name)
 		if s.check(child, entry.IsDir()) != nil {
 			continue
 		}
-		out = append(out, Entry{Name: name, IsDir: entry.IsDir(), Symlink: entry.Type()&fs.ModeSymlink != 0})
+		out = append(out, Entry{Name: name, IsDir: entry.IsDir(), Symlink: symlink})
 	}
 	return out, nil
 }
@@ -118,56 +123,10 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 	if startLine < 0 || endLine < 0 || (endLine > 0 && endLine < startLine) {
 		return "", false, fmt.Errorf("workspace: invalid line range [%d, %d]", startLine, endLine)
 	}
-	root, err := s.openRoot()
+	data, err := ReadAllowedFile(s, requested, maxFileBytes)
 	if err != nil {
 		return "", false, err
 	}
-	defer root.Close()
-	resolved, err := ResolveSafePath(s, requested)
-	if err != nil {
-		return "", false, err
-	}
-	rel, err := relativePath(s.real, resolved)
-	if err != nil {
-		return "", false, err
-	}
-	file, err := root.Open(filepath.FromSlash(rel))
-	if err != nil {
-		return "", false, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", false, err
-	}
-	// 先说明“这不是文件”，再谈版本清单：目录本来就不在清单里，报成版本不一致会误导模型去刷新版本。
-	if !info.Mode().IsRegular() {
-		return "", false, ErrNotRegularFile
-	}
-	expected, exists := s.files[rel]
-	if s.files != nil && !exists {
-		return "", false, ErrRevisionMismatch
-	}
-	if info.Size() > maxFileBytes {
-		return "", false, ErrTooLarge
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
-	if err != nil {
-		return "", false, err
-	}
-	if len(data) > maxFileBytes {
-		return "", false, ErrTooLarge
-	}
-	if exists {
-		sum := sha256.Sum256(data)
-		if expected != digestPrefix+hex.EncodeToString(sum[:]) {
-			return "", false, ErrRevisionMismatch
-		}
-	}
-	if bytes.IndexByte(data, 0) >= 0 {
-		return "", false, fmt.Errorf("%w: %s", ErrBinaryFile, requested)
-	}
-
 	var b strings.Builder
 	lineNo := 0
 	for line := range strings.Lines(string(data)) {
@@ -186,6 +145,60 @@ func ReadAllowedSlice(s Scope, requested string, startLine, endLine int) (conten
 		b.WriteByte('\n')
 	}
 	return b.String(), false, nil
+}
+
+// ReadAllowedFile 保留原始字节和换行，并按调用方的上限完整读取一个允许访问的文本文件。
+func ReadAllowedFile(s Scope, requested string, limit int64) ([]byte, error) {
+	root, err := s.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	resolved, err := ResolveSafePath(s, requested)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := relativePath(s.real, resolved)
+	if err != nil {
+		return nil, err
+	}
+	file, err := root.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// 先说明“这不是文件”，再谈版本清单：目录本来就不在清单里，报成版本不一致会误导模型去刷新版本。
+	if !info.Mode().IsRegular() {
+		return nil, ErrNotRegularFile
+	}
+	expected, exists := s.files[rel]
+	if s.files != nil && !exists {
+		return nil, ErrRevisionMismatch
+	}
+	if info.Size() > limit {
+		return nil, ErrTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, ErrTooLarge
+	}
+	if exists {
+		sum := sha256.Sum256(data)
+		if expected != digestPrefix+hex.EncodeToString(sum[:]) {
+			return nil, ErrRevisionMismatch
+		}
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, fmt.Errorf("%w: %s", ErrBinaryFile, requested)
+	}
+	return data, nil
 }
 
 // relativePath 返回 p 相对于 base 的路径（slash 分隔）。p 不在 base 之下时返回 ErrPathDenied。

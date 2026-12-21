@@ -1,40 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { basename, buildTree } from "../src/lib/fileTree.ts";
+import { basename, directoryNodes } from "../src/lib/fileTree.ts";
 
-test("buildTree 把扁平路径拼成目录树，目录在前、同类按名称排序", () => {
-  assert.deepEqual(buildTree(["src/b.ts", "docs/readme.md", "src/a.ts"]), [
-    {
-      name: "docs",
-      path: "docs",
-      isFile: false,
-      children: [{ name: "readme.md", path: "docs/readme.md", isFile: true, children: [] }],
-    },
-    {
-      name: "src",
-      path: "src",
-      isFile: false,
-      children: [
-        { name: "a.ts", path: "src/a.ts", isFile: true, children: [] },
-        { name: "b.ts", path: "src/b.ts", isFile: true, children: [] },
-      ],
-    },
+test("目录条目只包含当前一级，目录在前、同类按名称排序", () => {
+  assert.deepEqual(directoryNodes("src", [
+    { name: "b.ts", is_dir: false },
+    { name: "a.ts", is_dir: false },
+    { name: "util", is_dir: true },
+  ]), [
+    { name: "util", path: "src/util", isDirectory: true },
+    { name: "a.ts", path: "src/a.ts", isDirectory: false },
+    { name: "b.ts", path: "src/b.ts", isDirectory: false },
   ]);
 });
 
-test("buildTree 让同名但类型不同的条目各占一个节点", () => {
-  const tree = buildTree(["api", "api/handler.ts"]);
-  assert.deepEqual(
-    tree.map((node) => [node.name, node.isFile]),
-    [
-      ["api", false],
-      ["api", true],
-    ],
-  );
+test("根目录的文件相对项目根路径，空目录返回空数组", () => {
+  assert.deepEqual(directoryNodes(".", [{ name: "main.go", is_dir: false }]),
+    [{ name: "main.go", path: "main.go", isDirectory: false }]);
+  assert.deepEqual(directoryNodes(".", []), []);
 });
 
-test("buildTree 对空清单返回空数组", () => {
-  assert.deepEqual(buildTree([]), []);
+test("拒绝目录响应中的跨层名称与错误类型", () => {
+  for (const name of ["..", "src/file.go", "src\\file.go", ""]) {
+    assert.throws(() => directoryNodes(".", [{ name, is_dir: true }]), /无效的目录条目/);
+  }
+  assert.throws(() => directoryNodes(".", [{ name: "file.go", is_dir: 0 }]), /无效的目录条目/);
 });
 
 test("basename 取最后一段：顶层文件、嵌套文件与没有目录的路径", () => {

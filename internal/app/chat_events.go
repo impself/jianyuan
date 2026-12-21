@@ -52,6 +52,8 @@ func (j *toolJournal) observeRunner(emit func(chatEvent)) piworker.EventSink {
 		switch ev.Type {
 		case piworker.EventTextDelta:
 			emit(chatEvent{"text_delta", ev.Delta})
+		case piworker.EventThinkingDelta:
+			emit(chatEvent{"thinking_delta", ev.Delta})
 		case piworker.EventToolCall:
 			if ev.ToolCall != nil {
 				emit(chatEvent{"tool_call", j.called(ev.ToolCall).encodeCall()})

@@ -21,7 +21,7 @@ import (
 	"yuanjian/internal/store"
 )
 
-const maxChatSteps = 6
+const maxChatSteps = 40
 
 type chatOutcome struct {
 	result *piworker.TurnResult
@@ -32,7 +32,7 @@ type chatOutcome struct {
 type chatEvent struct{ kind, text string }
 
 // execute 跑完一轮提问：读出锁定版本的文件清单，向代理登记本次运行，启动 runner 并发送输入。
-// 模型能用的只有 chat_tools.go 里的只读工具；它的模型请求只能经代理发出。
+// 工具只读，模型请求只能经代理发出。
 // 结束后 runner 一定被关闭：关闭时的异常与提问本身的错误分开报告。
 func (s *ChatService) execute(ctx context.Context, task *store.Task, session *store.Session, model ModelConfig,
 	base *url.URL, text string, emit func(chatEvent)) chatOutcome {
@@ -51,6 +51,12 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 
 	// 工具调用与结果分头到达：由 journal 对上号并补齐摘要，界面才看得到每次调用读了什么、为什么被拒。
 	journal := newToolJournal()
+	allowedTools := []string{"read_file", "list_dir"}
+	handler := s.workspaceTools(task.ProjectID, files)
+	if s.runtime.StaticGraphTools {
+		allowedTools = append(allowedTools, graphToolNames[:]...)
+		handler = s.withGraphTools(ctx, task, handler)
+	}
 
 	worker, err := piworker.Spawn(ctx, piworker.SpawnConfig{
 		NodePath: s.runtime.NodePath, RunnerPath: s.runtime.RunnerPath,
@@ -58,8 +64,8 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 		ProjectID: session.ProjectID, SessionID: session.SessionID, Role: session.Role,
 		Model: model.Model, API: model.API, ProxyURL: proxyURL + strings.TrimRight(base.EscapedPath(), "/"), RunToken: token,
 		SystemPrompt: "Help the user understand the project. Only read files using the provided read-only tools.",
-		AllowedTools: []string{"read_file", "list_dir"},
-	}, s.db, journal.observeTools(s.workspaceTools(task.ProjectID, files)), journal.observeRunner(emit))
+		AllowedTools: allowedTools,
+	}, s.db, journal.observeTools(handler), journal.observeRunner(emit))
 	if err != nil {
 		return chatOutcome{err: err, code: "runner_start_failed"}
 	}

@@ -9,6 +9,43 @@ import type { ToolCallFrame, ToolResultFrame } from "./protocol.js";
 
 const cancelled = (callId: string): ToolResultFrame => ({ v: 1, type: "tool_result", call_id: callId, ok: false, content: "Tool call cancelled" });
 
+const graphTraversal = Type.Object({
+  symbol_ref: Type.String({ minLength: 1, description: "Exact symbol_ref returned by find_symbol." }),
+  max_depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 8, description: "Maximum number of call hops. Defaults to 1." })),
+}, { additionalProperties: false });
+
+const workspaceTools = new Map([
+  ["read_file", {
+    description: "Read a text file in the selected project. Optionally restrict the inclusive line range.",
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, description: "File path relative to the selected project root." }),
+      start_line: Type.Optional(Type.Integer({ minimum: 0, description: "First line, starting at 1. Omit or use 0 to start at the beginning." })),
+      end_line: Type.Optional(Type.Integer({ minimum: 0, description: "Last line, inclusive. Omit or use 0 to read to the end." })),
+    }, { additionalProperties: false }),
+  }],
+  ["list_dir", {
+    description: "List accessible entries in a directory in the selected project.",
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, description: "Directory path relative to the selected project root. Use . for the root." }),
+    }, { additionalProperties: false }),
+  }],
+  ["get_callers", {
+    description: "Trace incoming static call edges in the current project revision. Confidence describes the static evidence; dynamic calls may be missing.",
+    parameters: graphTraversal,
+  }],
+  ["get_callees", {
+    description: "Trace outgoing static call edges in the current project revision. Confidence describes the static evidence; dynamic calls may be missing.",
+    parameters: graphTraversal,
+  }],
+  ["find_symbol", {
+    description: "Search the current project revision for symbols by name or reference. Static reachability is evidence for navigation and never authorizes code deletion.",
+    parameters: Type.Object({
+      query: Type.String({ minLength: 1, description: "Case-insensitive symbol name or reference substring." }),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum results. Defaults to 25." })),
+    }, { additionalProperties: false }),
+  }],
+] satisfies [string, Pick<ToolDefinition, "description" | "parameters">][]);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -27,8 +64,10 @@ export class ProxyToolBridge {
     return names.map((name) => ({
       name,
       label: name,
-      description: `Yuanjian proxy tool "${name}". The host validates and executes the call.`,
-      parameters: Type.Object({}, { additionalProperties: true }),
+      ...(workspaceTools.get(name) ?? {
+        description: `Yuanjian proxy tool "${name}". The host validates and executes the call.`,
+        parameters: Type.Object({}, { additionalProperties: true }),
+      }),
       execute: (toolCallId, args, signal) => this.invoke(name, toolCallId, args, signal),
     }));
   }

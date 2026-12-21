@@ -1,5 +1,4 @@
-// 模型能对项目做的全部事情：只读的 read_file 与 list_dir，以及把拒绝原因收敛成稳定代码。
-// 这是安全边界：两个工具都只经 workspace 包的规则读取，范围校验与版本核对没有第二条路。
+// read_file 与 list_dir 统一经 workspace 读取，并将拒绝原因转换为稳定代码。
 
 package app
 
@@ -25,6 +24,10 @@ func (s *ChatService) workspaceTools(projectID string, files map[string]string) 
 	return func(ctx context.Context, tool string, raw json.RawMessage) (string, error) {
 		var args toolArgs
 		if err := jsonv2.Unmarshal(raw, &args, jsonv2.RejectUnknownMembers(true)); err != nil {
+			return "", errBadToolArguments
+		}
+		if args.Path == "" || args.StartLine < 0 || args.EndLine < 0 || (args.EndLine > 0 && args.EndLine < args.StartLine) ||
+			(tool == "list_dir" && (args.StartLine != 0 || args.EndLine != 0)) {
 			return "", errBadToolArguments
 		}
 		project, err := s.db.GetProject(ctx, projectID)
@@ -71,7 +74,7 @@ func (r *toolRefusal) Error() string { return r.cause.Error() }
 func (r *toolRefusal) Unwrap() error { return r.cause }
 
 var (
-	errBadToolArguments = &toolRefusal{code: "bad_arguments", cause: errors.New("app: expected path and optional start_line and end_line")}
+	errBadToolArguments = &toolRefusal{code: "bad_arguments", cause: errors.New("app: expected a path; read_file also accepts optional start_line and end_line")}
 	errToolUnavailable  = &toolRefusal{code: "unavailable", cause: errors.New("app: workspace is unavailable")}
 )
 

@@ -57,6 +57,24 @@ func (s Scope) openRoot() (*os.Root, error) {
 	return root, nil
 }
 
+func checkGitFile(root *os.Root, file *os.File, name string) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return ErrNotRegularFile
+	}
+	actual, err := pathByHandle(syscall.Handle(file.Fd()))
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(actual, filepath.Join(root.Name(), name)) {
+		return ErrPathDenied
+	}
+	return nil
+}
+
 func pathByHandle(handle syscall.Handle) (string, error) {
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {

@@ -53,13 +53,14 @@ export type ClientFrame = InitFrame | PromptFrame | ToolResultFrame | CancelFram
 
 export type ReadyFrame = { v: 1; type: "ready"; sdk_version: string; pid: number };
 export type TextDeltaFrame = { v: 1; type: "text_delta"; req_id: string; delta: string };
+export type ThinkingDeltaFrame = { v: 1; type: "thinking_delta"; req_id: string; delta: string };
 export type ToolCallFrame = { v: 1; type: "tool_call"; req_id: string; call_id: string; tool: string; args: Record<string, unknown> };
 export type Usage = { input_tokens: number; cached_tokens: number; output_tokens: number };
 export type TurnStopReason = "end_turn" | "max_tokens" | "max_turns" | "cancelled" | "error";
 export type TurnEndFrame = { v: 1; type: "turn_end"; req_id: string; stop_reason: TurnStopReason; usage: Usage };
 export type ErrorFrame = { v: 1; type: "error"; req_id: string | null; code: ErrorCode; message: string };
 
-export type ServerFrame = ReadyFrame | TextDeltaFrame | ToolCallFrame | TurnEndFrame | ErrorFrame;
+export type ServerFrame = ReadyFrame | TextDeltaFrame | ThinkingDeltaFrame | ToolCallFrame | TurnEndFrame | ErrorFrame;
 
 export type ErrorCode =
   | "INVALID_JSON"

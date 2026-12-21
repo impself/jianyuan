@@ -5,15 +5,16 @@ import { join } from "./ui";
 
 interface Glyph {
   icon: ComponentType<{ className?: string }>;
-  /** color 是按扩展名给的类型色：一眼能分出源码、配置与文档。 */
+  /** 克制的语义色调：代码用主信号色，配置与文档保持中性灰阶，确保双主题均清晰。 */
   color: string;
 }
 
-const source = (color: string): Glyph => ({ icon: FileCode, color });
-const script: Glyph = { icon: Braces, color: "text-yellow-400" };
+const code: Glyph = { icon: FileCode, color: "text-accent" };
+const script: Glyph = { icon: Braces, color: "text-accent" };
+const markup: Glyph = { icon: FileCode, color: "text-warn" };
 const config: Glyph = { icon: FileCog, color: "text-fg-subtle" };
 const document: Glyph = { icon: FileText, color: "text-fg-subtle" };
-const image: Glyph = { icon: File, color: "text-violet-400" };
+const plain: Glyph = { icon: File, color: "text-fg-faint" };
 
 const glyphs: Record<string, Glyph> = {
   ts: script,
@@ -22,32 +23,30 @@ const glyphs: Record<string, Glyph> = {
   jsx: script,
   mjs: script,
   cjs: script,
-  json: { icon: Braces, color: "text-yellow-300" },
-  go: source("text-sky-300"),
-  py: source("text-green-400"),
-  rs: source("text-orange-400"),
-  java: source("text-orange-300"),
-  c: source("text-blue-400"),
-  h: source("text-blue-400"),
-  cpp: source("text-blue-400"),
-  sh: source("text-green-300"),
-  html: source("text-amber-400"),
-  css: source("text-amber-400"),
-  scss: source("text-pink-400"),
-  vue: source("text-emerald-400"),
+  json: config,
+  go: code,
+  py: code,
+  rs: code,
+  java: code,
+  c: code,
+  h: code,
+  cpp: code,
+  sh: code,
+  html: markup,
+  css: markup,
+  scss: markup,
+  vue: code,
   yml: config,
   yaml: config,
   toml: config,
   ini: config,
   md: document,
   txt: document,
-  svg: image,
-  png: image,
+  svg: plain,
+  png: plain,
 };
 
-const plain: Glyph = { icon: File, color: "text-fg-faint" };
-
-/** FileGlyph 按扩展名给文件配一个带类型色的小图标；不认识的扩展名用普通文件图标。 */
+/** FileGlyph 按扩展名给文件配一个克制的单色/双色类型图标。 */
 export function FileGlyph({ path, className }: { path: string; className?: string }) {
   const glyph = glyphs[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? plain;
   return <glyph.icon className={join(className, glyph.color)} aria-hidden="true" />;

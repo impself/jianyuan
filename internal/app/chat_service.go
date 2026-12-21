@@ -28,7 +28,10 @@ const (
 	kindAuditChat  = "audit_business"
 )
 
-type ChatRuntime struct{ NodePath, RunnerPath, DataDir string }
+type ChatRuntime struct {
+	NodePath, RunnerPath, DataDir string
+	StaticGraphTools              bool
+}
 
 type ModelConfig struct{ Provider, BaseURL, Model, API string }
 

@@ -3,10 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
-	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"yuanjian/internal/store"
@@ -23,6 +22,16 @@ func (s *ProjectService) OpenProject(ctx context.Context, rootPath string) (*sto
 		return nil, err
 	}
 	root := scope.RootPath()
+	if selected := filepath.Clean(rootPath); selected != root {
+		var registered bool
+		if err := s.db.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE root_path = ?)`, selected).
+			Scan(&registered); err != nil {
+			return nil, err
+		}
+		if registered {
+			return nil, workspace.ErrRootChanged
+		}
+	}
 	isGit, err := workspace.DetectGit(root)
 	if err != nil {
 		return nil, err
@@ -42,14 +51,7 @@ func (s *ProjectService) OpenProject(ctx context.Context, rootPath string) (*sto
 	}); err != nil {
 		return nil, err
 	}
-	project, err = s.db.GetProject(ctx, project.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := workspace.CreateRevision(ctx, s.db, project); err != nil {
-		return nil, err
-	}
-	return project, nil
+	return s.db.GetProject(ctx, project.ProjectID)
 }
 
 func (s *ProjectService) ListRecent(ctx context.Context) ([]*store.Project, error) {
@@ -76,32 +78,37 @@ func (s *ProjectService) RefreshRevision(ctx context.Context, projectID string) 
 	return workspace.CreateRevision(ctx, s.db, project)
 }
 
-// CurrentRevision 返回项目最近一次锁定的版本快照；还没有快照时返回 store.ErrNotFound。
+// CurrentRevision 返回已锁定的版本；新项目尚未锁定版本时返回 nil。
 func (s *ProjectService) CurrentRevision(ctx context.Context, projectID string) (*store.Revision, error) {
-	return s.db.LatestRevision(ctx, projectID)
-}
-
-// ListFiles 返回最近一次版本快照里允许访问的全部文件路径（相对根目录，正斜杠）。
-// 禁读路径与符号链接本来就不在清单里，界面据此展示文件树。
-func (s *ProjectService) ListFiles(ctx context.Context, projectID string) ([]string, error) {
-	manifest, err := s.latestManifest(ctx, projectID)
-	if err != nil {
+	if _, err := s.projectScope(ctx, projectID); err != nil {
 		return nil, err
 	}
-	paths := make([]string, 0, len(manifest))
-	for _, file := range manifest {
-		paths = append(paths, file.Path)
-	}
-	return paths, nil
-}
-
-// latestManifest 读取项目最近一次版本快照的文件清单。
-func (s *ProjectService) latestManifest(ctx context.Context, projectID string) ([]workspace.FileManifest, error) {
 	revision, err := s.db.LatestRevision(ctx, projectID)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	return readManifest(ctx, s.db, revision.RevisionID)
+	return revision, err
+}
+
+func (s *ProjectService) projectScope(ctx context.Context, projectID string) (workspace.Scope, error) {
+	project, err := s.db.GetProject(ctx, projectID)
+	if err != nil {
+		return workspace.Scope{}, err
+	}
+	return workspace.ScopeOf(project)
+}
+
+// ListDirectory 只枚举请求目录的一级条目，不读取文件内容。
+func (s *ProjectService) ListDirectory(ctx context.Context, projectID, path string) ([]workspace.Entry, error) {
+	scope, err := s.projectScope(ctx, projectID)
+	if err != nil {
+		return nil, refuseTool(err)
+	}
+	entries, err := workspace.ListAllowedDir(scope, path)
+	if err != nil {
+		return nil, refuseTool(err)
+	}
+	return slices.DeleteFunc(entries, func(entry workspace.Entry) bool { return entry.Symlink }), nil
 }
 
 // FileContent 是一次只读预览的结果。Code 非空表示读取被工作区规则拒绝（与模型工具相同的稳定代码），此时 Content 为空。
@@ -112,48 +119,26 @@ type FileContent struct {
 	Code      string `json:"code"`
 }
 
-// ReadFile 供界面只读预览一个文件：范围校验与版本核对和模型的 read_file 完全一致。
-// 被拒绝不算错误，而是带着稳定代码的结果，界面据此给出中文原因。
+// ReadFile 预览磁盘上的当前文件；模型工具另行核对锁定版本的内容摘要。
 func (s *ProjectService) ReadFile(ctx context.Context, projectID, path string) (*FileContent, error) {
-	project, err := s.db.GetProject(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	manifest, err := s.latestManifest(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	scope, err := workspace.ScopeOf(project)
+	scope, err := s.projectScope(ctx, projectID)
 	if err != nil {
 		return &FileContent{Path: path, Code: refuseTool(err).code}, nil
 	}
-	content, truncated, err := workspace.ReadAllowedSlice(scope.WithRevisionFiles(digestsOf(manifest)), path, 0, 0)
+	content, truncated, err := workspace.ReadAllowedSlice(scope, path, 0, 0)
 	if err != nil {
 		return &FileContent{Path: path, Code: refuseTool(err).code}, nil
 	}
 	return &FileContent{Path: path, Content: content, Truncated: truncated}, nil
 }
 
-// readManifest 读取一个版本快照的完整文件清单。
-func readManifest(ctx context.Context, db *store.DB, revisionID string) ([]workspace.FileManifest, error) {
+// revisionFiles 读取一个版本快照的清单并整理成“相对路径 → 摘要”，读取时据此核对文件与锁定的版本一致。
+func revisionFiles(ctx context.Context, db *store.DB, revisionID string) (map[string]string, error) {
 	revision, err := db.GetRevision(ctx, revisionID)
 	if err != nil {
 		return nil, err
 	}
-	raw, _, err := db.ReadArtifact(ctx, revision.ManifestArtID)
-	if err != nil {
-		return nil, err
-	}
-	var manifest []workspace.FileManifest
-	if err := jsonv2.Unmarshal(raw, &manifest); err != nil {
-		return nil, fmt.Errorf("app: decode revision manifest: %w", err)
-	}
-	return manifest, nil
-}
-
-// revisionFiles 读取一个版本快照的清单并整理成“相对路径 → 摘要”，读取时据此核对文件与锁定的版本一致。
-func revisionFiles(ctx context.Context, db *store.DB, revisionID string) (map[string]string, error) {
-	manifest, err := readManifest(ctx, db, revisionID)
+	manifest, err := workspace.ReadManifest(ctx, db, revision)
 	if err != nil {
 		return nil, err
 	}

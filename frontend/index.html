@@ -1,12 +1,34 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark" data-palette="obsidian">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#171717" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0e0e11" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>源鉴 Yuanjian</title>
+    <script>
+      (() => {
+        try {
+          const valid = ["obsidian", "warm", "crystal", "alabaster"];
+          const saved = localStorage.getItem("yuanjian:palette");
+          const pref = localStorage.getItem("yuanjian:theme");
+          const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          const palette = valid.includes(saved) ? saved : (pref === "light" || (!pref && !systemDark) ? "crystal" : "obsidian");
+          const dark = palette === "obsidian" || palette === "warm";
+          document.documentElement.dataset.palette = palette;
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            const colors = { obsidian: "#0e0e11", warm: "#171412", crystal: "#f4f7fb", alabaster: "#faf7f2" };
+            meta.setAttribute("content", colors[palette]);
+          }
+        } catch {
+          document.documentElement.dataset.palette = "obsidian";
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

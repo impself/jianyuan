@@ -7,14 +7,25 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "build": "tsc --noEmit && vite build",
-    "test": "npm run typecheck && node --test test/errors.test.ts test/events.test.ts test/fileTree.test.ts test/follow.test.ts test/format.test.ts test/markdown.test.ts test/mention.test.ts test/turns.test.ts",
+    "test": "npm run typecheck && node --test test/draftJournal.test.ts test/errors.test.ts test/events.test.ts test/fileTree.test.ts test/follow.test.ts test/format.test.ts test/markdown.test.ts test/mention.test.ts test/redact.test.ts test/slash.test.ts test/toolGroups.test.ts test/turns.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@wailsio/runtime": "3.1.0",
+    "cmdk": "^1.1.1",
+    "framer-motion": "^15.0.3",
     "lucide-react": "^1.94.0",
+    "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "10.1.0",
+    "react-resizable-panels": "^4.27.5",
+    "remark-gfm": "4.0.1",
+    "shiki": "^4.7.0",
+    "sonner": "^2.0.8",
+    "use-stick-to-bottom": "^1.1.6",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

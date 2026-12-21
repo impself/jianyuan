@@ -115,13 +115,14 @@ type ToolCall struct {
 type EventType string
 
 const (
-	EventReady      EventType = "ready"
-	EventTextDelta  EventType = "text_delta"
-	EventToolCall   EventType = "tool_call"
-	EventToolResult EventType = "tool_result" // Go 自己产生：一次工具调用的最终去向
-	EventTurnEnd    EventType = "turn_end"
-	EventError      EventType = "error"
-	EventExit       EventType = "exit" // 进程已退出，一定是最后一个帧衍生事件
+	EventReady         EventType = "ready"
+	EventTextDelta     EventType = "text_delta"
+	EventThinkingDelta EventType = "thinking_delta"
+	EventToolCall      EventType = "tool_call"
+	EventToolResult    EventType = "tool_result" // Go 自己产生：一次工具调用的最终去向
+	EventTurnEnd       EventType = "turn_end"
+	EventError         EventType = "error"
+	EventExit          EventType = "exit" // 进程已退出，一定是最后一个帧衍生事件
 )
 
 // RunnerEvent 是一次值得上报的状态变化；字段按 Type 取用，其余保持零值。

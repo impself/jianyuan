@@ -1,26 +1,26 @@
 import type { ButtonHTMLAttributes, ComponentType, ReactNode } from "react";
 import { AlertTriangle, CircleCheck, Info, Loader2 } from "lucide-react";
 
-/** join 把非空的类名片段拼起来，免得为了拼类名再引一个依赖。 */
+/** join 把非空的类名片段拼起来，避免无意义依赖。 */
 export function join(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
 }
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "warn";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "warn" | "danger";
 type ButtonSize = "default" | "small" | "icon";
 
-// 尺寸和外观只通过 variant、size 选择：同一个属性写两个类时，生效的取决于样式表顺序而不是书写顺序，
-// 在调用处用类名覆盖基础样式很容易被悄悄盖掉。
 const buttonVariants: Record<ButtonVariant, string> = {
-  primary: "bg-primary font-medium text-primary-fg hover:bg-white",
-  secondary: "border border-line bg-card text-fg hover:bg-raise",
+  primary:
+    "bg-accent font-medium text-accent-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_10px_-3px_var(--prism-accent)] hover:bg-accent-hover",
+  secondary:
+    "border border-line-strong bg-pill text-fg shadow-[var(--prism-specular)] hover:bg-hover",
   ghost: "text-fg-subtle hover:bg-hover hover:text-fg",
-  // warn 是“进行中可以打断”的停止按钮：黄底在一片中性灰里一眼能看到。
-  warn: "bg-yellow-500 text-neutral-950 hover:bg-yellow-400",
+  warn: "border border-warn/35 bg-warn-soft font-medium text-warn hover:bg-warn/20",
+  danger: "border border-bad/35 bg-bad-soft font-medium text-bad hover:bg-bad/20",
 };
 
 const buttonSizes: Record<ButtonSize, string> = {
-  default: "h-8 px-3 text-[13px]",
+  default: "h-8 px-3.5 text-[13px]",
   small: "h-7 px-2.5 text-xs",
   icon: "size-7 justify-center",
 };
@@ -35,7 +35,7 @@ export function Button({ variant = "secondary", size = "default", className, typ
     <button
       type={type}
       className={join(
-        "inline-flex shrink-0 items-center gap-1.5 rounded-md transition-colors duration-150 motion-reduce:transition-none",
+        "inline-flex shrink-0 items-center gap-1.5 rounded-[8px] transition-all duration-150 motion-reduce:transition-none",
         "disabled:cursor-not-allowed disabled:opacity-40",
         buttonVariants[variant],
         buttonSizes[size],
@@ -46,15 +46,12 @@ export function Button({ variant = "secondary", size = "default", className, typ
   );
 }
 
-// 输入控件的共同外观：不含内边距和字号，调用处需要不同的内边距时以它为底自己组合。
 export const fieldLook =
-  "w-full rounded-md border border-line bg-card text-fg outline-none transition-colors duration-150 motion-reduce:transition-none placeholder:text-fg-faint hover:border-hover focus:border-fg-faint disabled:cursor-not-allowed disabled:opacity-40";
+  "w-full rounded-[8px] border border-line bg-pill text-fg outline-none transition-colors duration-150 motion-reduce:transition-none placeholder:text-fg-ghost hover:border-line-strong focus:border-accent-border focus:bg-card disabled:cursor-not-allowed disabled:opacity-40";
 
-// 这几组是完整的输入控件样式；用了它们就不要再追加 padding 或 text-* 类，否则谁生效取决于样式表顺序。
-export const fieldClass = join(fieldLook, "h-8 px-2.5 text-[13px]");
-export const monoFieldClass = join(fieldLook, "h-8 px-2.5 font-mono text-xs leading-5");
-/** monoAreaClass 是多行的等宽文本域（每行一条路径）。高度由 rows 决定。 */
-export const monoAreaClass = join(fieldLook, "py-2 font-mono text-xs leading-5");
+export const fieldClass = join(fieldLook, "h-9 px-3 text-[13px]");
+export const monoFieldClass = join(fieldLook, "h-9 px-3 font-mono text-xs leading-5");
+export const monoAreaClass = join(fieldLook, "px-3 py-2 font-mono text-xs leading-5");
 
 export function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: string; hint?: string; children: ReactNode }) {
   return (
@@ -63,7 +60,7 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
         {label}
       </label>
       {children}
-      {hint !== undefined && <p className="text-xs text-fg-subtle">{hint}</p>}
+      {hint !== undefined && <p className="text-xs text-fg-faint">{hint}</p>}
     </div>
   );
 }
@@ -72,16 +69,18 @@ type BannerTone = "info" | "ok" | "warn" | "bad";
 
 const bannerTones: Record<BannerTone, { icon: ComponentType<{ className?: string }>; className: string }> = {
   info: { icon: Info, className: "border-line bg-card text-fg-subtle" },
-  ok: { icon: CircleCheck, className: "border-jade-500/30 bg-jade-500/10 text-jade-300" },
-  warn: { icon: AlertTriangle, className: "border-brass-400/30 bg-brass-400/10 text-brass-300" },
-  bad: { icon: AlertTriangle, className: "border-cinnabar-500/40 bg-cinnabar-500/10 text-cinnabar-300" },
+  ok: { icon: CircleCheck, className: "border-ok/30 bg-ok-soft text-ok" },
+  warn: { icon: AlertTriangle, className: "border-warn/30 bg-warn-soft text-warn" },
+  bad: { icon: AlertTriangle, className: "border-bad/35 bg-bad-soft text-bad" },
 };
 
-/** Banner 是一条带图标的状态提示；action 可以放“前往设置”这类一键动作。 */
 export function Banner({ tone = "info", action, children }: { tone?: BannerTone; action?: ReactNode; children: ReactNode }) {
   const { icon: Icon, className } = bannerTones[tone];
   return (
-    <div role={tone === "bad" ? "alert" : "status"} className={join("flex items-center gap-2.5 rounded-lg border px-3 py-2 text-[13px]", className)}>
+    <div
+      role={tone === "bad" ? "alert" : "status"}
+      className={join("flex items-center gap-2.5 rounded-[10px] border px-3.5 py-2 text-[13px]", className)}
+    >
       <Icon className="size-4 shrink-0" aria-hidden="true" />
       <span className="min-w-0 flex-1 break-words">{children}</span>
       {action !== undefined && action}
@@ -89,34 +88,56 @@ export function Banner({ tone = "info", action, children }: { tone?: BannerTone;
   );
 }
 
-type ChipTone = "neutral" | "ok";
+type ChipTone = "neutral" | "ok" | "warn" | "bad" | "accent";
 
 const chipTones: Record<ChipTone, string> = {
-  neutral: "border-line bg-card text-fg-subtle",
-  ok: "border-jade-500/30 bg-jade-500/10 text-jade-300",
+  neutral: "bg-pill text-fg-subtle",
+  ok: "bg-ok-soft text-ok",
+  warn: "bg-warn-soft text-warn",
+  bad: "bg-bad-soft text-bad",
+  accent: "bg-accent-soft text-accent",
 };
 
-/** Chip 是一枚等宽字体的小标签：版本号、文件引用。 */
+/** Chip 是一枚柔和无硬框胶囊微标（对齐 Obsidian Prism）。 */
 export function Chip({ tone = "neutral", title, className, children }: { tone?: ChipTone; title?: string; className?: string; children: ReactNode }) {
   return (
     <span
       title={title}
-      className={join("inline-flex h-5 min-w-0 max-w-full shrink-0 items-center gap-1 rounded-sm border px-1.5 font-mono text-[11px] leading-none", chipTones[tone], className)}
+      className={join(
+        "inline-flex h-5 min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full px-2 font-mono text-[11px] leading-none tabular-nums",
+        chipTones[tone],
+        className,
+      )}
     >
       {children}
     </span>
   );
 }
 
-/** Pill 是一枚状态胶囊（标题行里的版本信息、回答下面的结果），带图标和普通字体的文字。 */
 export function Pill({ title, className, children }: { title?: string; className?: string; children: ReactNode }) {
   return (
     <span
       title={title}
-      className={join("inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 text-xs text-fg-subtle", className)}
+      className={join(
+        "inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-line bg-pill px-2.5 text-xs text-fg-subtle",
+        className,
+      )}
     >
       {children}
     </span>
+  );
+}
+
+export function Kbd({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <kbd
+      className={join(
+        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] border border-line bg-pill px-1 font-mono text-[10px] leading-none text-fg-faint",
+        className,
+      )}
+    >
+      {children}
+    </kbd>
   );
 }
 
@@ -137,16 +158,17 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
-      <span className="flex size-12 items-center justify-center rounded-full border border-line bg-card">
-        <Icon className="size-5 text-fg" aria-hidden="true" />
+      <span className="prism-surface flex size-11 items-center justify-center rounded-[12px] border border-line">
+        <Icon className="size-5 text-accent" aria-hidden="true" />
       </span>
-      <h2 className="text-lg font-medium text-fg">{title}</h2>
-      {children !== undefined && <div className="max-w-md text-sm text-fg-subtle">{children}</div>}
+      <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+      {children !== undefined && <div className="max-w-md text-[13px] text-fg-subtle">{children}</div>}
       {action}
     </div>
   );
 }
 
+/** SectionCard 采用 Obsidian Prism 的光学微浮卡片：1px 内高光 + 极柔和环境阴影。 */
 export function SectionCard({
   title,
   description,
@@ -159,13 +181,13 @@ export function SectionCard({
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-line">
+    <section className="prism-surface overflow-hidden rounded-[12px] border border-line">
       <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-3.5">
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-fg">{title}</h2>
-          {description !== undefined && <p className="mt-0.5 text-[13px] text-fg-subtle">{description}</p>}
+          <h2 className="text-[13.5px] font-semibold text-fg">{title}</h2>
+          {description !== undefined && <p className="mt-0.5 text-xs text-fg-faint">{description}</p>}
         </div>
-        {actions}
+        {actions !== undefined && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </header>
       <div className="px-5 py-4">{children}</div>
     </section>
@@ -174,9 +196,9 @@ export function SectionCard({
 
 export function PageHeader({ title, description }: { title: string; description: string }) {
   return (
-    <header className="space-y-1">
-      <h1 className="text-xl font-semibold tracking-tight text-fg">{title}</h1>
-      <p className="max-w-2xl text-sm text-fg-subtle">{description}</p>
+    <header className="space-y-1.5 pb-1">
+      <h1 className="text-lg font-semibold tracking-tight text-fg">{title}</h1>
+      <p className="max-w-2xl text-[13px] text-fg-subtle">{description}</p>
     </header>
   );
 }

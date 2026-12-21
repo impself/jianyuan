@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Folder, Search, X } from "lucide-react";
 
-import { buildTree } from "../lib/fileTree";
-import type { FileNode } from "../lib/fileTree";
+import type { DirectoryListing, FileNode } from "../lib/fileTree";
+import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { FileGlyph } from "./FileGlyph";
 import { fieldLook, join } from "./ui";
 
@@ -16,16 +16,16 @@ interface BranchProps {
   node: FileNode;
   depth: number;
   toggled: ReadonlySet<string>;
+  directories: ReadonlyMap<string, DirectoryListing>;
   active: string | null;
   onToggle: (path: string) => void;
   onOpen: (path: string) => void;
 }
 
-function Branch({ node, depth, toggled, active, onToggle, onOpen }: BranchProps) {
-  // 顶层目录默认展开，更深的目录默认收起；toggled 记录用户手动改过的那些。
-  const open = (depth === 0) !== toggled.has(node.path);
+function Branch({ node, depth, toggled, directories, active, onToggle, onOpen }: BranchProps) {
+  const open = toggled.has(node.path);
   const indent = { paddingLeft: `${depth * 12 + 8}px` };
-  if (node.isFile) {
+  if (!node.isDirectory) {
     return (
       <button
         type="button"
@@ -40,6 +40,7 @@ function Branch({ node, depth, toggled, active, onToggle, onOpen }: BranchProps)
       </button>
     );
   }
+  const listing = directories.get(node.path);
   return (
     <div>
       <button type="button" style={indent} onClick={() => onToggle(node.path)} aria-expanded={open} className={join(rowClass, "h-6 py-0.5")}>
@@ -48,42 +49,52 @@ function Branch({ node, depth, toggled, active, onToggle, onOpen }: BranchProps)
         ) : (
           <ChevronRight className="size-4 shrink-0 text-fg-faint" aria-hidden="true" />
         )}
-        <Folder className={join("size-4 shrink-0", open ? "text-brass-300" : "text-fg-subtle")} aria-hidden="true" />
+        <Folder className={join("size-4 shrink-0", open ? "text-warn" : "text-fg-subtle")} aria-hidden="true" />
         <span className="truncate">{node.name}</span>
       </button>
-      {open &&
-        node.children.map((child) => (
-          <Branch key={child.path} node={child} depth={depth + 1} toggled={toggled} active={active} onToggle={onToggle} onOpen={onOpen} />
-        ))}
+      {open && (listing?.status === "ready" && listing.entries.length > 0 ? (
+        listing.entries.map((child) => (
+          <Branch key={child.path} node={child} depth={depth + 1} toggled={toggled}
+            directories={directories} active={active} onToggle={onToggle} onOpen={onOpen} />
+        ))
+      ) : <DirectoryStatus listing={listing} />)}
     </div>
   );
 }
 
+function DirectoryStatus({ listing }: { listing: DirectoryListing | undefined }) {
+  const message = listing?.status === "error" ? listing.message
+    : listing?.status === "ready" ? "这个目录没有可读条目。" : "正在读取目录…";
+  return <p role={listing?.status === "error" ? "alert" : "status"} className="px-3 py-2 text-[13px] text-fg-faint">{message}</p>;
+}
+
 interface Props {
-  files: readonly string[];
   /** active 是当前打开的文件，在树里标出来；没有打开任何文件时是 null。 */
   active: string | null;
   onOpen: (path: string) => void;
 }
 
 /** FileTree 是只读文件树：点击文件在工作区里打开它，不会打开编辑器，也不会改动任何文件。 */
-export function FileTree({ files, active, onOpen }: Props) {
-  const tree = useMemo(() => buildTree(files), [files]);
+export function FileTree({ active, onOpen }: Props) {
+  const files = useWorkspaceStore((store) => store.files);
+  const directories = useWorkspaceStore((store) => store.directories);
+  const loadDirectory = useWorkspaceStore((store) => store.loadDirectory);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
+  const root = directories.get(".");
+  useEffect(() => { void loadDirectory("."); }, [loadDirectory]);
   const matches = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return needle === "" ? null : files.filter((path) => path.toLowerCase().includes(needle)).slice(0, maxMatches);
   }, [files, query]);
 
   const toggle = (path: string): void => {
-    setToggled((current) => {
-      const next = new Set(current);
-      if (!next.delete(path)) {
-        next.add(path);
-      }
-      return next;
-    });
+    const next = new Set(toggled);
+    if (!next.delete(path)) {
+      next.add(path);
+      void loadDirectory(path);
+    }
+    setToggled(next);
   };
 
   return (
@@ -94,8 +105,8 @@ export function FileTree({ files, active, onOpen }: Props) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            aria-label="筛选文件"
-            placeholder="筛选文件"
+            aria-label="筛选已浏览文件"
+            placeholder="筛选已浏览文件"
             spellCheck={false}
             className={join(fieldLook, "h-7 pr-7 pl-7 text-xs")}
           />
@@ -112,8 +123,8 @@ export function FileTree({ files, active, onOpen }: Props) {
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
-        {files.length === 0 ? (
-          <p className="px-3 py-2 text-[13px] text-fg-faint">当前版本清单里没有可读文件。</p>
+        {root?.status !== "ready" || root.entries.length === 0 ? (
+          <DirectoryStatus listing={root} />
         ) : matches !== null ? (
           <>
             {matches.length === 0 && <p className="px-3 py-2 text-[13px] text-fg-faint">没有匹配的文件。</p>}
@@ -132,8 +143,9 @@ export function FileTree({ files, active, onOpen }: Props) {
             {matches.length === maxMatches && <p className="px-3 pt-2 text-xs text-fg-faint">只列出前 {maxMatches} 个匹配，请缩小范围。</p>}
           </>
         ) : (
-          tree.map((node) => (
-            <Branch key={node.path} node={node} depth={0} toggled={toggled} active={active} onToggle={toggle} onOpen={onOpen} />
+          root.entries.map((node) => (
+            <Branch key={node.path} node={node} depth={0} toggled={toggled}
+              directories={directories} active={active} onToggle={toggle} onOpen={onOpen} />
           ))
         )}
       </div>

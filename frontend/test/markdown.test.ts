@@ -1,110 +1,70 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseInline, parseMarkdown } from "../src/lib/markdown.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
-const paragraph = (text: string) => ({ kind: "paragraph", children: [{ kind: "text", text }] });
+import { MarkdownContent } from "../src/lib/markdown.ts";
 
-test("parseMarkdown 段落与标题：空行分段，段内换行保留，标题到三级封顶", () => {
-  assert.deepEqual(parseMarkdown("# 一级\n\n## 二级\n#### 四级\n\n第一行\n第二行\n"), [
-    { kind: "heading", level: 1, children: [{ kind: "text", text: "一级" }] },
-    { kind: "heading", level: 2, children: [{ kind: "text", text: "二级" }] },
-    { kind: "heading", level: 3, children: [{ kind: "text", text: "四级" }] },
-    paragraph("第一行\n第二行"),
-  ]);
-  assert.deepEqual(parseMarkdown(""), []);
-  assert.deepEqual(parseMarkdown("\r\n\n"), []);
+function render(text: string): string {
+  return renderToStaticMarkup(createElement(MarkdownContent, { text, openLink: () => assert.fail("render must not open a link") }));
+}
+
+test("链接保留目标地址里的成对括号", () => {
+  assert.match(render("[文档](https://example.test/guide(topic))"), /href="https:\/\/example\.test\/guide\(topic\)"/);
 });
 
-test("parseMarkdown 围栏代码块：内容不做行内解析，没写完的围栏读到末尾", () => {
-  assert.deepEqual(parseMarkdown("```go\nfunc main() { *x** }\n```\r\n之后\r\n```ts\nconst a = 1;"), [
-    { kind: "code", lang: "go", text: "func main() { *x** }" },
-    paragraph("之后"),
-    { kind: "code", lang: "ts", text: "const a = 1;" },
-  ]);
+test("禁止渲染原生 HTML、外部图片和未放行的链接协议", () => {
+  const markup = render("<script>alert(1)</script>\n\n![图片](https://example.test/p.png)\n\n[链接](file:///C:/a.txt) [此处](javascript:alert(1))");
+  assert.doesNotMatch(markup, /<script|<img|href="(?:file|javascript):/);
+  assert.match(markup, /&lt;script&gt;/);
+  assert.match(markup, /链接/);
 });
 
-test("parseMarkdown 列表：续行并入当前项，下一级列表递归识别，有序列表保留起始编号", () => {
-  assert.deepEqual(parseMarkdown("- 第一项\n  接着写\n- 第二项\n  - 子项\n\n3. 步骤一\n4. 步骤二"), [
-    {
-      kind: "list",
-      ordered: false,
-      start: 1,
-      items: [[paragraph("第一项\n接着写")], [paragraph("第二项"), { kind: "list", ordered: false, start: 1, items: [[paragraph("子项")]] }]],
-    },
-    { kind: "list", ordered: true, start: 3, items: [[paragraph("步骤一")], [paragraph("步骤二")]] },
-  ]);
+test("裸露的网址和邮件链接可用，句末标点留在正文", () => {
+  const markup = render("https://example.test/guide. [邮箱](mailto:a@example.test)");
+  assert.match(markup, /href="https:\/\/example\.test\/guide"/);
+  assert.match(markup, /<\/a>\./);
+  assert.match(markup, /href="mailto:a@example\.test"/);
 });
 
-test("parseMarkdown 空行之后的缩进续行仍属于当前项：成为同一项里新的段落，缩进里的代码围栏也是", () => {
-  assert.deepEqual(parseMarkdown("1. 步骤：\n\n   说明\n\n   ```\n   code\n   ```\n\n之后的段落"), [
-    {
-      kind: "list",
-      ordered: true,
-      start: 1,
-      items: [[paragraph("步骤："), paragraph("说明"), { kind: "code", lang: "", text: "code" }]],
-    },
-    paragraph("之后的段落"),
-  ]);
+test("表格保留对齐和转义的竖线", () => {
+  const markup = render("| 列名 | 数值 |\n| --- | ---: |\n| a\\|b | 2 |");
+  assert.match(markup, /<table>/);
+  assert.match(markup, /a\|b/);
+  assert.match(markup, /text-align:right/);
 });
 
-test("parseInline 代码、加粗、斜体与转义；下划线在单词里不算强调；HTML 标签是普通文字", () => {
-  assert.deepEqual(parseInline("用 `read_file` 读 **重要** 和 *轻*，\\* 不是标记，snake_case_name 不变，<img src=x> 是文字"), [
-    { kind: "text", text: "用 " },
-    { kind: "code", text: "read_file" },
-    { kind: "text", text: " 读 " },
-    { kind: "strong", children: [{ kind: "text", text: "重要" }] },
-    { kind: "text", text: " 和 " },
-    { kind: "em", children: [{ kind: "text", text: "轻" }] },
-    { kind: "text", text: "，* 不是标记，snake_case_name 不变，<img src=x> 是文字" },
-  ]);
-  assert.deepEqual(parseInline("**没闭合 和 *星号"), [{ kind: "text", text: "**没闭合 和 *星号" }]);
-  assert.deepEqual(parseInline("5 * 3 ** 2"), [{ kind: "text", text: "5 * 3 ** 2" }]);
+test("流式输出尚未写完的代码围栏也显示语言和正文", () => {
+  const markup = render("```go\npackage main\nfunc main() { *a* }");
+  assert.match(markup, />go<\/span>/);
+  assert.match(markup, />2 行<\/span>/);
+  assert.match(markup, /package main\nfunc main\(\) \{ \*a\* \}/);
+  assert.doesNotMatch(markup, /<em>/);
 });
 
-test("parseInline 链接：只放行网页与邮件地址，裸网址去掉句末标点", () => {
-  assert.deepEqual(parseInline("见 [文档](https://example.com/a)、[邮件](mailto:a@b.c) 和 [坏链接](javascript:alert(1))，https://example.com/x."), [
-    { kind: "text", text: "见 " },
-    { kind: "link", text: "文档", href: "https://example.com/a" },
-    { kind: "text", text: "、" },
-    { kind: "link", text: "邮件", href: "mailto:a@b.c" },
-    { kind: "text", text: " 和 [坏链接](javascript:alert(1))，" },
-    { kind: "link", text: "https://example.com/x", href: "https://example.com/x" },
-    { kind: "text", text: "." },
-  ]);
+test("保留段落换行、标题层级和常用行内样式", () => {
+  const markup = render("# 一级\n\n#### 四级\n\n第一行\n第二行\n\n`read_file` **重要** *轻* \\* snake_case_name");
+  assert.match(markup, /<h1>一级<\/h1>[\s\S]*<h3>四级<\/h3>/);
+  assert.match(markup, /<p>第一行\n第二行<\/p>/);
+  assert.match(markup, /<code>read_file<\/code> <strong>重要<\/strong> <em>轻<\/em> \* snake_case_name/);
 });
 
-test("parseInline 满篇没有配对的方括号与星号只按普通文字处理，并且很快解析完", { timeout: 5000 }, () => {
-  const brackets = "[".repeat(20000);
-  assert.deepEqual(parseInline(brackets), [{ kind: "text", text: brackets }]);
-  const stars = "a *b".repeat(20000);
-  assert.deepEqual(parseInline(stars), [{ kind: "text", text: stars }]);
+test("列表保留子项、起始编号及缩进后的内容", () => {
+  const markup = render("- 第一项\n  接着写\n- 第二项\n  - 子项\n\n3. 步骤一\n\n   说明\n\n   ```\n   code\n   ```\n\n4. 步骤二");
+  assert.match(markup, /<ul>[\s\S]*第一项\n接着写[\s\S]*<ul>[\s\S]*<li>子项<\/li>/);
+  assert.match(markup, /<ol start="3">[\s\S]*步骤一[\s\S]*<p>说明<\/p>[\s\S]*<code>code\n<\/code>[\s\S]*步骤二/);
 });
 
-test("parseMarkdown 表格：读出表头、对齐方式与单元格里的行内标记", () => {
-  assert.deepEqual(parseMarkdown("| 文件 | 行数 |\n|:---|---:|\n| `a.go` | 12 |\n\n后面"), [
-    {
-      kind: "table",
-      align: ["left", "right"],
-      header: [
-        [{ kind: "text", text: "文件" }],
-        [{ kind: "text", text: "行数" }],
-      ],
-      rows: [
-        [
-          [{ kind: "code", text: "a.go" }],
-          [{ kind: "text", text: "12" }],
-        ],
-      ],
-    },
-    paragraph("后面"),
-  ]);
+test("引用和分隔线保留，空白回答不渲染段落", () => {
+  assert.match(render("> 引用\n\n---"), /<blockquote>[\s\S]*<p>引用<\/p>[\s\S]*<hr/);
+  assert.doesNotMatch(render("\r\n\n"), /<p>/);
 });
 
-test("parseMarkdown 引用、分隔线；段落后面的单行短横线是分隔线，不是表格", () => {
-  assert.deepEqual(parseMarkdown("> 引用\n\n---\n\n标题\n---\n"), [
-    { kind: "quote", children: [paragraph("引用")] },
-    { kind: "rule" },
-    paragraph("标题"),
-    { kind: "rule" },
-  ]);
+test("大量未闭合标记可以及时渲染", () => {
+  const brackets = "[".repeat(20_000);
+  const stars = "a *b".repeat(20_000);
+  const started = performance.now();
+  assert.ok(render(brackets).includes(brackets));
+  assert.ok(render(stars).includes(stars));
+  assert.ok(performance.now() - started < 5_000);
 });

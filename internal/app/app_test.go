@@ -95,6 +95,9 @@ func newChatRig(t *testing.T) *chatRig {
 	t.Helper()
 	db, dataDir := openAppDB(t)
 	projects, project := projectFixture(t, db)
+	if _, err := projects.RefreshRevision(t.Context(), project.ProjectID); err != nil {
+		t.Fatal(err)
+	}
 	vault, err := secrets.OpenVault(dataDir)
 	if err != nil {
 		t.Fatal(err)
@@ -350,6 +353,38 @@ func TestChatEventStream(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		switch hits.Add(1) {
 		case 1:
+			var request struct {
+				Tools []struct {
+					Function struct {
+						Name       string `json:"name"`
+						Parameters struct {
+							Properties map[string]struct {
+								Type        string `json:"type"`
+								Description string `json:"description"`
+							} `json:"properties"`
+							Required []string `json:"required"`
+						} `json:"parameters"`
+					} `json:"function"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(body, &request); err != nil {
+				t.Error(err)
+			}
+			if len(request.Tools) != 2 {
+				t.Errorf("expected two workspace tools, got %d", len(request.Tools))
+			}
+			for _, tool := range request.Tools {
+				fields := tool.Function.Parameters.Properties
+				if path := fields["path"]; path.Type != "string" || path.Description == "" || !slices.Equal(tool.Function.Parameters.Required, []string{"path"}) {
+					t.Errorf("tool %s must tell the model that path is required", tool.Function.Name)
+				}
+				if tool.Function.Name == "read_file" && (fields["start_line"].Type != "integer" || fields["end_line"].Type != "integer" || len(fields) != 3) {
+					t.Error("read_file must describe both optional line numbers")
+				}
+				if tool.Function.Name == "list_dir" && len(fields) != 1 {
+					t.Error("list_dir must advertise only path")
+				}
+			}
 			openaiChunk(w, `{"role":"assistant","content":"checking"}`, "null")
 			openaiChunk(w, toolCallDelta("tc_1", "read_file", `{"path":"hello.txt"}`), "null")
 			openaiChunk(w, `{}`, `"tool_calls"`)
@@ -526,8 +561,7 @@ func TestChatEventStream(t *testing.T) {
 	}
 }
 
-// 模型每一轮都要再读一次文件、永不停下：预算用完时应该是 runner 自己干净地停住（partial），
-// 而不是多要一轮、被代理按限流拒掉，变成一次看起来像供应商故障的失败。
+// 每轮都请求读取文件，达到轮数上限时应保留已有文本和工具结果，并正常结束。
 func TestChatStepBudgetEndsAsPartial(t *testing.T) {
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -548,11 +582,35 @@ func TestChatStepBudgetEndsAsPartial(t *testing.T) {
 	stream := readTaskStream(t, rig.server, taskID)
 	task, err := rig.db.GetTask(t.Context(), taskID)
 	settled := dbCount(t, rig.db, "SELECT COUNT(*) FROM model_calls WHERE state = 'settled'")
-	if err != nil || task.State != "partial" || !strings.Contains(stream, `"payload":"max_turns"`) ||
+	if err != nil || task.State != "partial" || !strings.Contains(stream, `"kind":"finished","payload":"max_turns"`) ||
+		!strings.Contains(stream, fmt.Sprintf(`"kind":"text_delta","payload":"round %d"`, maxChatSteps)) ||
 		hits.Load() != maxChatSteps || settled != maxChatSteps || dbCount(t, rig.db, "SELECT COUNT(*) FROM model_calls") != maxChatSteps {
 		t.Fatalf("budget: task=%+v err=%v upstream hits=%d settled=%d; stream tail: %s",
 			task, err, hits.Load(), settled, stream[max(0, len(stream)-400):])
 	}
+	history, err := rig.chat.ListHistory(t.Context(), session.SessionID)
+	if err != nil || len(history) != 1 || history[0].TaskID != taskID || history[0].State != "partial" {
+		t.Fatalf("partial history: %+v (%v)", history, err)
+	}
+	textCount, toolResults := 0, 0
+	for _, event := range history[0].Events {
+		switch event.Kind {
+		case "text_delta":
+			textCount++
+			if want := fmt.Sprintf("round %d", textCount); event.Text != want {
+				t.Fatalf("saved text %d: got %q, want %q", textCount, event.Text, want)
+			}
+		case "tool_result":
+			toolResults++
+		case "error":
+			t.Fatalf("unexpected error in saved history: %+v", event)
+		}
+	}
+	if textCount != maxChatSteps || toolResults != maxChatSteps-1 {
+		t.Fatalf("saved text segments=%d, tool results=%d", textCount, toolResults)
+	}
+	t.Logf("requests=%d settled=%d state=%s stop=max_turns saved_text=%d saved_tool_results=%d",
+		hits.Load(), settled, task.State, textCount, toolResults)
 }
 
 // 进程被强行结束后留在 running 的提问：下一次启动要把它收尾成 cancelled 并写明原因。否则界面会一直
@@ -644,15 +702,15 @@ func TestDesktopBindings(t *testing.T) {
 	db, dataDir := openAppDB(t)
 	projects, project := projectFixture(t, db)
 
-	revision, err := projects.CurrentRevision(ctx, project.ProjectID)
+	revision, err := projects.RefreshRevision(ctx, project.ProjectID)
 	if err != nil || revision.ManifestHash == "" {
 		t.Fatalf("CurrentRevision: %v (%v)", revision, err)
 	}
-	files, err := projects.ListFiles(ctx, project.ProjectID)
-	if err != nil || !slices.Equal(files, []string{"hello.txt"}) {
-		t.Fatalf("ListFiles = %v (%v), want only the allowed file", files, err)
+	files, err := projects.ListDirectory(ctx, project.ProjectID, ".")
+	if err != nil || !slices.Equal(files, []workspace.Entry{{Name: "hello.txt"}}) {
+		t.Fatalf("ListDirectory = %v (%v), want only the allowed file", files, err)
 	}
-	// 界面的只读预览走和模型工具同一套校验：能读的给出内容，禁读的给出稳定代码而不是错误。
+	// 界面预览与模型工具共用工作区的路径和禁读检查。
 	if content, err := projects.ReadFile(ctx, project.ProjectID, "hello.txt"); err != nil || content == nil || *content != (FileContent{Path: "hello.txt", Content: "WORKSPACE-FILE-CONTENT\n"}) {
 		t.Errorf("ReadFile hello.txt = %+v (%v), want the file content", content, err)
 	}

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -48,13 +49,12 @@ func TestGitState(t *testing.T) {
 		}
 	})
 
-	t.Run("linked worktree", func(t *testing.T) {
-		base := t.TempDir()
-		root := filepath.Join(base, "wt")
-		writeFileAt(t, base, "wt/.git", "gitdir: ../main/.git/worktrees/wt\n")
-		writeFileAt(t, base, "main/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n")
-		writeFileAt(t, base, "main/.git/worktrees/wt/commondir", "../../\n")
-		writeFileAt(t, base, "main/.git/refs/heads/wt", oid+"\n")
+	t.Run("linked worktree with local metadata", func(t *testing.T) {
+		root := t.TempDir()
+		writeFileAt(t, root, ".git", "gitdir: main/.git/worktrees/wt\n")
+		writeFileAt(t, root, "main/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n")
+		writeFileAt(t, root, "main/.git/worktrees/wt/commondir", "../../\n")
+		writeFileAt(t, root, "main/.git/refs/heads/wt", oid+"\n")
 		branch, commit, err := GitState(root)
 		if err != nil || branch != "wt" || commit != oid {
 			t.Fatalf("GitState = (%q, %q, %v), want (wt, %s, nil)", branch, commit, err, oid)
@@ -152,5 +152,19 @@ func TestGitStateMatchesGit(t *testing.T) {
 	branch, commit, err := GitState(root)
 	if err != nil || branch != "main" || commit != want {
 		t.Fatalf("GitState = (%q, %q, %v), want (main, %s, nil)", branch, commit, err, want)
+	}
+}
+
+func TestGitStateDoesNotUseUnselectedWorktreeMetadata(t *testing.T) {
+	parent := t.TempDir()
+	main := filepath.Join(parent, "main")
+	writeFileAt(t, main, "README.txt", "test repository\n")
+	initGitRepo(t, main)
+	linked := filepath.Join(parent, "linked")
+	if out, err := runGit(t, main, "worktree", "add", "-q", "-b", "linked", linked); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	if branch, commit, err := GitState(linked); branch != "" || commit != "" || !errors.Is(err, ErrPathDenied) {
+		t.Fatalf("GitState = (%q, %q, %v), want no metadata from the sibling repository", branch, commit, err)
 	}
 }

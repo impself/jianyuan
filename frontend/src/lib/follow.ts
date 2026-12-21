@@ -8,7 +8,7 @@ const giveUpAfterMs = 4 * 60_000;
 
 /** TaskFollower 是 followTask 需要的外部能力：怎么订阅事件流、怎么判断任务是否已经结束。 */
 export interface TaskFollower {
-  /** 订阅一次事件流；服务端只在任务进入终态后才正常返回。 */
+  /** 订阅一次事件流；连接结束时可能还没有读到任务终态。 */
   open(afterSeq: number, emit: (event: TaskEvent) => void): Promise<void>;
   /** 连接中断后判断任务是否已经结束。拿不到答案时按“仍在进行”处理。 */
   isSettled(): Promise<boolean>;
@@ -35,21 +35,26 @@ export async function followTask(
   let retrying = false;
   try {
     for (let cursor = afterSeq, delay = retryDelayMs; ; delay = Math.min(delay * 2, maxDelayMs)) {
+      let terminal = false;
+      let failure: unknown = new Error("事件流在任务结束前关闭");
       try {
         await follower.open(cursor, (event) => {
           onEvent(event);
           cursor = Math.max(cursor, event.seq);
+          terminal ||= event.kind === "finished" || event.kind === "error";
         });
-        return;
       } catch (error) {
-        if (follower.signal.aborted || Date.now() >= giveUpAt) throw error;
-        if (await follower.isSettled().catch(() => false)) return;
-        if (!retrying) {
-          retrying = true;
-          onReconnecting(true);
-        }
-        await abortableDelay(delay, follower.signal);
+        failure = error;
       }
+      if (terminal) return;
+      follower.signal.throwIfAborted();
+      if (await follower.isSettled().catch(() => false)) return;
+      if (Date.now() >= giveUpAt) throw failure;
+      if (!retrying) {
+        retrying = true;
+        onReconnecting(true);
+      }
+      await abortableDelay(delay, follower.signal);
     }
   } finally {
     if (retrying) onReconnecting(false);

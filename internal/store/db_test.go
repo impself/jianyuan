@@ -329,8 +329,8 @@ func TestOpen_ReopenIsIdempotent(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if !reflect.DeepEqual(versions, []int64{1}) {
-		t.Errorf("schema_migrations = %v, want [1]（迁移被重复执行了？）", versions)
+	if !reflect.DeepEqual(versions, []int64{1, 2}) {
+		t.Errorf("schema_migrations = %v, want [1 2]", versions)
 	}
 	gotProject, err := d2.GetProject(ctx, p.ProjectID)
 	if err != nil || !reflect.DeepEqual(gotProject, p) {
@@ -443,8 +443,47 @@ func TestMigration_RejectsModifiedOrUnknownAppliedMigration(t *testing.T) {
 	if err := d.migrate(ctx, migs); err != nil {
 		t.Errorf("原样迁移重复执行应当成功，实际: %v", err)
 	}
-	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-		t.Errorf("schema_migrations = %d, want 1", n)
+	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+		t.Errorf("schema_migrations = %d, want 2", n)
+	}
+}
+
+func TestMigrationUpgradesStageOneDatabase(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	writer, err := sql.Open("sqlite3", writerDSN(filepath.Join(dir, dbFileName), defaultBusyTimeoutMs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	old := &DB{writer: writer}
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.migrate(ctx, migrations[:1]); err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{RootPath: dir, Name: "stage-one"}
+	mustWrite(t, old, func(tx *sql.Tx) error { return old.CreateProject(ctx, tx, p) })
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := openTestDB(t, dir)
+	if got, err := upgraded.GetProject(ctx, p.ProjectID); err != nil || got.Name != p.Name {
+		t.Fatalf("stage-one project after migration: %+v, %v", got, err)
+	}
+	for _, stmt := range []string{
+		`SELECT symbol_analyzer_version, symbol_files_json FROM revisions LIMIT 0`,
+		`SELECT is_entry, parse_error FROM symbols LIMIT 0`,
+	} {
+		rows, err := upgraded.ReadDB().QueryContext(ctx, stmt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

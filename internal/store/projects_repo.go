@@ -162,7 +162,6 @@ func (d *DB) GetProject(ctx context.Context, projectID string) (*Project, error)
 
 func (d *DB) ListRecentProjects(ctx context.Context) ([]*Project, error) {
 	rows, err := d.ReadDB().QueryContext(ctx, `SELECT `+projectColumns+` FROM projects
-		WHERE EXISTS (SELECT 1 FROM revisions WHERE revisions.project_id = projects.project_id)
 		ORDER BY updated_at DESC, project_id DESC`)
 	if err != nil {
 		return nil, err

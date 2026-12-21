@@ -425,6 +425,8 @@ func (w *Worker) route(f *frame) {
 	switch f.Type {
 	case "text_delta":
 		w.emit(RunnerEvent{Type: EventTextDelta, ReqID: reqID, Delta: f.Delta})
+	case "thinking_delta":
+		w.emit(RunnerEvent{Type: EventThinkingDelta, ReqID: reqID, Delta: f.Delta})
 	case "tool_call":
 		call := &ToolCall{CallID: f.CallID, Tool: f.Tool, Args: json.RawMessage(f.Args)}
 		w.emit(RunnerEvent{Type: EventToolCall, ReqID: reqID, ToolCall: call})

@@ -1,56 +1,190 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ComponentType, KeyboardEvent } from "react";
-import { ArrowUp, ChevronDown, Code2, FileCode, Plus, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  ArrowDown,
+  ArrowUp,
+  AtSign,
+  ChevronDown,
+  Code2,
+  FileCode,
+  FolderOpen,
+  ShieldAlert,
+  ShieldCheck,
+  Slash,
+  Square,
+  X,
+} from "lucide-react";
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 import { mentionQuery } from "../lib/mention";
 import type { Mention } from "../lib/mention";
+import { redactPath } from "../lib/redact";
+import { builtinSlashCommands, filterSlashCommands, slashQuery } from "../lib/slash";
+import type { SlashCommandItem, SlashQuery } from "../lib/slash";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 import type { Mode } from "../stores/useWorkspaceStore";
 import { TurnArticle } from "./TurnArticle";
-import { Banner, Button, Chip, EmptyState, join } from "./ui";
+import { Banner, Button, Chip, Kbd, join } from "./ui";
 
-/** maxMentionCandidates 是 @ 选择器一次列出的候选上限。 */
 const maxMentionCandidates = 8;
 
 interface ModeCopy {
   title: string;
   description: string;
-  /** modeLabel 是输入框里标明当前会话性质的小标签。 */
   modeLabel: string;
   placeholder: string;
   empty: string;
-  suggestions: readonly string[];
+  templates: readonly { title: string; detail: string; prompt: string }[];
 }
 
-/** modeCopy 是两个模式各自的文案：同一套对话界面，各自的入口说明不同。 */
 const modeCopy: Record<Mode, ModeCopy> = {
   coding: {
     title: "编码工作台",
-    description: "只读对话：模型只能读取当前锁定版本里的文件，不会修改项目。",
+    description: "只读对话：模型仅读取当前锁定版本内的允许文件，绝不直接改写本地项目。",
     modeLabel: "只读对话",
-    placeholder: "描述你的问题，@ 可以引用文件",
-    empty: "还没有提问。源鉴按锁定的文件版本回答，并把每一次读取列给你看。",
-    suggestions: ["概览这个项目的目录结构", "这个项目用了哪些主要依赖？", "最值得补充测试的模块是哪些？"],
+    placeholder: "问点什么，或输入 @ 引用文件、/ 快捷命令…",
+    empty: "每次读取都以清晰无框时间线呈现，可一键定位到右侧源码检查器。",
+    templates: [
+      { title: "概览项目结构", detail: "识别目录职责与主入口", prompt: "概览这个项目的目录结构、入口点与各核心模块的职责。" },
+      { title: "梳理核心依赖", detail: "汇总关键依赖与用途", prompt: "这个项目使用了哪些主要依赖？说明各自承担的角色。" },
+      { title: "识别测试缺口", detail: "定位高风险未覆盖模块", prompt: "结合当前文件清单与实现，列出最值得优先补充测试的模块及原因。" },
+    ],
   },
   audit: {
-    title: "审计工作台",
-    description: "独立审计会话：与编码会话互不共享历史与草稿。",
+    title: "安全审计工作台",
+    description: "独立审计会话：与编码会话互不共享历史与草稿，切换零模型开销。",
     modeLabel: "审计对话",
-    placeholder: "提出审计问题，@ 可以引用文件",
-    empty: "还没有提问。审计会话与编码会话完全独立，六阶段流水线在阶段 4 接入。",
-    suggestions: ["这个项目处理外部输入的位置有哪些？", "梳理身份认证与权限校验的实现"],
+    placeholder: "提出审计问题，@ 引用文件、/ 审计模板…",
+    empty: "Clearwing 六阶段自动化流水线将在阶段 4 接入；当前可直接发起只读代码审计。",
+    templates: [
+      { title: "梳理外部输入入口", detail: "HTTP / CLI / IPC 边界", prompt: "梳理这个项目所有处理外部输入的入口位置，并标注对应文件路径与行号。" },
+      { title: "审查认证与权限", detail: "令牌、会话与越权校验", prompt: "审查身份认证、令牌校验与权限边界实现，列出可疑路径与依据。" },
+      { title: "排查注入与逃逸", detail: "命令 / SQL / 路径拼接", prompt: "查找项目中存在命令执行、SQL 拼接或文件路径拼接的位置，说明防护是否到位。" },
+    ],
   },
 };
 
 const modeIcon: Record<Mode, ComponentType<{ className?: string }>> = { coding: Code2, audit: ShieldAlert };
-const modeColor: Record<Mode, string> = { coding: "text-jade-400", audit: "text-cinnabar-400" };
+
+function ScrollToBottomButton() {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  return (
+    <AnimatePresence>
+      {!isAtBottom && (
+        <motion.button
+          key="scroll-bottom"
+          type="button"
+          initial={{ opacity: 0, y: 10, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 8, scale: 0.94 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          onClick={() => void scrollToBottom()}
+          aria-label="回到底部"
+          className="prism-popover absolute bottom-3 left-1/2 z-10 inline-flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs text-fg hover:text-accent"
+        >
+          <ArrowDown className="size-3" aria-hidden="true" />
+          回到底部
+        </motion.button>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function EmptyWorkbench({ mode, onSelectTemplate }: { mode: Mode; onSelectTemplate: (prompt: string) => void }) {
+  const project = useWorkspaceStore((store) => store.project);
+  const recent = useWorkspaceStore((store) => store.recent);
+  const openFolder = useWorkspaceStore((store) => store.openFolder);
+  const openPath = useWorkspaceStore((store) => store.openPath);
+  const setNav = useWorkspaceStore((store) => store.setNav);
+  const privacyMode = useLayoutStore((store) => store.privacyMode);
+  const copy = modeCopy[mode];
+  const Icon = modeIcon[mode];
+  const otherMode: Mode = mode === "coding" ? "audit" : "coding";
+
+  return (
+    <div className="relative mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center gap-6 py-10">
+      {/* 极克制的双层呼吸棱镜光环（仅 CSS 径向光晕，零 GPU 负担） */}
+      <div aria-hidden="true" className="prism-halo pointer-events-none absolute top-1/2 left-1/2 -z-0 h-56 w-[440px] -translate-x-1/2 -translate-y-3/4 rounded-full" />
+
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+        className="relative z-10 flex flex-col items-center gap-3 text-center"
+      >
+        <span className="prism-surface flex size-13 items-center justify-center rounded-[16px] border border-line-strong">
+          <Icon className="size-6 text-accent" aria-hidden="true" />
+        </span>
+        <div className="space-y-1.5">
+          <h2 className="text-[22px] font-semibold tracking-tight text-fg">{copy.title}</h2>
+          <p className="max-w-md text-[13px] text-fg-subtle">{copy.empty}</p>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <Button variant="primary" size="small" onClick={() => void openFolder()}>
+            <FolderOpen className="size-3.5" aria-hidden="true" />
+            打开本地项目
+          </Button>
+          <Button variant="secondary" size="small" onClick={() => setNav(otherMode)}>
+            {otherMode === "audit" ? (
+              <ShieldAlert className="size-3.5 text-fg-subtle" aria-hidden="true" />
+            ) : (
+              <Code2 className="size-3.5 text-fg-subtle" aria-hidden="true" />
+            )}
+            切换到{otherMode === "audit" ? "安全审计" : "编码工作台"}
+          </Button>
+        </div>
+      </motion.div>
+
+      <section aria-label="预设任务模板" className="relative z-10 grid gap-2.5 sm:grid-cols-3">
+        {copy.templates.map((item, idx) => (
+          <motion.button
+            key={item.title}
+            type="button"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.34, delay: 0.06 + idx * 0.05, ease: [0.16, 1, 0.3, 1] }}
+            whileHover={{ y: -2 }}
+            onClick={() => onSelectTemplate(item.prompt)}
+            className="prism-surface group flex flex-col items-start gap-1 rounded-[12px] border border-line p-3.5 text-left transition-colors hover:border-accent-border"
+          >
+            <span className="text-[13px] font-medium text-fg group-hover:text-accent">{item.title}</span>
+            <span className="text-xs text-fg-faint">{item.detail}</span>
+          </motion.button>
+        ))}
+      </section>
+
+      {project === null && recent.length > 0 && (
+        <section aria-label="最近工作区" className="space-y-2">
+          <h3 className="px-1 text-[11px] font-medium tracking-wide text-fg-faint">最近工作区</h3>
+          <div className="prism-surface divide-y divide-line overflow-hidden rounded-[12px] border border-line">
+            {recent.slice(0, 4).map((item) => (
+              <button
+                key={item.ProjectID}
+                type="button"
+                onClick={() => void openPath(item.RootPath)}
+                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-hover"
+              >
+                <FolderOpen className="size-3.5 shrink-0 text-fg-ghost" aria-hidden="true" />
+                <span className="font-medium text-fg">{item.Name}</span>
+                <span className="ml-auto truncate font-mono text-[11px] text-fg-ghost">
+                  {redactPath(item.RootPath, privacyMode)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
 
 interface Props {
   mode: Mode;
 }
 
-/** ChatPanel 是编码与审计共用的流式对话区；两个模式各自传入自己的 mode，状态互不相干。 */
+/** ChatPanel：居中呼吸感流式消息区 + 悬浮熏黑/冷晶光学控制台。 */
 export function ChatPanel({ mode }: Props) {
   const state = useWorkspaceStore((store) => store.modes[mode]);
   const files = useWorkspaceStore((store) => store.files);
@@ -62,47 +196,42 @@ export function ChatPanel({ mode }: Props) {
   const insertMention = useWorkspaceStore((store) => store.insertMention);
   const setNav = useWorkspaceStore((store) => store.setNav);
   const openFile = useLayoutStore((store) => store.openFile);
+  const openToolTrace = useLayoutStore((store) => store.openToolTrace);
+
   const [mention, setMention] = useState<Mention | null>(null);
+  const [slash, setSlash] = useState<SlashQuery | null>(null);
   const [highlight, setHighlight] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const log = useRef<HTMLDivElement>(null);
-  const stickToBottom = useRef(true);
   const copy = modeCopy[mode];
-  const Icon = modeIcon[mode];
 
-  // 用户往回翻历史时不跟着新内容滚动；只有停在底部附近才继续跟随。
-  useEffect(() => {
-    const node = log.current;
-    if (node !== null && stickToBottom.current) {
-      node.scrollTop = node.scrollHeight;
-    }
-  }, [state.turns]);
-
-  // @ 选择器只认用户亲手敲出来的引用。草稿在输入之外被改动（发送、点击示例问题）之后，光标已经不在原来的位置上，
-  // 之前识别出的引用对不上号了：收起选择器。
   const typedDraft = useRef(state.draft);
   useEffect(() => {
     if (state.draft !== typedDraft.current) {
       typedDraft.current = state.draft;
       setMention(null);
+      setSlash(null);
     }
   }, [state.draft]);
 
-  const onScroll = (): void => {
-    const node = log.current;
-    if (node !== null) {
-      stickToBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-    }
-  };
-
-  const candidates = useMemo(() => {
-    if (mention === null) {
-      return [];
-    }
+  const allSlash = useMemo(() => builtinSlashCommands(mode), [mode]);
+  const slashCandidates = useMemo(
+    () => (slash === null ? [] : filterSlashCommands(allSlash, slash.query)),
+    [allSlash, slash],
+  );
+  const mentionCandidates = useMemo(() => {
+    if (mention === null) return [];
     const query = mention.query.toLowerCase();
     return files.filter((path) => path.toLowerCase().includes(query)).slice(0, maxMentionCandidates);
   }, [files, mention]);
-  const active = Math.min(highlight, Math.max(candidates.length - 1, 0));
+
+  const popupKind =
+    mention !== null && mentionCandidates.length > 0
+      ? "mention"
+      : slash !== null && slashCandidates.length > 0
+        ? "slash"
+        : null;
+  const popupCount = popupKind === "mention" ? mentionCandidates.length : popupKind === "slash" ? slashCandidates.length : 0;
+  const active = Math.min(highlight, Math.max(popupCount - 1, 0));
 
   const fileSet = useMemo(() => new Set(files), [files]);
   const referenced = useMemo(() => {
@@ -116,32 +245,53 @@ export function ChatPanel({ mode }: Props) {
     return [...found];
   }, [fileSet, state.draft]);
 
-  const pick = (path: string): void => {
+  const pickMention = (path: string): void => {
     const caret = textarea.current?.selectionStart ?? state.draft.length;
     insertMention(mode, mention?.start ?? caret, caret, path);
     setMention(null);
     textarea.current?.focus();
   };
 
-  // 输入框左下角的“引用文件”按钮：在光标处插入一个 @ 并打开选择器，和手敲 @ 的效果一样。
-  const promptReference = (): void => {
-    const caret = textarea.current?.selectionStart ?? state.draft.length;
-    const next = state.draft.slice(0, caret) + "@" + state.draft.slice(caret);
-    typedDraft.current = next; // 这是我们自己改的草稿，不要让上面那段逻辑把选择器收起来
+  const applySlash = (item: SlashCommandItem): void => {
+    setSlash(null);
+    if (item.kind === "action") {
+      const start = slash?.start ?? 0;
+      const caret = textarea.current?.selectionStart ?? state.draft.length;
+      const stripped = (state.draft.slice(0, start) + state.draft.slice(caret)).trim();
+      typedDraft.current = stripped;
+      setDraft(mode, stripped);
+      if (item.id === "switch-audit") setNav("audit");
+      else if (item.id === "switch-coding") setNav("coding");
+      else if (item.id === "open-settings") setNav("settings");
+      return;
+    }
+    const next = item.template ?? "";
+    typedDraft.current = next;
     setDraft(mode, next);
-    setMention({ start: caret, query: "" });
+    textarea.current?.focus();
+  };
+
+  const insertTrigger = (char: "@" | "/"): void => {
+    const caret = textarea.current?.selectionStart ?? state.draft.length;
+    const next = state.draft.slice(0, caret) + char + state.draft.slice(caret);
+    typedDraft.current = next;
+    setDraft(mode, next);
+    if (char === "@") {
+      setSlash(null);
+      setMention({ start: caret, query: "" });
+    } else {
+      setMention(null);
+      setSlash({ start: caret, query: "" });
+    }
     setHighlight(0);
     textarea.current?.focus();
     requestAnimationFrame(() => textarea.current?.setSelectionRange(caret + 1, caret + 1));
   };
 
-  // 点引用标签上的叉：只拿掉这一个 @ 引用；它前后各有一个空格时并成一个，别处的文字原样不动。
   const dropReference = (path: string): void => {
     const token = "@" + path;
     const at = state.draft.indexOf(token);
-    if (at === -1) {
-      return;
-    }
+    if (at === -1) return;
     const before = state.draft.slice(0, at);
     const after = state.draft.slice(at + token.length);
     setDraft(mode, before + (before.endsWith(" ") && after.startsWith(" ") ? after.slice(1) : after));
@@ -151,36 +301,40 @@ export function ChatPanel({ mode }: Props) {
     const { value, selectionStart } = event.target;
     typedDraft.current = value;
     setDraft(mode, value);
-    setMention(mentionQuery(value, selectionStart));
+    const nextMention = mentionQuery(value, selectionStart);
+    setMention(nextMention);
+    setSlash(nextMention === null ? slashQuery(value, selectionStart) : null);
     setHighlight(0);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.nativeEvent.isComposing) {
-      return; // 中文输入法选字时的回车不是发送
-    }
-    if (mention !== null && candidates.length > 0) {
+    if (event.nativeEvent.isComposing) return;
+    if (popupKind !== null && popupCount > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setHighlight((current) => (current + 1) % candidates.length);
+        setHighlight((current) => (current + 1) % popupCount);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setHighlight((current) => (current - 1 + candidates.length) % candidates.length);
+        setHighlight((current) => (current - 1 + popupCount) % popupCount);
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const path = candidates[active];
-        if (path !== undefined) {
-          pick(path);
+        if (popupKind === "mention") {
+          const path = mentionCandidates[active];
+          if (path !== undefined) pickMention(path);
+        } else {
+          const item = slashCandidates[active];
+          if (item !== undefined) applySlash(item);
         }
         return;
       }
       if (event.key === "Escape") {
         event.preventDefault();
         setMention(null);
+        setSlash(null);
         return;
       }
     }
@@ -195,38 +349,41 @@ export function ChatPanel({ mode }: Props) {
 
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label={copy.title}>
-      <div ref={log} role="log" aria-live="polite" aria-label="对话记录" onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[748px] flex-col gap-4 px-4 py-4">
+      <StickToBottom className="relative min-h-0 flex-1" resize="smooth" initial="instant">
+        <StickToBottom.Content
+          role="log"
+          aria-live="polite"
+          aria-label="对话记录"
+          className="flex min-h-full flex-col px-5 pt-5 pb-4"
+        >
           {state.turns.length === 0 ? (
-            <EmptyState
-              icon={Icon}
-              title={copy.title}
-              action={
-                <div className="mt-1 flex flex-wrap justify-center gap-2">
-                  {copy.suggestions.map((text) => (
-                    <Button key={text} size="small" onClick={() => setDraft(mode, text)}>
-                      {text}
-                    </Button>
-                  ))}
-                </div>
-              }
-            >
-              {copy.empty}
-            </EmptyState>
+            <EmptyWorkbench
+              mode={mode}
+              onSelectTemplate={(prompt) => {
+                setDraft(mode, prompt);
+                textarea.current?.focus();
+              }}
+            />
           ) : (
-            state.turns.map((turn) => <TurnArticle key={turn.task_id} turn={turn} onOpenFile={openFile} />)
+            <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6">
+              {state.turns.map((turn) => (
+                <TurnArticle key={turn.task_id} turn={turn} onOpenFile={openFile} onInspectTool={openToolTrace} />
+              ))}
+            </div>
           )}
-        </div>
-      </div>
+        </StickToBottom.Content>
+        <ScrollToBottomButton />
+      </StickToBottom>
 
-      <div className="shrink-0 px-4 pb-3">
-        <div className="mx-auto flex w-full max-w-[748px] flex-col gap-2">
+      {/* 底部悬浮光学控制台（无生硬横线切割） */}
+      <div className="shrink-0 px-5 pb-4 pt-1">
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-2">
           {state.notice !== null && (
             <Banner
               tone="warn"
               action={
                 state.notice.action !== null && (
-                  <Button variant="ghost" onClick={() => setNav(state.notice?.action ?? "settings")}>
+                  <Button variant="ghost" size="small" onClick={() => setNav(state.notice?.action ?? "settings")}>
                     前往{state.notice.action === "settings" ? "设置" : "项目"}
                   </Button>
                 )
@@ -240,52 +397,93 @@ export function ChatPanel({ mode }: Props) {
             <Banner
               tone="warn"
               action={
-                <Button variant="ghost" onClick={() => setNav("settings")}>
+                <Button variant="ghost" size="small" onClick={() => setNav("settings")}>
                   前往设置
                 </Button>
               }
             >
-              尚未配置可用的模型，配置后才能发送提问。
+              尚未配置可用的模型或密钥，配置后即可发送指令。
             </Banner>
           )}
 
-          <div className="relative rounded-xl border border-line bg-card shadow-[0_12px_32px_-16px_rgba(0,0,0,0.8)] transition-colors duration-150 focus-within:border-hover motion-reduce:transition-none">
-            {mention !== null && candidates.length > 0 && (
-              <div role="listbox" aria-label="可引用的文件" className="absolute inset-x-2 bottom-full z-10 mb-1 max-h-60 overflow-y-auto rounded-lg border border-line bg-card py-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)]">
-                {candidates.map((path, index) => (
+          <div className="prism-console relative rounded-[18px] transition-shadow duration-200">
+            <div aria-hidden="true" className="prism-rim-subtle pointer-events-none mx-5 h-px opacity-80" />
+
+            {popupKind === "mention" && (
+              <div
+                role="listbox"
+                aria-label="可引用的文件"
+                className="prism-popover absolute inset-x-0 bottom-full z-20 mb-2 max-h-60 overflow-y-auto rounded-[12px] border border-line-strong p-1.5"
+              >
+                {mentionCandidates.map((path, index) => (
                   <button
                     key={path}
                     type="button"
                     role="option"
                     aria-selected={index === active}
-                    onClick={() => pick(path)}
+                    onClick={() => pickMention(path)}
                     onMouseEnter={() => setHighlight(index)}
                     className={join(
-                      "flex h-7 w-full items-center gap-2 px-2.5 text-left font-mono text-xs",
+                      "flex h-7 w-full items-center gap-2 rounded-[7px] px-2.5 text-left font-mono text-xs",
                       index === active ? "bg-hover text-fg" : "text-fg-subtle",
                     )}
                   >
-                    <FileCode className="size-3.5 shrink-0 text-fg-faint" aria-hidden="true" />
+                    <FileCode className="size-3.5 shrink-0 text-fg-ghost" aria-hidden="true" />
                     <span className="truncate">{path}</span>
                   </button>
                 ))}
               </div>
             )}
+
+            {popupKind === "slash" && (
+              <div
+                role="listbox"
+                aria-label="快捷命令"
+                className="prism-popover absolute inset-x-0 bottom-full z-20 mb-2 max-h-64 overflow-y-auto rounded-[12px] border border-line-strong p-1.5"
+              >
+                {slashCandidates.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={index === active}
+                    onClick={() => applySlash(item)}
+                    onMouseEnter={() => setHighlight(index)}
+                    className={join(
+                      "flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-xs",
+                      index === active ? "bg-hover text-fg" : "text-fg-subtle",
+                    )}
+                  >
+                    <span className="w-20 shrink-0 font-mono text-accent">{item.trigger}</span>
+                    <span className="font-medium text-fg">{item.label}</span>
+                    <span className="ml-auto hidden truncate text-[11px] text-fg-ghost sm:inline">{item.description}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             {referenced.length > 0 && (
               <div className="flex flex-wrap gap-1.5 px-4 pt-2.5">
                 {referenced.map((path) => (
-                  <Chip key={path} className="h-6 gap-1.5 rounded-md text-xs">
+                  <Chip key={path} tone="accent" className="h-5.5 gap-1">
                     <FileCode className="size-3 shrink-0" aria-hidden="true" />
                     <span className="truncate">{path}</span>
-                    <button type="button" aria-label={`取消引用 ${path}`} onClick={() => dropReference(path)} className="-mr-0.5 text-fg-faint hover:text-fg">
-                      <X className="size-3" aria-hidden="true" />
+                    <button
+                      type="button"
+                      aria-label={`取消引用 ${path}`}
+                      onClick={() => dropReference(path)}
+                      className="text-accent/70 hover:text-accent"
+                    >
+                      <X className="size-2.5" aria-hidden="true" />
                     </button>
                   </Chip>
                 ))}
               </div>
             )}
+
             <textarea
               ref={textarea}
+              data-console-mode={mode}
               value={state.draft}
               onChange={onChange}
               onKeyDown={onKeyDown}
@@ -293,45 +491,80 @@ export function ChatPanel({ mode }: Props) {
               aria-label="提问输入框"
               placeholder={copy.placeholder}
               spellCheck={false}
-              className="block max-h-56 min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-6 outline-none placeholder:text-fg-faint [field-sizing:content] caret-fg"
+              className="block max-h-48 min-h-[3.3rem] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[13.5px] leading-6 text-fg outline-none placeholder:text-fg-ghost [field-sizing:content] caret-accent"
             />
-            <div className="flex items-center gap-1.5 px-2 pb-2">
-              <Button variant="ghost" size="icon" aria-label="引用文件" title="引用文件（也可以直接输入 @）" onClick={promptReference}>
-                <Plus className="size-4" aria-hidden="true" />
+
+            <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-0.5">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 rounded-full"
+                aria-label="引用文件"
+                title="引用文件（输入 @）"
+                onClick={() => insertTrigger("@")}
+              >
+                <AtSign className="size-3.5" aria-hidden="true" />
               </Button>
-              <span className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-fg-subtle" title={copy.description}>
-                <ModeGlyph className={join("size-3.5", modeColor[mode])} aria-hidden="true" />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 rounded-full"
+                aria-label="快捷命令"
+                title="快捷命令与模板（输入 /）"
+                onClick={() => insertTrigger("/")}
+              >
+                <Slash className="size-3.5" aria-hidden="true" />
+              </Button>
+              <span
+                className="ml-1 inline-flex h-6 items-center gap-1.5 rounded-full bg-pill px-2.5 text-[11px] font-medium text-fg-subtle"
+                title={copy.description}
+              >
+                <ModeGlyph className="size-3 text-accent" aria-hidden="true" />
                 {copy.modeLabel}
               </span>
+
               <span className="flex-1" />
+
               <button
                 type="button"
                 onClick={() => setNav("settings")}
                 title="模型设置"
-                className="flex h-7 max-w-48 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-fg-subtle transition-colors duration-150 hover:bg-hover hover:text-fg motion-reduce:transition-none"
+                className="inline-flex h-7 max-w-48 items-center gap-1 rounded-full px-2.5 font-mono text-[11.5px] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
               >
-                <span className="truncate">{modelConfig.Model.trim() === "" ? "未配置模型" : modelConfig.Model}</span>
-                <ChevronDown className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
+                <span className="truncate">{modelConfig.Model.trim() || "未配置模型"}</span>
+                <ChevronDown className="size-3 shrink-0 text-fg-ghost" aria-hidden="true" />
               </button>
+
               {running ? (
-                <Button variant="primary" size="icon" className="rounded-md" aria-label="停止" title="停止回答" onClick={() => void cancel(mode)}>
+                <button
+                  type="button"
+                  aria-label="停止"
+                  title="停止回答"
+                  onClick={() => void cancel(mode)}
+                  className="inline-flex size-8 items-center justify-center rounded-full bg-warn-soft text-warn ring-1 ring-warn/35 transition-colors hover:bg-warn/25"
+                >
                   <Square className="size-3 fill-current" aria-hidden="true" />
-                </Button>
+                </button>
               ) : (
-                <Button
-                  variant="primary"
-                  size="icon"
-                  className="rounded-md"
+                <button
+                  type="button"
                   aria-label="发送"
                   title="发送（Enter）"
                   disabled={state.sending || state.draft.trim() === ""}
                   onClick={() => void send(mode)}
+                  className="inline-flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg shadow-[0_0_14px_-2px_var(--prism-accent)] transition-all hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-35 disabled:shadow-none"
                 >
                   <ArrowUp className="size-4" aria-hidden="true" />
-                </Button>
+                </button>
               )}
             </div>
           </div>
+
+          <p className="hidden items-center justify-center gap-2 text-[10.5px] text-fg-ghost sm:flex">
+            <span>Enter 发送 · Shift+Enter 换行</span>
+            <span>·</span>
+            <span><Kbd className="h-4 min-w-4 px-1 text-[9.5px]">Ctrl+K</Kbd> 命令面板</span>
+          </p>
         </div>
       </div>
     </section>

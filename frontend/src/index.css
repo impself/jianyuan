@@ -1,52 +1,267 @@
 @import "tailwindcss";
 
 /*
- * 源鉴的视觉基调：中性灰的底、近白色的主按钮、白色半透明的边框与悬浮层（对齐 ZCode / DSH 桌面端的暗色主题）。
- * 两个主模式各有一种身份色——编码是“青”，审计是“朱”；青同时表示通过，朱同时表示失败，黄铜色表示被拒绝或需要注意。
- * 状态永远配图标与文字，不单靠颜色。深色是唯一主题。
+ * 源鉴 · Obsidian Prism 光学设计系统
+ * 四套经典双态色板：深空黑曜（obsidian）、暖炭玄岩（warm）、白昼冷晶（crystal）、暖白画册（alabaster）。
+ * 核心美学：熏黑/冷晶半透明光学层叠、1px 内高光发丝线、极克制棱镜脊线光晕、无硬框流畅步骤时间线、舒展的 1.66 行高。
  */
-@theme {
-  /* 底色由深到浅：侧栏、面板、输入框与卡片、浮起的次级面板 */
-  --color-side: #0a0a0a;
-  --color-base: #171717;
-  --color-card: #262626;
-  --color-raise: #404040;
+@theme inline {
+  --color-side: var(--prism-side);
+  --color-base: var(--prism-canvas);
+  --color-card: var(--prism-card);
+  --color-raise: var(--prism-popover);
+  --color-elevated: var(--prism-elevated);
+  --color-pill: var(--prism-pill);
 
-  --color-fg: #e5e5e5;
-  --color-fg-subtle: #e5e5e599;
-  --color-fg-faint: #e5e5e54d;
+  --color-fg: var(--prism-fg);
+  --color-fg-subtle: var(--prism-fg-secondary);
+  --color-fg-faint: var(--prism-fg-muted);
+  --color-fg-ghost: var(--prism-fg-placeholder);
 
-  --color-primary: #fafafa;
-  --color-primary-fg: #0a0a0a;
+  --color-accent: var(--prism-accent);
+  --color-accent-hover: var(--prism-accent-hover);
+  --color-accent-soft: var(--prism-accent-soft);
+  --color-accent-border: var(--prism-accent-border);
+  --color-accent-fg: var(--prism-accent-fg);
 
-  --color-jade-300: #6fe3cb;
-  --color-jade-400: #34d3b3;
-  --color-jade-500: #19b795;
+  --color-primary: var(--prism-accent);
+  --color-primary-fg: var(--prism-accent-fg);
 
-  --color-cinnabar-300: #f89b83;
-  --color-cinnabar-400: #f47458;
-  --color-cinnabar-500: #e2543a;
+  --color-ok: var(--prism-ok);
+  --color-ok-soft: var(--prism-ok-soft);
+  --color-warn: var(--prism-warn);
+  --color-warn-soft: var(--prism-warn-soft);
+  --color-bad: var(--prism-bad);
+  --color-bad-soft: var(--prism-bad-soft);
 
-  --color-brass-300: #ecc27a;
-  --color-brass-400: #e0a94f;
+  --color-line: var(--prism-border-subtle);
+  --color-line-strong: var(--prism-border-default);
+  --color-hover: var(--prism-hover);
+  --color-surface: var(--prism-pill);
+  --color-bubble: var(--prism-bubble);
 
-  /* 白色半透明层：分隔线、悬浮与选中、更淡的衬底、提问气泡——叠在任何一级底色上深浅关系都对 */
-  --color-line: #fafafa1a;
-  --color-hover: #ffffff1a;
-  --color-surface: #ffffff0d;
-  --color-bubble: #ffffff14;
+  /* 历史色名映射至统一语义色 */
+  --color-jade-300: var(--prism-ok);
+  --color-jade-400: var(--prism-ok);
+  --color-jade-500: var(--prism-ok);
+  --color-cinnabar-300: var(--prism-bad);
+  --color-cinnabar-400: var(--prism-bad);
+  --color-cinnabar-500: var(--prism-bad);
+  --color-brass-300: var(--prism-warn);
+  --color-brass-400: var(--prism-warn);
 
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
-    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
+  --font-sans: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular,
+    Menlo, Monaco, "Liberation Mono", "Microsoft YaHei UI", monospace;
+}
+
+/* 1. 深空黑曜（Obsidian Dark）：冷调深灰高对比 + 钴蓝与棱镜微光 */
+:root,
+html[data-palette="obsidian"] {
+  color-scheme: dark;
+  --prism-side: #09090b;
+  --prism-canvas: #0e0e11;
+  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #3b82f618 0%, #8b5cf60d 42%, transparent 72%);
+  --prism-elevated: #131418eb;
+  --prism-card: #15161bd9;
+  --prism-popover: #17181ef5;
+  --prism-pill: #ffffff0e;
+  --prism-hover: #ffffff17;
+  --prism-bubble: #1b1e28cc;
+  --prism-bubble-border: #ffffff1a;
+
+  --prism-border-subtle: #ffffff12;
+  --prism-border-default: #ffffff22;
+  --prism-border-strong: #ffffff38;
+
+  --prism-fg: #f1f5f9;
+  --prism-fg-secondary: #cbd5e1;
+  --prism-fg-muted: #94a3b8;
+  --prism-fg-placeholder: #64748b;
+
+  --prism-accent: #60a5fa;
+  --prism-accent-hover: #7bb8fc;
+  --prism-accent-soft: #60a5fa22;
+  --prism-accent-border: #60a5fa54;
+  --prism-accent-fg: #07101c;
+
+  --prism-ok: #34d399;
+  --prism-ok-soft: #34d3991e;
+  --prism-warn: #fbbf24;
+  --prism-warn-soft: #fbbf241e;
+  --prism-bad: #f87171;
+  --prism-bad-soft: #f871711e;
+
+  --prism-rim: linear-gradient(90deg, transparent 4%, #38bdf8 26%, #60a5fa 48%, #a78bfa 72%, transparent 96%);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #60a5fa55 34%, #a78bfa4a 66%, transparent 92%);
+  --prism-thought-rail: #5cc6fc55;
+  --prism-specular: inset 0 1px 0 #ffffff17;
+  --prism-shadow-surface: 0 12px 32px -8px #00000080, 0 2px 8px -2px #00000050;
+  --prism-shadow-popover: 0 22px 54px -10px #000000a8, 0 0 0 1px #ffffff16;
+  --prism-shadow-focus: 0 0 0 1px #60a5fa58, 0 10px 30px -10px #3b82f642;
+  --prism-selection: #60a5fa38;
+  --prism-focus-ring: #60a5fa88;
+  --prism-scroll: #ffffff22;
+  --prism-scroll-hover: #ffffff40;
+  --overlay-bg: #05060999;
+  --prism-code-bg: #0a0b0f;
+}
+
+/* 2. 暖炭玄岩（Warm Charcoal）：低蓝光暖炭 + 陶土琥珀微光 */
+html[data-palette="warm"] {
+  color-scheme: dark;
+  --prism-side: #100f0d;
+  --prism-canvas: #171412;
+  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #e08a581a 0%, #eab34d0c 44%, transparent 72%);
+  --prism-elevated: #1f1b18eb;
+  --prism-card: #241f1bd9;
+  --prism-popover: #211d19f7;
+  --prism-pill: #f4e8d610;
+  --prism-hover: #f4e8d61c;
+  --prism-bubble: #2a241fcc;
+  --prism-bubble-border: #f4e8d61e;
+
+  --prism-border-subtle: #f4e8d612;
+  --prism-border-default: #f4e8d624;
+  --prism-border-strong: #f4e8d63e;
+
+  --prism-fg: #f5efe6;
+  --prism-fg-secondary: #d7cdc0;
+  --prism-fg-muted: #a6998a;
+  --prism-fg-placeholder: #7a6f63;
+
+  --prism-accent: #e08a58;
+  --prism-accent-hover: #eb9d6e;
+  --prism-accent-soft: #e08a5828;
+  --prism-accent-border: #e08a585c;
+  --prism-accent-fg: #160c05;
+
+  --prism-ok: #58b885;
+  --prism-ok-soft: #58b88520;
+  --prism-warn: #eab34d;
+  --prism-warn-soft: #eab34d20;
+  --prism-bad: #e56b5d;
+  --prism-bad-soft: #e56b5d20;
+
+  --prism-rim: linear-gradient(90deg, transparent 4%, #d97757 26%, #e08a58 50%, #eab34d 74%, transparent 96%);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #e08a5858 34%, #eab34d44 66%, transparent 92%);
+  --prism-thought-rail: #e08a585c;
+  --prism-specular: inset 0 1px 0 #fff4e414;
+  --prism-shadow-surface: 0 12px 32px -8px #0a070488, 0 2px 8px -2px #0a070452;
+  --prism-shadow-popover: 0 22px 54px -10px #080603b0, 0 0 0 1px #f4e8d61a;
+  --prism-shadow-focus: 0 0 0 1px #e08a5862, 0 10px 30px -10px #e08a5842;
+  --prism-selection: #e08a583a;
+  --prism-focus-ring: #e08a5888;
+  --prism-scroll: #f4e8d624;
+  --prism-scroll-hover: #f4e8d640;
+  --overlay-bg: #08060399;
+  --prism-code-bg: #12100e;
+}
+
+/* 3. 白昼冷晶（Daylight Crystal）：清冷浅灰蓝侧栏 + 通透画布 + 钴蓝 */
+html[data-palette="crystal"] {
+  color-scheme: light;
+  --prism-side: #e8eef6;
+  --prism-canvas: #f4f7fb;
+  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #3b82f614 0%, #8b5cf60b 44%, transparent 72%);
+  --prism-elevated: #ffffffeb;
+  --prism-card: #ffffffdf;
+  --prism-popover: #fffffff8;
+  --prism-pill: #0f172a0b;
+  --prism-hover: #0f172a12;
+  --prism-bubble: #e6eefc;
+  --prism-bubble-border: #2563eb22;
+
+  --prism-border-subtle: #0f172a12;
+  --prism-border-default: #0f172a20;
+  --prism-border-strong: #0f172a36;
+
+  --prism-fg: #0f172a;
+  --prism-fg-secondary: #334155;
+  --prism-fg-muted: #64748b;
+  --prism-fg-placeholder: #94a3b8;
+
+  --prism-accent: #2563eb;
+  --prism-accent-hover: #1d4ed8;
+  --prism-accent-soft: #2563eb16;
+  --prism-accent-border: #2563eb44;
+  --prism-accent-fg: #ffffff;
+
+  --prism-ok: #059669;
+  --prism-ok-soft: #10b98118;
+  --prism-warn: #d97706;
+  --prism-warn-soft: #d9770616;
+  --prism-bad: #dc2626;
+  --prism-bad-soft: #dc262614;
+
+  --prism-rim: linear-gradient(90deg, transparent 4%, #3b82f6 28%, #8b5cf6 52%, #06b6d4 74%, transparent 96%);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #3b82f648 34%, #8b5cf638 66%, transparent 92%);
+  --prism-thought-rail: #2563eb4a;
+  --prism-specular: inset 0 1px 0 #ffffffeb;
+  --prism-shadow-surface: 0 10px 26px -8px #0f172a18, 0 2px 6px -2px #0f172a0d;
+  --prism-shadow-popover: 0 20px 48px -12px #0f172a26, 0 0 0 1px #0f172a10;
+  --prism-shadow-focus: 0 0 0 1px #2563eb55, 0 10px 28px -10px #2563eb2c;
+  --prism-selection: #2563eb24;
+  --prism-focus-ring: #2563eb80;
+  --prism-scroll: #0f172a1f;
+  --prism-scroll-hover: #0f172a3a;
+  --overlay-bg: #0f172a45;
+  --prism-code-bg: #eef2f8;
+}
+
+/* 4. 暖白画册（Warm Alabaster）：柔和暖白纸感 + 赤陶 */
+html[data-palette="alabaster"] {
+  color-scheme: light;
+  --prism-side: #ebe6dc;
+  --prism-canvas: #f8f5ef;
+  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #d9774516 0%, #eab3080b 44%, transparent 72%);
+  --prism-elevated: #fdf9f3f0;
+  --prism-card: #fffcf7e2;
+  --prism-popover: #fdf9f2fa;
+  --prism-pill: #4434240d;
+  --prism-hover: #44342416;
+  --prism-bubble: #efe7db;
+  --prism-bubble-border: #c96a3a26;
+
+  --prism-border-subtle: #44342414;
+  --prism-border-default: #44342424;
+  --prism-border-strong: #4434243b;
+
+  --prism-fg: #29221c;
+  --prism-fg-secondary: #53473b;
+  --prism-fg-muted: #7c6f62;
+  --prism-fg-placeholder: #a49688;
+
+  --prism-accent: #c96a3a;
+  --prism-accent-hover: #b25a2e;
+  --prism-accent-soft: #c96a3a18;
+  --prism-accent-border: #c96a3a48;
+  --prism-accent-fg: #ffffff;
+
+  --prism-ok: #2f855a;
+  --prism-ok-soft: #2f855a18;
+  --prism-warn: #b77014;
+  --prism-warn-soft: #c07a1c18;
+  --prism-bad: #c53030;
+  --prism-bad-soft: #c5303016;
+
+  --prism-rim: linear-gradient(90deg, transparent 4%, #d97745 26%, #eab308 52%, #e08a58 74%, transparent 96%);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #c96a3a4d 34%, #eab30838 66%, transparent 92%);
+  --prism-thought-rail: #c96a3a4d;
+  --prism-specular: inset 0 1px 0 #fffdf9eb;
+  --prism-shadow-surface: 0 10px 26px -8px #382a1a16, 0 2px 6px -2px #382a1a0d;
+  --prism-shadow-popover: 0 20px 48px -12px #382a1a22, 0 0 0 1px #44342412;
+  --prism-shadow-focus: 0 0 0 1px #c96a3a52, 0 10px 28px -10px #c96a3a26;
+  --prism-selection: #c96a3a24;
+  --prism-focus-ring: #c96a3a80;
+  --prism-scroll: #44342420;
+  --prism-scroll-hover: #4434243b;
+  --overlay-bg: #29221c44;
+  --prism-code-bg: #f1ece3;
 }
 
 @layer base {
-  :root {
-    --focus: #ffffff40;
-  }
-
   html,
   body,
   #root {
@@ -56,25 +271,26 @@
   body {
     margin: 0;
     overflow: hidden;
-    background: var(--color-base);
-    color: var(--color-fg);
+    background: var(--prism-canvas);
+    color: var(--prism-fg);
     font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.6;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-size: 13.5px;
+    line-height: 1.62;
+    letter-spacing: -0.003em;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
 
   :focus-visible {
-    outline: 2px solid var(--focus);
+    outline: 2px solid var(--prism-focus-ring);
     outline-offset: 2px;
   }
 
   ::selection {
-    background: #ffffff29;
+    background: var(--prism-selection);
   }
 
-  /* 拖拽区里的控件必须能点：可拖拽是继承下来的，所以在这里统一把交互元素排除出去。 */
   button,
   input,
   textarea,
@@ -83,14 +299,9 @@
     --wails-draggable: no-drag;
   }
 
-  /*
-   * 滚动条只用 -webkit- 伪元素这一条路：8 像素宽、轨道透明、滑块 4 像素圆角、悬停变亮。
-   * 不能同时声明 scrollbar-width 或 scrollbar-color——Chromium 一见到它们就会丢掉下面全部伪元素规则，
-   * 悬停变色和圆角都会失效。
-   */
   ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
 
   ::-webkit-scrollbar-track,
@@ -99,12 +310,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-    background: #ffffff24;
+    border-radius: 999px;
+    background: var(--prism-scroll);
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #ffffff42;
+    background: var(--prism-scroll-hover);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -118,7 +329,6 @@
   }
 }
 
-/* 窗口没有系统标题栏：标了 drag-region 的元素按住可以拖动窗口，它里面的按钮要标 no-drag 才能点。 */
 @utility drag-region {
   --wails-draggable: drag;
 }
@@ -127,21 +337,137 @@
   --wails-draggable: no-drag;
 }
 
-/* 新内容进入时的轻微上浮淡入。 */
-@utility animate-enter {
-  animation: enter 0.26s ease-out;
+@utility num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-/* 回答进行中，在正文的最后一行后面画一个闪烁的光标块。 */
+/* 光学背景氛围：仅在主画布顶部铺一层极淡的径向光晕 */
+@utility prism-canvas-bg {
+  background-color: var(--prism-canvas);
+  background-image: var(--prism-canvas-glow);
+}
+
+/* 熏黑/冷晶玻璃卡片表面（顶部 1px 内高光 + 柔影） */
+@utility prism-surface {
+  background: var(--prism-card);
+  backdrop-filter: blur(16px) saturate(1.12);
+  -webkit-backdrop-filter: blur(16px) saturate(1.12);
+  box-shadow: var(--prism-specular), var(--prism-shadow-surface);
+}
+
+/* 悬浮弹层表面（命令面板、补全菜单） */
+@utility prism-popover {
+  background: var(--prism-popover);
+  backdrop-filter: blur(22px) saturate(1.18);
+  -webkit-backdrop-filter: blur(22px) saturate(1.18);
+  box-shadow: var(--prism-specular), var(--prism-shadow-popover);
+}
+
+/* 极细棱镜极光脊线（低速流动呼吸，尊重 reduced-motion） */
+@utility prism-rim-line {
+  background: var(--prism-rim);
+  background-size: 200% 100%;
+  animation: prism-flow 12s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility prism-rim-subtle {
+  background: var(--prism-rim-subtle);
+}
+
+/* 熏黑/冷晶玻璃上的极淡光学微噪点纹理（消除塑料平涂感） */
+@utility prism-grain {
+  background-image:
+    var(--prism-canvas-glow),
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
+}
+
+/* 空状态启动台背后的克制双层棱镜氛围光环 */
+@utility prism-halo {
+  background: radial-gradient(50% 50% at 50% 50%, var(--prism-accent-soft) 0%, transparent 72%);
+  filter: blur(28px);
+  animation: halo-breathe 8s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@layer components {
+  .answer-markdown p { @apply whitespace-pre-wrap leading-[1.68]; }
+  .answer-markdown h1 { @apply mt-1 text-lg leading-7 font-semibold tracking-tight text-fg; }
+  .answer-markdown h2 { @apply mt-1 text-[16px] leading-6 font-semibold tracking-tight text-fg; }
+  .answer-markdown :is(h3, h4, h5, h6) { @apply text-[14.5px] leading-6 font-semibold text-fg; }
+  .answer-markdown strong { @apply font-semibold text-fg; }
+  /* 对齐 Obsidian Prism Codex Flow：无硬边框的行内代码软胶囊 */
+  .answer-markdown :not(pre) > code {
+    @apply rounded-[5px] bg-pill px-1.5 py-[1.5px] font-mono text-[12.5px] text-fg;
+  }
+  .answer-markdown a {
+    @apply text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent;
+  }
+  .answer-markdown ul { @apply list-disc space-y-1.5 pl-[18px]; }
+  .answer-markdown ol { @apply list-decimal space-y-1.5 pl-[18px]; }
+  .answer-markdown blockquote {
+    @apply space-y-2 border-l-2 border-[var(--prism-thought-rail)] pl-3.5 text-fg-subtle;
+  }
+  .answer-markdown table { @apply w-full border-collapse text-[13px] leading-5; }
+  .answer-markdown th {
+    @apply border-b border-line-strong bg-pill px-3 py-2 text-left text-xs font-medium text-fg-subtle;
+  }
+  .answer-markdown td { @apply border-b border-line px-3 py-2 align-top; }
+  .answer-markdown tbody tr:last-child td { @apply border-b-0; }
+  .answer-markdown hr { @apply my-4 border-line; }
+
+  .prism-code-body {
+    background: var(--prism-code-bg);
+  }
+
+  .prism-bubble-user {
+    background: var(--prism-bubble);
+    border: 1px solid var(--prism-bubble-border);
+    box-shadow: var(--prism-specular), 0 4px 14px -6px #00000038;
+  }
+
+  .prism-console {
+    background: var(--prism-elevated);
+    border: 1px solid var(--prism-border-default);
+    backdrop-filter: blur(18px) saturate(1.14);
+    -webkit-backdrop-filter: blur(18px) saturate(1.14);
+    box-shadow: var(--prism-specular), var(--prism-shadow-surface);
+  }
+  .prism-console:focus-within {
+    border-color: var(--prism-accent-border);
+    box-shadow: var(--prism-specular), var(--prism-shadow-focus);
+  }
+
+  [cmdk-group-heading] {
+    @apply px-2.5 py-1.5 text-[11px] font-medium tracking-wide text-fg-faint;
+  }
+  [cmdk-item][data-selected="true"] {
+    @apply bg-hover text-fg;
+  }
+}
+
+@utility animate-enter {
+  animation: enter 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 @utility streaming-caret {
   & > :last-child::after {
     content: "";
     display: inline-block;
-    width: 8px;
-    height: 15px;
-    margin-left: 2px;
+    width: 6px;
+    height: 14px;
+    margin-left: 3px;
     vertical-align: -2px;
-    background: var(--color-fg);
+    border-radius: 2px;
+    background: var(--prism-accent);
+    box-shadow: 0 0 8px var(--prism-accent);
     animation: caret-blink 1s steps(2, start) infinite;
   }
 
@@ -149,6 +475,14 @@
     & > :last-child::after {
       animation: none;
     }
+  }
+}
+
+@utility pulse-dot {
+  animation: signal-pulse 1.8s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
   }
 }
 
@@ -160,11 +494,21 @@
 }
 
 @keyframes caret-blink {
-  from {
-    opacity: 1;
-  }
+  from { opacity: 1; }
+  to { opacity: 0.2; }
+}
 
-  to {
-    opacity: 0;
-  }
+@keyframes signal-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@keyframes prism-flow {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+@keyframes halo-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 0.85; transform: scale(1.06); }
 }

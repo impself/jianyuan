@@ -17,6 +17,8 @@ export interface ToolTrace {
 
 export interface TurnView {
   prompt: string;
+  thinking: string;
+  isThinking: boolean;
   tools: ToolTrace[];
   answer: string;
   tone: Tone;
@@ -47,14 +49,48 @@ function numField(obj: Record<string, unknown>, key: string): number {
   return typeof val === "number" && Number.isFinite(val) ? val : 0;
 }
 
-/** readTurn 把一次问答的事件折叠成提问、工具轨迹、回答与结果元信息。 */
+/**
+ * splitThinkTag 处理部分 OpenAI 兼容模型直接把思考过程包裹在正文开头 `<think>...</think>` 的情况（含流式未闭合）。
+ */
+function splitThinkTag(raw: string): { thinking: string; answer: string; open: boolean } {
+  const trimmedStart = raw.trimStart();
+  if (!trimmedStart.startsWith("<think>")) {
+    return { thinking: "", answer: raw, open: false };
+  }
+  const innerStart = "<think>".length;
+  const closeAt = trimmedStart.indexOf("</think>", innerStart);
+  if (closeAt === -1) {
+    return { thinking: trimmedStart.slice(innerStart).trimStart(), answer: "", open: true };
+  }
+  return {
+    thinking: trimmedStart.slice(innerStart, closeAt).trim(),
+    answer: trimmedStart.slice(closeAt + "</think>".length).trimStart(),
+    open: false,
+  };
+}
+
+/** readTurn 把一次问答的事件折叠成提问、思考过程、工具轨迹、回答与结果元信息。 */
 export function readTurn(turn: ChatTurn): TurnView {
   const events = turn.events ?? [];
   const prompt = events.find((event) => event.kind === "prompt")?.text ?? "";
-  const answer = events
+  const streamThinking = events
+    .filter((event) => event.kind === "thinking_delta")
+    .map((event) => event.text)
+    .join("");
+  const rawAnswer = events
     .filter((event) => event.kind === "text_delta")
     .map((event) => event.text)
     .join("");
+
+  let thinking = streamThinking;
+  let answer = rawAnswer;
+  let thinkTagOpen = false;
+  if (thinking === "" && rawAnswer !== "") {
+    const split = splitThinkTag(rawAnswer);
+    thinking = split.thinking;
+    answer = split.answer;
+    thinkTagOpen = split.open;
+  }
 
   const tools: ToolTrace[] = [];
   const byCallId = new Map<string, ToolTrace>();
@@ -108,22 +144,23 @@ export function readTurn(turn: ChatTurn): TurnView {
     }
   }
 
+  const isThinking = turn.state === "running" && thinking !== "" && (thinkTagOpen || answer === "");
   const failure = events.find((event) => event.kind === "error");
   const finished = events.find((event) => event.kind === "finished");
   if (turn.state === "running") {
-    return { prompt, tools, answer, tone: "run", failureCode: null, finishReason: null };
+    return { prompt, thinking, isThinking, tools, answer, tone: "run", failureCode: null, finishReason: null };
   }
   if (failure !== undefined) {
-    return { prompt, tools, answer, tone: "bad", failureCode: failure.text, finishReason: null };
+    return { prompt, thinking, isThinking: false, tools, answer, tone: "bad", failureCode: failure.text, finishReason: null };
   }
   switch (turn.state) {
     case "completed":
-      return { prompt, tools, answer, tone: "ok", failureCode: null, finishReason: finished?.text ?? "end_turn" };
+      return { prompt, thinking, isThinking: false, tools, answer, tone: "ok", failureCode: null, finishReason: finished?.text ?? "end_turn" };
     case "partial":
-      return { prompt, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? null };
+      return { prompt, thinking, isThinking: false, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? null };
     case "cancelled":
-      return { prompt, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? "cancelled" };
+      return { prompt, thinking, isThinking: false, tools, answer, tone: "warn", failureCode: null, finishReason: finished?.text ?? "cancelled" };
     default:
-      return { prompt, tools, answer, tone: "bad", failureCode: "", finishReason: null };
+      return { prompt, thinking, isThinking: false, tools, answer, tone: "bad", failureCode: "", finishReason: null };
   }
 }

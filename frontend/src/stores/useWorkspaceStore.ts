@@ -4,7 +4,10 @@ import { ShellService } from "../../bindings/yuanjian/cmd/yuanjian";
 import { ChatService, ProjectService, SettingsService } from "../../bindings/yuanjian/internal/app";
 import type { ChatTurn, ModelConfig, ModelUsage } from "../../bindings/yuanjian/internal/app";
 import type { Project, Revision } from "../../bindings/yuanjian/internal/store";
+import { draftJournal } from "../lib/draftJournal";
 import { describeError, sendFailure } from "../lib/errors";
+import { directoryNodes } from "../lib/fileTree";
+import type { DirectoryListing } from "../lib/fileTree";
 import { streamTaskEvents } from "../lib/events";
 import type { TaskEvent } from "../lib/events";
 import { followTask } from "../lib/follow";
@@ -14,6 +17,7 @@ export type Mode = "coding" | "audit";
 export type NavKey = "projects" | "coding" | "audit" | "tasks" | "settings";
 
 const allModes: readonly Mode[] = ["coding", "audit"];
+const workspaceDraftKey = (projectID: string, mode: Mode): string => projectID + ":" + mode;
 
 /** draftSaveDelay 是输入停止多久后把草稿写回后端；切换视图不会触发写入。 */
 const draftSaveDelay = 400;
@@ -50,6 +54,8 @@ interface WorkspaceState {
   error: string | null;
   project: Project | null;
   revision: Revision | null;
+  browseEpoch: number;
+  directories: ReadonlyMap<string, DirectoryListing>;
   files: string[];
   recent: Project[];
   modes: Record<Mode, ModeState>;
@@ -62,10 +68,11 @@ interface WorkspaceState {
   dismissError(): void;
   openFolder(): Promise<void>;
   openPath(path: string): Promise<void>;
+  loadDirectory(path: string): Promise<void>;
   refreshRevision(): Promise<void>;
   updateScope(allowed: string[], denied: string[]): Promise<void>;
-    setDraft(mode: Mode, text: string): void;
-    flushAllDrafts(): Promise<void>;
+  setDraft(mode: Mode, text: string): void;
+  flushAllDrafts(): Promise<boolean>;
   insertMention(mode: Mode, start: number, end: number, path: string): void;
   appendMention(mode: Mode, path: string): void;
   send(mode: Mode): Promise<void>;
@@ -95,7 +102,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
   // 事件流与草稿定时器是运行时资源，不放进可订阅状态。
   const streams = new Map<Mode, AbortController>();
   const draftTimers = new Map<Mode, ReturnType<typeof setTimeout>>();
-  const savedDrafts = new Map<Mode, string>();
+  const savedDrafts = new Map<string, string>();
+  const draftWrites = new Map<string, Promise<boolean>>();
   let booting: Promise<void> | null = null;
 
   const patchMode = (mode: Mode, patch: Partial<ModeState>): void => {
@@ -198,16 +206,26 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     }
   };
 
-  const persistDraft = async (mode: Mode, sessionID: string, text: string): Promise<void> => {
-    if (savedDrafts.get(mode) === text) {
-      return;
-    }
-    try {
-      await ChatService.SaveDraft(sessionID, text);
-      savedDrafts.set(mode, text);
-    } catch (error) {
-      patchMode(mode, { error: "草稿保存失败：" + describeError(error) });
-    }
+  const persistDraft = async (mode: Mode, sessionID: string, text: string): Promise<boolean> => {
+    const write = (draftWrites.get(sessionID) ?? Promise.resolve()).then(async () => {
+      try {
+        if (savedDrafts.get(sessionID) !== text) {
+          await ChatService.SaveDraft(sessionID, text);
+          savedDrafts.set(sessionID, text);
+        }
+        draftJournal.acknowledge(sessionID, text);
+        return true;
+      } catch (error) {
+        const message = "草稿保存失败：" + describeError(error);
+        if (get().modes[mode].sessionID === sessionID) patchMode(mode, { error: message });
+        set({ error: message });
+        return false;
+      }
+    });
+    draftWrites.set(sessionID, write);
+    const saved = await write;
+    if (draftWrites.get(sessionID) === write) draftWrites.delete(sessionID);
+    return saved;
   };
 
   const clearDraftTimer = (mode: Mode): void => {
@@ -225,12 +243,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
   };
 
   // flushDraft 立刻把一个模式的草稿写回后端；关窗前等不及防抖定时器时用它。
-  const flushDraft = async (mode: Mode): Promise<void> => {
+  const flushDraft = async (mode: Mode): Promise<boolean> => {
     clearDraftTimer(mode);
     const { sessionID, draft } = get().modes[mode];
-    if (sessionID !== null) {
-      await persistDraft(mode, sessionID, draft);
-    }
+    return sessionID === null || persistDraft(mode, sessionID, draft);
   };
 
   const openMode = async (mode: Mode, projectID: string): Promise<void> => {
@@ -240,17 +256,25 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     }
     const previous = get().modes[mode];
     const isNew = previous.sessionID !== session.SessionID;
+    const pending = isNew ? draftJournal.read(session.SessionID) : null;
+    const draftKey = workspaceDraftKey(projectID, mode);
+    const unlockedDraft = isNew ? draftJournal.read(draftKey) : null;
+    const draft = isNew ? pending ?? unlockedDraft ?? session.DraftText : previous.draft;
     patchMode(mode, {
       sessionID: session.SessionID,
-      draft: isNew ? session.DraftText : previous.draft,
+      draft,
       turns: isNew ? [] : previous.turns,
-      sending: isNew ? false : previous.sending,
       activeTaskID: isNew ? null : previous.activeTaskID,
       notice: null,
       error: null,
     });
     if (isNew) {
-      savedDrafts.set(mode, session.DraftText);
+      if (previous.sessionID !== null) savedDrafts.delete(previous.sessionID);
+      savedDrafts.set(session.SessionID, session.DraftText);
+      if ((pending !== null || unlockedDraft !== null) &&
+        (await persistDraft(mode, session.SessionID, draft)) && unlockedDraft !== null) {
+        draftJournal.acknowledge(draftKey, unlockedDraft);
+      }
     }
     await loadHistory(mode, true);
   };
@@ -264,12 +288,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     });
   };
 
-  /** enterProject 载入一个已登记的项目：只读最新快照，不重新扫描，也不发任何模型请求。 */
   const enterProject = async (project: Project): Promise<void> => {
     set({ busy: true, error: null });
     try {
       const revision = await ProjectService.CurrentRevision(project.ProjectID);
-      const files = (await ProjectService.ListFiles(project.ProjectID)) ?? [];
       for (const mode of allModes) {
         const state = get().modes[mode];
         stopMode(mode);
@@ -277,14 +299,33 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
           await persistDraft(mode, state.sessionID, state.draft);
         }
       }
-      set({ project, revision, files });
-      for (const mode of allModes) {
-        await openMode(mode, project.ProjectID);
+      set((state) => ({
+        project, revision,
+        browseEpoch: state.browseEpoch + 1,
+        directories: new Map(), files: [],
+        modes: state.project?.ProjectID === project.ProjectID ? state.modes : {
+          coding: { ...emptyMode(), draft: draftJournal.read(workspaceDraftKey(project.ProjectID, "coding")) ?? "" },
+          audit: { ...emptyMode(), draft: draftJournal.read(workspaceDraftKey(project.ProjectID, "audit")) ?? "" },
+        },
+      }));
+      if (revision !== null) {
+        for (const mode of allModes) {
+          await openMode(mode, project.ProjectID);
+        }
       }
     } catch (error) {
       set({ error: "打开项目失败：" + describeError(error) });
     } finally {
       set({ busy: false });
+    }
+  };
+
+  const lockRevision = async (projectID: string): Promise<void> => {
+    const revision = await ProjectService.RefreshRevision(projectID);
+    if (revision === null) throw new Error("后端没有返回版本");
+    set({ revision });
+    for (const mode of allModes) {
+      await openMode(mode, projectID);
     }
   };
 
@@ -313,11 +354,18 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
   };
 
   const setDraft = (mode: Mode, text: string): void => {
-    const sessionID = get().modes[mode].sessionID;
+    const { modes, project } = get();
+    const sessionID = modes[mode].sessionID;
     patchMode(mode, { draft: text, notice: null });
-    if (sessionID === null) {
-      return;
+    const key = sessionID ?? (project === null ? null : workspaceDraftKey(project.ProjectID, mode));
+    if (key === null) return;
+    // 刷新和系统关窗不会等待 Go 调用；SQLite 确认保存前保留当前会话的待写内容。
+    try {
+      draftJournal.stage(key, text);
+    } catch (error) {
+      patchMode(mode, { error: "无法暂存草稿：" + describeError(error) });
     }
+    if (sessionID === null) return;
     clearDraftTimer(mode);
     draftTimers.set(
       mode,
@@ -339,6 +387,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     error: null,
     project: null,
     revision: null,
+    browseEpoch: 0,
+    directories: new Map(),
     files: [],
     recent: [],
     modes: { coding: emptyMode(), audit: emptyMode() },
@@ -370,7 +420,6 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
     },
 
-    // OpenProject 会核对目录、登记项目并扫描出一份新版本；路径失效时它会把原因报回来。
     openPath: async (path) => {
       const target = path.trim();
       if (get().busy || target === "") {
@@ -391,6 +440,25 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
     },
 
+    loadDirectory: async (path) => {
+      const { project, browseEpoch, directories } = get();
+      if (project === null) return;
+      const status = directories.get(path)?.status;
+      if (status === "ready" || status === "loading") return;
+      set({ directories: new Map(directories).set(path, { status: "loading" }) });
+      try {
+        const entries = directoryNodes(path, await ProjectService.ListDirectory(project.ProjectID, path));
+        set((state) => state.browseEpoch !== browseEpoch ? state : {
+          directories: new Map(state.directories).set(path, { status: "ready", entries }),
+          files: [...state.files, ...entries.filter((entry) => !entry.isDirectory).map((entry) => entry.path)],
+        });
+      } catch (error) {
+        set((state) => state.browseEpoch !== browseEpoch ? state : {
+          directories: new Map(state.directories).set(path, { status: "error", message: describeError(error) }),
+        });
+      }
+    },
+
     refreshRevision: async () => {
       const project = get().project;
       if (project === null || get().busy) {
@@ -398,13 +466,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
       set({ busy: true, error: null });
       try {
-        const revision = await ProjectService.RefreshRevision(project.ProjectID);
-        const files = (await ProjectService.ListFiles(project.ProjectID)) ?? [];
-        set({ revision, files });
-        // 两个会话都要跟到新版本上；会话与草稿保持不变。
-        for (const mode of allModes) {
-          await openMode(mode, project.ProjectID);
-        }
+        await lockRevision(project.ProjectID);
+        set((state) => ({ browseEpoch: state.browseEpoch + 1, directories: new Map(), files: [] }));
       } catch (error) {
         set({ error: "重新扫描失败：" + describeError(error) });
       } finally {
@@ -413,29 +476,26 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     },
 
     updateScope: async (allowed, denied) => {
-      const project = get().project;
-      if (project === null) {
+      const { project, busy, revision } = get();
+      if (project === null || busy) {
         return;
       }
-      set({ error: null });
+      set({ busy: true, error: null });
       try {
         await ProjectService.UpdateScope(project.ProjectID, allowed, denied);
+        set((state) => ({ browseEpoch: state.browseEpoch + 1, directories: new Map(), files: [], revision: null }));
         await loadRecent();
+        if (revision !== null) await lockRevision(project.ProjectID);
       } catch (error) {
         set({ error: "保存读取范围失败：" + describeError(error) });
-        return;
+      } finally {
+        set({ busy: false });
       }
-      // 范围变了，文件清单要跟着重新扫描；refreshRevision 自己负责忙碌状态。
-      await get().refreshRevision();
     },
 
     setDraft,
 
-    flushAllDrafts: async () => {
-      for (const mode of allModes) {
-        await flushDraft(mode);
-      }
-    },
+    flushAllDrafts: async () => (await Promise.all(allModes.map(flushDraft))).every(Boolean),
 
     insertMention: (mode, start, end, path) => {
       const draft = get().modes[mode].draft;
@@ -450,9 +510,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
 
     send: async (mode) => {
       const state = get();
+      const project = state.project;
       const current = state.modes[mode];
       const text = current.draft.trim();
-      if (state.project === null || current.sessionID === null) {
+      if (project === null) {
         patchMode(mode, { notice: { text: "请先在「项目」页打开一个文件夹。", action: "projects" } });
         return;
       }
@@ -468,28 +529,42 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         return;
       }
       patchMode(mode, { notice: null, error: null, sending: true });
+      let sessionID = current.sessionID;
+      const isCurrent = (): boolean => get().project?.ProjectID === project.ProjectID &&
+        (sessionID === null || get().modes[mode].sessionID === sessionID);
       try {
-        const taskID = await ChatService.SendPrompt(current.sessionID, text, state.modelConfig);
-        if (get().modes[mode].sessionID !== current.sessionID) {
+        if (state.revision === null || sessionID === null) {
+          set({ busy: true });
+          try {
+            if (state.revision === null) await lockRevision(project.ProjectID);
+            else await openMode(mode, project.ProjectID);
+            sessionID = get().modes[mode].sessionID;
+          } finally {
+            set({ busy: false });
+          }
+        }
+        if (sessionID === null) throw new Error("后端没有返回会话");
+        const taskID = await ChatService.SendPrompt(sessionID, text, state.modelConfig);
+        if (get().modes[mode].sessionID !== sessionID) {
           return;
         }
         if (get().modes[mode].draft === current.draft) {
+          setDraft(mode, "");
           clearDraftTimer(mode);
-          patchMode(mode, { draft: "" });
-          await persistDraft(mode, current.sessionID, "");
+          await persistDraft(mode, sessionID, "");
         }
         await loadHistory(mode, false);
-        if (get().modes[mode].sessionID !== current.sessionID) {
+        if (get().modes[mode].sessionID !== sessionID) {
           return;
         }
         const turn = get().modes[mode].turns.find((item) => item.task_id === taskID);
         await follow(mode, taskID, maxSeq(turn));
       } catch (error) {
-        if (get().modes[mode].sessionID === current.sessionID) {
+        if (isCurrent()) {
           patchMode(mode, { error: sendFailure(error) });
         }
       } finally {
-        if (get().modes[mode].sessionID === current.sessionID) {
+        if (isCurrent()) {
           patchMode(mode, { sending: false });
         }
       }

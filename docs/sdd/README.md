@@ -24,9 +24,9 @@
 | `S1-02` | SHA-256 Artifact 仓 + 基础 Repo CRUD 与并发压测 | ~450 行 | `S1-01` | [SPEC-001](SPEC-001.md) | **`done`** |
 | `S1-03` | Windows DPAPI 密钥托管 + 回环 `ModelProxy` 轻量账本与 `httptest` 故障单测 | ~450 行 | `S1-02` | [S1-03](S1-03.md) | **`done`** |
 | `S1-04` | `pi-runner` 薄壳（TypeScript 锁定 Pi SDK 1.10.0、禁用内置工具、JSONL 桥接） | ~350 行 | `S1-02` | [S1-04](S1-04.md) | **`done`** |
-| `S1-05` | Go `piworker` 进程管理（JobObject 防僵尸、JSONL 路由）+ **真实模型端到端验收** | ~450 行 | `S1-03`, `S1-04` | [S1-05](S1-05.md) | `ready` |
+| `S1-05` | Go `piworker` 进程管理（JobObject 防僵尸、JSONL 路由）+ **真实模型端到端验收** | ~450 行 | `S1-03`, `S1-04` | [S1-05](S1-05.md) | **`done`** |
 | `S1-06` | 工作区扫描/路径防逃逸（`workspace/`）+ Go 应用层 Service 与回环 SSE | ~500 行 | `S1-05` | [S1-06](S1-06.md) | **`done`** |
-| `S1-07` | Wails v3 桌面壳 + React 19 双模式最小对话界面（打开目录/双草稿/流式回复） | ~550 行 | `S1-06` | [S1-07](S1-07.md) | **`待验收`** |
+| `S1-07` | Wails v3 桌面壳 + React 19 双模式最小对话界面（打开目录/双草稿/流式回复） | ~550 行 | `S1-06` | [S1-07](S1-07.md) | **`done`**（[修正后真实模型复验](../outputs/S1-07-修正后真实模型复验.md)） |
 
 ---
 
@@ -36,8 +36,8 @@
 
 | 编号 | 原子任务内容 | 预计体量 | 前置依赖 | 施工单 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| `S2-01` | 官方 `go-tree-sitter` 封装 + C/C++/Python 符号与入口点提取 | ~450 行 | `S1-07` | [S2-01](S2-01.md) | `draft` |
-| `S2-02` | 跨文件调用图 + BFS 五档 `reachability`（含循环孤岛/未知）与 `is_deprecated` | ~450 行 | `S2-01` | [S2-02](S2-02.md) | `draft` |
+| `S2-01` | 官方 `go-tree-sitter` 封装 + C/C++/Python/Java/Go 符号与入口点提取 | ~450 行 | `S1-07` | [S2-01](S2-01.md) | **`done`** |
+| `S2-02` | 五种语言的跨文件调用图、BFS 五档 `reachability` 与 Pi 只读工具 | 见子任务 | `S2-01` | [S2-02](S2-02.md) | **`done`** |
 | `S2-03` | 内嵌 MinGit + 普通目录影子裸仓 + `worktree_leases` 写锁与 `Shelve/Resume` 暂存草案 | ~500 行 | `S1-07` | [S2-03](S2-03.md) | `draft` |
 | `S2-04` | 分组 Diff 解析（`feature/cleanup`）与防冲突落盘 + 前端 Monaco 分栏审批面板 | ~550 行 | `S2-03` | [S2-04](S2-04.md) | `draft` |
 | `S2-05` | Windows Docker/Podman 探测 + 五重隔离执行器 + 无容器 `blocked` 优雅降级 | ~500 行 | `S1-07` | [S2-05](S2-05.md) | `draft` |

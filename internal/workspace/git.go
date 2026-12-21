@@ -24,11 +24,16 @@ const maxGitMetaBytes = 1 << 20
 // 读到的内容一律按不可信输入对待：单个文件不得超过 maxGitMetaBytes，提交号必须是完整的对象号，
 // 引用名不得带控制字符。不满足的按出错处理，返回的分支名与提交号因此不会夹带 .git 里的任意文本。
 func GitState(root string) (branch, commit string, err error) {
-	gitDir, err := gitDir(root)
+	workspace, err := (Scope{real: root}).openRoot()
 	if err != nil {
 		return "", "", err
 	}
-	raw, err := readGitFile(filepath.Join(gitDir, "HEAD"))
+	defer workspace.Close()
+	dir, err := gitDir(workspace)
+	if err != nil {
+		return "", "", err
+	}
+	raw, err := readGitFile(workspace, filepath.Join(dir, "HEAD"))
 	if err != nil {
 		return "", "", fmt.Errorf("workspace: read git HEAD: %w", err)
 	}
@@ -46,7 +51,10 @@ func GitState(root string) (branch, commit string, err error) {
 	if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
 		return "", "", errors.New("workspace: git HEAD does not name a supported reference")
 	}
-	commit = resolveRef(gitDir, ref)
+	commit, err = resolveRef(workspace, dir, ref)
+	if err != nil {
+		return "", "", err
+	}
 	if commit != "" && !isCommitOID(commit) {
 		return "", "", fmt.Errorf("workspace: git reference %s does not name a commit", ref)
 	}
@@ -55,76 +63,100 @@ func GitState(root string) (branch, commit string, err error) {
 
 // gitDir 返回 root 的 Git 元数据目录。普通仓库里它就是 .git；链接工作树里 .git 是一个文件，
 // 内容是 "gitdir: <路径>"。
-func gitDir(root string) (string, error) {
-	entry := filepath.Join(root, vcsDir)
-	info, err := os.Stat(entry)
+func gitDir(root *os.Root) (string, error) {
+	info, err := root.Lstat(vcsDir)
 	if err != nil {
-		return "", fmt.Errorf("workspace: %s is not a git worktree: %w", root, err)
+		return "", err
 	}
 	if info.IsDir() {
-		return entry, nil
+		return vcsDir, nil
 	}
-	raw, err := readGitFile(entry)
+	raw, err := readGitFile(root, vcsDir)
 	if err != nil {
-		return "", fmt.Errorf("workspace: read %s: %w", entry, err)
+		return "", err
 	}
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: ")
 	if !ok {
-		return "", fmt.Errorf("workspace: %s is not a git worktree", root)
+		return "", errors.New("workspace: .git does not name a Git metadata directory")
 	}
-	target = strings.TrimSpace(target)
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(root, target)
-	}
-	return filepath.Clean(target), nil
+	return gitLocation(root, ".", strings.TrimSpace(target))
 }
 
 // resolveRef 返回引用指向的提交号；引用既没有松散文件也不在 packed-refs 里时返回空字符串
 // （刚 init 还没提交的分支就是这样）。
-func resolveRef(gitDir, ref string) string {
+func resolveRef(root *os.Root, gitDir, ref string) (string, error) {
 	dirs := []string{gitDir}
 	// 链接工作树把自己的引用放在 gitdir 下，其余引用在 commondir 指向的主仓库里。
-	if common, err := readGitFile(filepath.Join(gitDir, "commondir")); err == nil {
-		target := strings.TrimSpace(string(common))
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(gitDir, target)
+	if common, err := readGitFile(root, filepath.Join(gitDir, "commondir")); err == nil {
+		target, err := gitLocation(root, gitDir, strings.TrimSpace(string(common)))
+		if err != nil {
+			return "", err
 		}
-		dirs = append(dirs, filepath.Clean(target))
+		dirs = append(dirs, target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	for _, dir := range dirs {
-		if raw, err := readGitFile(filepath.Join(dir, filepath.FromSlash(ref))); err == nil {
-			return strings.TrimSpace(string(raw))
+		if raw, err := readGitFile(root, filepath.Join(dir, filepath.FromSlash(ref))); err == nil {
+			return strings.TrimSpace(string(raw)), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
-		if oid := packedRef(dir, ref); oid != "" {
-			return oid
+		if oid, err := packedRef(root, dir, ref); oid != "" || err != nil {
+			return oid, err
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // packedRef 在 dir/packed-refs 里查一条引用。
-func packedRef(dir, ref string) string {
-	raw, err := readGitFile(filepath.Join(dir, "packed-refs"))
+func packedRef(root *os.Root, dir, ref string) (string, error) {
+	raw, err := readGitFile(root, filepath.Join(dir, "packed-refs"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for line := range strings.Lines(string(raw)) {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[1] == ref {
-			return fields[0]
+			return fields[0], nil
 		}
 	}
-	return ""
+	return "", nil
+}
+
+func gitLocation(root *os.Root, base, target string) (string, error) {
+	if filepath.IsAbs(target) {
+		rel, err := filepath.Rel(root.Name(), target)
+		if err != nil {
+			return "", ErrPathDenied
+		}
+		target = rel
+	} else {
+		if filepath.VolumeName(target) != "" || strings.HasPrefix(filepath.ToSlash(target), "/") {
+			return "", ErrPathDenied
+		}
+		target = filepath.Join(base, target)
+	}
+	if target == "." || !filepath.IsLocal(target) {
+		return "", ErrPathDenied
+	}
+	return target, nil
 }
 
 // readGitFile 读一个不超过 maxGitMetaBytes 的 Git 元数据文件；超过上限按出错处理。
 // 边读边限量，而不是先看大小再读：两步之间的内容是不可信的。
-func readGitFile(name string) ([]byte, error) {
-	file, err := os.Open(name)
+func readGitFile(root *os.Root, name string) ([]byte, error) {
+	file, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	if err := checkGitFile(root, file, name); err != nil {
+		return nil, err
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxGitMetaBytes+1))
 	if err != nil {
 		return nil, err

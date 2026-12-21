@@ -127,7 +127,10 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{NodePath: node, RunnerPath: runner, DataDir: dataDir})
+	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{
+		NodePath: node, RunnerPath: runner, DataDir: dataDir,
+		StaticGraphTools: os.Getenv("YUANJIAN_STATIC_GRAPH_TOOLS") == "1",
+	})
 	// 上次运行被强行结束（断电、崩溃、被任务管理器结束）时留下的提问，在接受任何新提问之前先收尾。
 	interrupted, err := chat.RecoverInterrupted(context.Background())
 	if err != nil {
