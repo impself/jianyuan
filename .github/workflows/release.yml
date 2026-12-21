@@ -1,0 +1,184 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            pi-runner/package-lock.json
+
+      - name: Setup MSYS2 UCRT64 GCC
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+
+      - name: Expose MSYS2 UCRT64 tools on PATH
+        run: |
+          $bin = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64\bin"
+          if (-not (Test-Path (Join-Path $bin "gcc.exe"))) {
+            throw "gcc.exe not found at $bin"
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Resolve version tag
+        id: version
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $short = (git rev-parse --short HEAD).Trim()
+            $tag = "dev-$short"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Building version: $tag"
+
+      - name: Build pi-runner and frontend
+        run: |
+          npm --prefix pi-runner ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix pi-runner run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix frontend ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix frontend run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows x64 executable
+        env:
+          CGO_ENABLED: "1"
+          CGO_LDFLAGS: "-O2 -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          go build -tags "production sqlite_fts5 sqlite_json" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o "dist/yuanjian.exe" ./cmd/yuanjian
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $dlls = objdump -p "dist/yuanjian.exe" | Select-String "DLL Name:"
+          Write-Host "Imported DLLs:"
+          $dlls | ForEach-Object { Write-Host $_.Line.Trim() }
+          $bad = $dlls | Where-Object { $_.Line -match "libgcc|libstdc\+\+|libwinpthread|msys-" }
+          if ($bad) {
+            throw "Unexpected MinGW runtime DLL dependencies: $($bad -join ', ')"
+          }
+
+      - name: Package release assets and checksums
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $zipName = "yuanjian-$tag-windows-amd64.zip"
+          $exeName = "yuanjian-$tag-windows-amd64.exe"
+          $stage = "dist/stage"
+
+          New-Item -ItemType Directory -Force -Path "$stage/pi-runner" | Out-Null
+          Copy-Item "dist/yuanjian.exe" "$stage/yuanjian.exe"
+          Copy-Item "pi-runner/dist" "$stage/pi-runner/dist" -Recurse
+          Copy-Item "pi-runner/package.json" "$stage/pi-runner/package.json"
+          Copy-Item "pi-runner/package-lock.json" "$stage/pi-runner/package-lock.json"
+
+          Push-Location "$stage/pi-runner"
+          try {
+            npm ci --omit=dev
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          $readme = @"
+          源鉴 Yuanjian ($tag) - Windows x64
+
+          运行步骤：
+          1. 将整个压缩包解压到任意目录，保留 yuanjian.exe 与同级 pi-runner/ 目录结构。
+          2. 确认本机已安装：
+             - Windows 11 x64（及 WebView2 Runtime）
+             - Node.js >= 22.19.0（并在 PATH 中可用，或设置 YUANJIAN_NODE）
+             - Git（并在 PATH 中可用，或设置 YUANJIAN_GIT_BIN）
+             - 可选：Docker Desktop 或 Podman（容器隔离执行与 Semgrep 扫描使用）
+          3. 双击 yuanjian.exe 启动；如需单独运行请确保同级存在 pi-runner/dist/index.js（或设置 YUANJIAN_RUNNER）。
+          "@
+          Set-Content -Path "$stage/README.txt" -Value $readme -Encoding utf8
+
+          if (Test-Path "$stage/openCode") {
+            throw "Refusing to package openCode directory"
+          }
+          if (Get-ChildItem -Recurse "$stage" -Filter "secrets.bin" -ErrorAction SilentlyContinue) {
+            throw "Refusing to package secrets.bin"
+          }
+
+          # Use built-in bsdtar instead of Compress-Archive: much faster for pi-runner/node_modules
+          & "$env:SystemRoot\System32\tar.exe" -a -cf "dist/$zipName" -C "$stage" yuanjian.exe pi-runner README.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "dist/yuanjian.exe" "dist/$exeName"
+
+          $hashes = foreach ($file in @($zipName, $exeName)) {
+            $h = (Get-FileHash -Path "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $file"
+          }
+          Set-Content -Path "dist/SHA256SUMS.txt" -Value ($hashes -join "`n") -Encoding ascii
+          Get-Content "dist/SHA256SUMS.txt"
+          Get-Item "dist/$zipName", "dist/$exeName", "dist/SHA256SUMS.txt" | Select-Object Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yuanjian-${{ steps.version.outputs.tag }}-windows-amd64
+          path: |
+            dist/yuanjian-*.zip
+            dist/yuanjian-*.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Yuanjian ${{ steps.version.outputs.tag }}"
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          body: |
+            ### 下载与运行说明
+
+            - **推荐下载**：`yuanjian-${{ steps.version.outputs.tag }}-windows-amd64.zip`（解压后运行其中的 `yuanjian.exe`，须保留同级 `pi-runner/` 目录）
+            - **单文件构建产物**：`yuanjian-${{ steps.version.outputs.tag }}-windows-amd64.exe`（运行时仍需配套 `pi-runner/dist/index.js` 或设置 `YUANJIAN_RUNNER`）
+            - **校验文件**：`SHA256SUMS.txt`
+
+            运行前提：Windows 11 x64（含 WebView2 Runtime）、Node.js ≥ 22.19.0、Git；容器隔离执行与 Semgrep 扫描需本机 Docker Desktop 或 Podman。
+          files: |
+            dist/yuanjian-*.zip
+            dist/yuanjian-*.exe
+            dist/SHA256SUMS.txt
