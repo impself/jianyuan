@@ -329,8 +329,8 @@ func TestOpen_ReopenIsIdempotent(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if !reflect.DeepEqual(versions, []int64{1, 2}) {
-		t.Errorf("schema_migrations = %v, want [1 2]", versions)
+	if !reflect.DeepEqual(versions, []int64{1, 2, 3}) {
+		t.Errorf("schema_migrations = %v, want [1 2 3]", versions)
 	}
 	gotProject, err := d2.GetProject(ctx, p.ProjectID)
 	if err != nil || !reflect.DeepEqual(gotProject, p) {
@@ -443,8 +443,8 @@ func TestMigration_RejectsModifiedOrUnknownAppliedMigration(t *testing.T) {
 	if err := d.migrate(ctx, migs); err != nil {
 		t.Errorf("原样迁移重复执行应当成功，实际: %v", err)
 	}
-	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
-		t.Errorf("schema_migrations = %d, want 2", n)
+	if n := countRows(t, d.ReadDB(), `SELECT COUNT(*) FROM schema_migrations`); n != 3 {
+		t.Errorf("schema_migrations = %d, want 3", n)
 	}
 }
 
@@ -476,6 +476,7 @@ func TestMigrationUpgradesStageOneDatabase(t *testing.T) {
 	for _, stmt := range []string{
 		`SELECT symbol_analyzer_version, symbol_files_json FROM revisions LIMIT 0`,
 		`SELECT is_entry, parse_error FROM symbols LIMIT 0`,
+		`SELECT approval_recovery FROM worktree_leases LIMIT 0`,
 	} {
 		rows, err := upgraded.ReadDB().QueryContext(ctx, stmt)
 		if err != nil {
@@ -488,6 +489,26 @@ func TestMigrationUpgradesStageOneDatabase(t *testing.T) {
 }
 
 // ---------- WriteTx ----------
+
+func TestDurableWriteUsesFullSyncOnTheSingleWriter(t *testing.T) {
+	d := openTestDB(t, t.TempDir())
+	ctx := t.Context()
+	if err := d.WriteDurableTx(ctx, func(tx *sql.Tx) error {
+		var value int
+		if err := tx.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&value); err != nil {
+			return err
+		}
+		if value != 2 {
+			t.Errorf("durable transaction synchronous = %d, want FULL", value)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pragmaInt(t, d.writer, "synchronous"); got != 1 {
+		t.Errorf("normal writer synchronous = %d, want NORMAL", got)
+	}
+}
 
 func TestWriteTx_CommitRollbackPanic(t *testing.T) {
 	d := newTestDB(t)

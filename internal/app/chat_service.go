@@ -116,47 +116,62 @@ const interruptedFinish = "interrupted"
 
 // RecoverInterrupted 收尾上次运行遗留的提问，返回收尾的任务数。进程被强行结束（断电、崩溃、被任务管理器
 // 结束）时，在途任务来不及写终态，会永远停在 running：界面把它当成还在回答，却又没有进程能停下来。
-// 这些提问只能取消，绝不重发。桌面壳在启动时、接受任何新提问之前调用一次。
+// 不重发提问；已生成的候选改动保留给人工审批。桌面壳在接受新提问之前调用一次。
 // 只处理对话任务；以后别的任务类型（扫描、审计流水线）各有自己的断点语义，由它们自己负责。
 //
 //wails:ignore
 func (s *ChatService) RecoverInterrupted(ctx context.Context) (int, error) {
-	var taskIDs []string
-	var seqs []int64
-	err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT t.task_id, COALESCE(MAX(e.seq), 0) FROM tasks t
-			LEFT JOIN task_events e ON e.task_id = t.task_id
-			WHERE t.state = 'running' AND t.kind IN (?, ?)
-			GROUP BY t.task_id`, kindCodingChat, kindAuditChat)
-		if err != nil {
-			return fmt.Errorf("app: find interrupted chat tasks: %w", err)
+	rows, err := s.db.ReadDB().QueryContext(ctx, `SELECT t.task_id, t.project_id, t.kind, t.state, COALESCE(MAX(e.seq), 0)
+		FROM tasks t LEFT JOIN task_events e ON e.task_id = t.task_id
+		WHERE (t.state = 'running' AND t.kind IN (?, ?)) OR
+			(t.kind = ? AND t.state IN ('cancelled', 'failed', 'completed', 'partial')
+			AND EXISTS (SELECT 1 FROM worktree_leases l WHERE l.task_id = t.task_id))
+		GROUP BY t.task_id`, kindCodingChat, kindAuditChat, kindCodingChat)
+	if err != nil {
+		return 0, fmt.Errorf("app: find interrupted chat tasks: %w", err)
+	}
+	type interruptedTask struct {
+		id, projectID, kind, state string
+		seq                        int64
+	}
+	var tasks []interruptedTask
+	for rows.Next() {
+		var task interruptedTask
+		if err := rows.Scan(&task.id, &task.projectID, &task.kind, &task.state, &task.seq); err != nil {
+			return 0, errors.Join(err, rows.Close())
 		}
-		for rows.Next() {
-			var id string
-			var seq int64
-			if err := rows.Scan(&id, &seq); err != nil {
-				_ = rows.Close()
-				return err
+		tasks = append(tasks, task)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	for i, task := range tasks {
+		var pending bool
+		if s.runtime.EditManager != nil && task.kind == kindCodingChat {
+			pending, err = s.runtime.EditManager.FinishTaskWorktree(ctx, task.projectID, task.id)
+			if err != nil {
+				return i, fmt.Errorf("app: recover worktree for task %s: %w", task.id, err)
 			}
-			taskIDs, seqs = append(taskIDs, id), append(seqs, seq)
 		}
-		// 先把名单读完、关掉结果集，再在同一个事务里逐个收尾。
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
+		if !pending && task.state != "running" {
+			continue
 		}
 		now := time.Now().UnixMilli()
-		for i, id := range taskIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'cancelled', ended_at = ?, updated_at = ?
-				WHERE task_id = ? AND state = 'running'`, now, now, id); err != nil {
-				return fmt.Errorf("app: cancel interrupted chat task %s: %w", id, err)
-			}
-			if err := s.appendEvents(ctx, tx, id, seqs[i]+1, []chatEvent{{"finished", interruptedFinish}}); err != nil {
+		state, event, ended := "cancelled", chatEvent{"finished", interruptedFinish}, &now
+		if pending {
+			state, event, ended = "waiting_approval", chatEvent{"approval_needed", task.id}, nil
+		}
+		if err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = ?, ended_at = ?, updated_at = ? WHERE task_id = ?`,
+				state, ended, now, task.id); err != nil {
 				return err
 			}
+			return s.appendEvents(ctx, tx, task.id, task.seq+1, []chatEvent{event})
+		}); err != nil {
+			return i, fmt.Errorf("app: recover interrupted chat task %s: %w", task.id, err)
 		}
-		return nil
-	})
-	return len(taskIDs), err
+	}
+	return len(tasks), nil
 }
 
 // Close 取消全部在途提问并等待它们结束。它只由桌面壳在退出时调用，不暴露给前端。

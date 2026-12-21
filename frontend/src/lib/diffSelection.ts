@@ -112,6 +112,12 @@ export function classifyDiffError(raw: string): DiffErrorInfo {
       message: "草案暂存期间项目基线版本已变化，已拒绝自动恢复并保持草案为暂存状态，请先核对新基线。",
     };
   }
+  if (lower.includes("worktree preview changed")) {
+    return {
+      kind: "hash",
+      message: "候选改动已更新，请刷新预览并重新核对选区。",
+    };
+  }
   if (lower.includes("selection hash mismatch")) {
     return {
       kind: "hash",

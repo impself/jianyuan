@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"yuanjian/internal/store"
@@ -153,6 +154,69 @@ func TestResolveGitBinAndRunGit(t *testing.T) {
 	}
 }
 
+func TestGitWorktreeDoesNotMaterializeUntrackedSymlinks(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	initGitRepo(t, root)
+	writeFile(t, root, "readme.txt", "public documentation\n")
+	mustGit(t, ctx, root, "add", "readme.txt")
+	mustGit(t, ctx, root, "commit", "-m", "baseline")
+	if err := os.Symlink("readme.txt", filepath.Join(root, "reference.txt")); err != nil {
+		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ERROR_PRIVILEGE_NOT_HELD) {
+			t.Skipf("creating a symbolic link requires Windows permission: %v", err)
+		}
+		t.Fatal(err)
+	}
+	writeFile(t, root, "notes.txt", "untracked regular file\n")
+	project, rev := env.seedProject(t, root, true, nil, nil)
+	task := env.seedTask(t, project.ProjectID, rev.RevisionID, "running")
+	lease, err := env.mgr.AcquireLease(ctx, project.ProjectID, task.TaskID, rev.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(lease.WorktreePath, "reference.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("untracked link was copied: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(lease.WorktreePath, "notes.txt")); err != nil || string(got) != "untracked regular file\n" {
+		t.Fatalf("untracked regular file = %q (%v)", got, err)
+	}
+	if err := env.mgr.ReleaseLease(ctx, project.ProjectID, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitWorktreeCopySkipsDirectoryAliases(t *testing.T) {
+	rootDir, copyDir := t.TempDir(), t.TempDir()
+	writeFile(t, rootDir, "docs/readme.txt", "public documentation\n")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(rootDir, "reference"), filepath.Join(rootDir, "docs")).CombinedOutput(); err != nil {
+		t.Fatalf("create directory junction: %v (%s)", err, out)
+	}
+	scope, err := workspace.NewScope(rootDir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.OpenRoot(scope.RootPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	destination, err := os.OpenRoot(copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	if copied, err := copyGitRegularFile(source, destination, scope, "reference/readme.txt"); err != nil || copied {
+		t.Fatalf("directory alias must not be copied: %v (%v)", copied, err)
+	}
+	if copied, err := copyGitRegularFile(source, destination, scope, "docs/readme.txt"); err != nil || !copied {
+		t.Fatalf("regular file must be copied: %v (%v)", copied, err)
+	}
+	if got := listTree(t, copyDir); !slices.Equal(got, []string{"docs", "docs/readme.txt"}) {
+		t.Fatalf("copied paths: %v", got)
+	}
+}
+
 func TestPlainDirShadowWorktreeZeroPollution(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := t.Context()
@@ -215,6 +279,40 @@ func TestPlainDirShadowWorktreeZeroPollution(t *testing.T) {
 	bare := env.mgr.shadowRepoPath(project.ProjectID)
 	if _, err := RunGit(ctx, "", "", "--git-dir="+bare, "show-ref", "--verify", taskShadowRef(task.TaskID)); err == nil {
 		t.Fatalf("expected shadow task ref to be removed after release")
+	}
+}
+
+func TestReleaseLeaseReportsShadowRefFailure(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	writeFile(t, root, "notes.txt", "notes\n")
+	project, rev := env.seedProject(t, root, false, nil, nil)
+	task := env.seedTask(t, project.ProjectID, rev.RevisionID, "running")
+	lease, err := env.mgr.AcquireLease(ctx, project.ProjectID, task.TaskID, rev.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := env.mgr.shadowRepoPath(project.ProjectID)
+	lock := taskShadowRef(task.TaskID) + ".lock"
+	writeFile(t, bare, lock, "")
+	if err := env.mgr.ReleaseLease(ctx, project.ProjectID, task.TaskID); err == nil || !strings.Contains(err.Error(), "remove shadow reference") {
+		t.Fatalf("release did not report Git error: %v", err)
+	}
+	if active, err := env.mgr.isLeaseActive(ctx, task.TaskID); err != nil || !active {
+		t.Fatalf("lease = %v (%v), want retained for retry", active, err)
+	}
+	if err := os.Remove(filepath.Join(bare, filepath.FromSlash(lock))); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.mgr.ReleaseLease(ctx, project.ProjectID, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lease.WorktreePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree remains: %v", err)
+	}
+	if _, err := RunGit(ctx, "", "", "--git-dir="+bare, "show-ref", "--verify", taskShadowRef(task.TaskID)); err == nil {
+		t.Fatal("shadow ref remains after successful retry")
 	}
 }
 

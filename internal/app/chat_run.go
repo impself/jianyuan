@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"yuanjian/internal/modelproxy"
@@ -25,10 +24,9 @@ import (
 const maxChatSteps = 40
 
 type chatOutcome struct {
-	result   *piworker.TurnResult
-	err      error
-	code     string
-	modified bool
+	result *piworker.TurnResult
+	err    error
+	code   string
 }
 
 type chatEvent struct{ kind, text string }
@@ -59,11 +57,10 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 		allowedTools = append(allowedTools, graphToolNames[:]...)
 		handler = s.withGraphTools(ctx, task, handler)
 	}
-	var modified atomic.Bool
 	systemPrompt := "Help the user understand the project. Only read files using the provided read-only tools."
 	if session.Mode == "coding" && s.runtime.EditManager != nil {
 		allowedTools = append(allowedTools, worktreeWriteToolNames[:]...)
-		handler = s.withWorktreeWriteTools(ctx, task, handler, &modified)
+		handler = s.withWorktreeWriteTools(ctx, task, handler)
 		systemPrompt = "Help the user understand and edit the project. File edits go to an isolated worktree via write_worktree_file or edit_worktree_file and require user approval before applying."
 	}
 
@@ -90,12 +87,12 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 		case errors.Is(promptErr, piworker.ErrRunnerExited):
 			code = "runner_exited"
 		}
-		return chatOutcome{err: errors.Join(promptErr, closeErr), code: code, modified: modified.Load()}
+		return chatOutcome{err: errors.Join(promptErr, closeErr), code: code}
 	}
 	if closeErr != nil {
-		return chatOutcome{err: closeErr, code: "runner_shutdown_failed", modified: modified.Load()}
+		return chatOutcome{err: closeErr, code: "runner_shutdown_failed"}
 	}
-	return chatOutcome{result: result, modified: modified.Load()}
+	return chatOutcome{result: result}
 }
 
 func (s *ChatService) run(ctx context.Context, cancel context.CancelFunc, task *store.Task,
@@ -183,9 +180,6 @@ func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, write
 		if runnerErr, ok := errors.AsType[*piworker.RunnerError](out.err); ok {
 			event.text = runnerErr.Code
 		}
-	case out.modified:
-		// 本轮已修改隔离 Worktree：保持写锁并停在 waiting_approval，等待人工审批或暂存草案。
-		state, event = "waiting_approval", chatEvent{"approval_needed", task.TaskID}
 	case out.result.StopReason == "end_turn":
 		state, event = "completed", chatEvent{"finished", out.result.StopReason}
 	default:
@@ -198,6 +192,17 @@ func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, write
 			cause = writeErr
 		}
 		log.Printf("app: chat task %s failed: %s: %v", task.TaskID, event.text, cause)
+	}
+	if s.runtime.EditManager != nil && task.Kind == kindCodingChat {
+		cleanCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		pending, err := s.runtime.EditManager.FinishTaskWorktree(cleanCtx, task.ProjectID, task.TaskID)
+		stop()
+		if err != nil {
+			log.Printf("app: finish worktree for task %s: %v", task.TaskID, err)
+			state, event = "failed", chatEvent{"error", "worktree_finalize_failed"}
+		} else if pending {
+			state, event = "waiting_approval", chatEvent{"approval_needed", task.TaskID}
+		}
 	}
 	task.State = state
 	if state != "waiting_approval" {

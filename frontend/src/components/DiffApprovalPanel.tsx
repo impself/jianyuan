@@ -227,6 +227,9 @@ export function DiffApprovalPanel() {
   }, []);
 
   const refreshDiff = useCallback(async (pid: string, taskID: string): Promise<void> => {
+    hashRequestSeq.current++;
+    setHashing(false);
+    setSelectionHash("");
     const view = await EditService.GetWorktreeDiff(pid, taskID);
     setDiffView(view);
     const files = view?.files ?? [];
@@ -305,18 +308,20 @@ export function DiffApprovalPanel() {
     }
   };
 
+  const preview = diffView !== null && diffView.task_id === selectedTaskID && diffView.project_id === projectID ? diffView : null;
+
   const updateSelection = async (nextIDs: string[]): Promise<void> => {
     setSelectedIDs(nextIDs);
-    if (projectID === null || selectedTaskID === null) return;
+    setSelectionHash("");
+    if (preview === null) return;
     const seq = ++hashRequestSeq.current;
     if (nextIDs.length === 0) {
-      setSelectionHash("");
       setHashing(false);
       return;
     }
     setHashing(true);
     try {
-      const nextHash = await EditService.ComputeSelectionHash(projectID, selectedTaskID, nextIDs);
+      const nextHash = await EditService.ComputeSelectionHash(preview.project_id, preview.task_id, preview.preview_hash, nextIDs);
       if (hashRequestSeq.current === seq) {
         setSelectionHash(nextHash);
         setBanner((prev) => (prev?.kind === "hash" ? null : prev));
@@ -333,7 +338,7 @@ export function DiffApprovalPanel() {
   };
 
   const handleApply = async (): Promise<void> => {
-    if (projectID === null || selectedTaskID === null || selectedIDs.length === 0 || selectionHash === "") return;
+    if (preview === null || selectedIDs.length === 0 || selectionHash === "") return;
     const signer = actor.trim();
     if (signer === "") {
       setBanner({ kind: "generic", message: "请填写本地操作者署名后再应用修改。" });
@@ -343,18 +348,25 @@ export function DiffApprovalPanel() {
     setBanner(null);
     try {
       const result = await EditService.ApplySelectedHunks({
-        project_id: projectID,
-        task_id: selectedTaskID,
+        project_id: preview.project_id,
+        task_id: preview.task_id,
         actor: signer,
         selected_ids: selectedIDs,
+        expected_preview_hash: preview.preview_hash,
         expected_selection_hash: selectionHash,
       });
+      if (result?.revision && useWorkspaceStore.getState().project?.ProjectID === preview.project_id) {
+        useWorkspaceStore.setState({ revision: result.revision });
+      }
       const touched = [...(result?.applied_files ?? []), ...(result?.deleted_files ?? [])];
       if (touched.length > 0) invalidatePreviews(touched);
       toast.success(`已应用 ${touched.length} 个文件并释放写锁`);
+      if (result?.cleanup_pending) toast.warning("修改已应用，但工作副本清理未完成。原因已记录到本地日志。");
       await refreshTasks(null);
     } catch (error) {
-      setBanner(classifyDiffError(describeError(error)));
+      const info = classifyDiffError(describeError(error));
+      if (info.kind === "hash") setSelectionHash("");
+      setBanner(info);
     } finally {
       setBusyAction(null);
     }
@@ -567,7 +579,7 @@ export function DiffApprovalPanel() {
             <Button
               variant="primary"
               size="small"
-              disabled={busyAction !== null || hashing || selectedIDs.length === 0 || selectionHash === ""}
+              disabled={preview === null || busyAction !== null || hashing || selectedIDs.length === 0 || selectionHash === ""}
               onClick={() => void handleApply()}
             >
               {busyAction === "apply" ? <Spinner className="size-3" /> : <Check className="size-3.5" aria-hidden="true" />}

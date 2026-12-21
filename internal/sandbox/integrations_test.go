@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -52,6 +53,73 @@ func TestParseSemgrepJSONAndDedup(t *testing.T) {
 	}
 	if _, err := ParseSemgrepJSON([]byte("not-json")); err == nil {
 		t.Fatal("expected error for invalid semgrep JSON")
+	}
+}
+
+func TestMCPRevokeWhileStarting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	rt := DetectRuntime(ctx, "")
+	if rt.Backend == BackendNone {
+		t.Skipf("BLOCKED: no active container runtime (%s)", rt.Reason)
+	}
+	env := newSandboxEnv(t)
+	bridge, err := NewMCPBridge(env.db, env.dataDir, rt.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := bridge.launchMCPSession(ctx, "startup-mcp", ExecSpec{
+		ProjectID: env.project.ProjectID, RevisionID: env.rev.RevisionID, Kind: "mcp", WorkDir: env.workDir,
+		ReadOnlyWork: true, Image: "alpine:3.20", Command: []string{"sh", "-c", "echo ready; cat"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sess.cancel()
+		if err := forceRemoveContainer(rt, sess.containerName); err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case frame := <-sess.lines:
+		if frame.err != nil || string(frame.line) != "ready" {
+			t.Fatalf("container did not start: %+v", frame)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := bridge.RevokeMCP(sess.id); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	result := make(chan error, 1)
+	go func() { result <- bridge.publishMCPSession(sess) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrMCPRevoked) {
+			t.Fatalf("publishing revoked session: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("startup revocation did not return: %v", ctx.Err())
+	}
+	t.Logf("revocation during startup completed in %v", time.Since(start))
+	select {
+	case <-sess.done:
+	default:
+		t.Fatal("container command did not exit after revocation")
+	}
+	if _, err := bridge.CallTool(ctx, sess.id, nil); !errors.Is(err, ErrMCPRevoked) {
+		t.Fatalf("revoked session still callable: %v", err)
+	}
+	out, err := runCLI(ctx, rt.Binary, "ps", "-a", "-q", "--filter", "label="+RunLabelKey+"="+sess.execID)
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("container still exists: %q (%v)", out, err)
+	}
+	var status, reason string
+	if err := env.db.ReadDB().QueryRowContext(ctx, `SELECT status, reason FROM executions WHERE execution_id = ?`, sess.execID).
+		Scan(&status, &reason); err != nil || status != "failed" || reason != "revoked_by_user" {
+		t.Fatalf("execution = %s / %s (%v)", status, reason, err)
 	}
 }
 
@@ -158,15 +226,15 @@ func TestMCPRealContainerStdioAndRevoke(t *testing.T) {
 		WorkDir:     env.workDir,
 		DeniedPaths: []string{".env", "secrets"},
 		Image:       "alpine:3.20",
-		Command:     []string{"sh", "-c", "while IFS= read -r line; do printf '%s\\n' \"$line\"; done"},
+		Command:     []string{"sh", "-c", `IFS= read -r line; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'; cat`},
 	}); err != nil {
 		t.Fatalf("StartMCPInContainer: %v", err)
 	}
 
 	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	resp, err := bridge.CallTool(ctx, "echo-mcp", req)
-	if err != nil || string(resp) != string(req) {
-		t.Fatalf("CallTool echo mismatch: %q err=%v", string(resp), err)
+	if err != nil || string(resp) != `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}` {
+		t.Fatalf("CallTool response mismatch: %q err=%v", string(resp), err)
 	}
 
 	startRevoke := time.Now()
@@ -187,5 +255,52 @@ func TestMCPRealContainerStdioAndRevoke(t *testing.T) {
 	if err := env.db.ReadDB().QueryRowContext(ctx,
 		`SELECT reason FROM executions WHERE kind = 'mcp' ORDER BY started_at DESC LIMIT 1`).Scan(&reason); err != nil || reason != "revoked_by_user" {
 		t.Fatalf("expected revoked_by_user reason, got %q err=%v", reason, err)
+	}
+}
+
+func TestMCPMatchesResponseIDAfterTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	rt := DetectRuntime(ctx, "")
+	if rt.Backend == BackendNone {
+		t.Skipf("BLOCKED: %s", rt.Reason)
+	}
+	env := newSandboxEnv(t)
+	bridge, err := NewMCPBridge(env.db, env.dataDir, rt.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bridge.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := bridge.StartMCPInContainer(ctx, MCPConfig{
+		ID: "rpc-pairing", ProjectID: env.project.ProjectID, RevisionID: env.rev.RevisionID, WorkDir: env.workDir,
+		Image: "alpine:3.20", Command: []string{"sh", "-c", `
+IFS= read -r notice && IFS= read -r first && IFS= read -r second || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"working"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":"late"}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"1","result":"current"}'
+cat
+`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bridge.CallTool(ctx, "rpc-pairing", []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); err != nil || got != nil {
+		t.Fatalf("notification waited for a reply: %q (%v)", got, err)
+	}
+	first := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	firstCtx, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer stop()
+	if _, err := bridge.CallTool(firstCtx, "rpc-pairing", first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first request = %v, want timeout", err)
+	}
+	if _, err := bridge.CallTool(ctx, "rpc-pairing", first); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Fatalf("reused request ID was accepted: %v", err)
+	}
+	second := []byte(`{"jsonrpc":"2.0","id":"1","method":"tools/list"}`)
+	if got, err := bridge.CallTool(ctx, "rpc-pairing", second); err != nil || string(got) != `{"jsonrpc":"2.0","id":"1","result":"current"}` {
+		t.Fatalf("wrong response after timeout: %q (%v)", got, err)
 	}
 }

@@ -46,6 +46,7 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 		{id: "c4", name: "edit_worktree_file", args: `{"path":"src/demo.txt","old_text":"hello","new_text":"world"}`, wantErr: "match exactly once"},
 		{id: "c5", name: "edit_worktree_file", args: `{"path":"hello.txt","old_text":"WORKSPACE-FILE-CONTENT","new_text":"UPDATED-CONTENT"}`, wantOK: "edited hello.txt"},
 	}
+	readAfterApply := callSpec{id: "check-revision", name: "read_file", args: `{"path":"hello.txt"}`, wantOK: "UPDATED-CONTENT"}
 
 	var calls atomic.Int32
 	var mu sync.Mutex
@@ -74,8 +75,13 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 			}
 			mu.Unlock()
 		}
+		var prev *callSpec
 		if idx > 0 && idx <= len(steps) {
-			prev := steps[idx-1]
+			prev = &steps[idx-1]
+		} else if idx == len(steps)+2 {
+			prev = &readAfterApply
+		}
+		if prev != nil {
 			found := false
 			for _, msg := range req.Messages {
 				if msg.Role != "tool" || msg.ToolCallID != prev.id {
@@ -100,8 +106,13 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		var st *callSpec
 		if idx < len(steps) {
-			st := steps[idx]
+			st = &steps[idx]
+		} else if idx == len(steps)+1 {
+			st = &readAfterApply
+		}
+		if st != nil {
 			openaiChunk(w, toolCallDelta(st.id, st.name, st.args), "null")
 			openaiChunk(w, `{}`, `"tool_calls"`)
 		} else {
@@ -154,7 +165,7 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 	}
 	// 验证改选 Hunk 后 selection_hash 变化。
 	helloID := "feature:hello.txt:1"
-	helloHash, err := edits.ComputeSelectionHash(ctx, rig.project.ProjectID, taskID, []string{helloID})
+	helloHash, err := edits.ComputeSelectionHash(ctx, rig.project.ProjectID, taskID, diffView.PreviewHash, []string{helloID})
 	if err != nil || helloHash == "" || helloHash == diffView.SelectionHash {
 		t.Fatalf("ComputeSelectionHash mismatch: hello=%q full=%q err=%v", helloHash, diffView.SelectionHash, err)
 	}
@@ -177,6 +188,10 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 	if err != nil || resumed.Diff == nil || len(resumed.Diff.Files) != 2 {
 		t.Fatalf("ResumeDraft should replay patch into worktree: %+v err=%v", resumed, err)
 	}
+	helloHash, err = edits.ComputeSelectionHash(ctx, rig.project.ProjectID, taskID, resumed.Diff.PreviewHash, []string{helloID})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 审批前手改原文件 1 字节 -> 冲突拦截。
 	helloPath := filepath.Join(rig.project.RootPath, "hello.txt")
@@ -188,6 +203,7 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 		TaskID:                taskID,
 		Actor:                 "tester",
 		SelectedIDs:           []string{helloID},
+		ExpectedPreviewHash:   resumed.Diff.PreviewHash,
 		ExpectedSelectionHash: helloHash,
 	}); !errors.Is(err, gitws.ErrBaseFileModified) {
 		t.Fatalf("expected ErrBaseFileModified, got %v", err)
@@ -205,6 +221,7 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 		TaskID:                taskID,
 		Actor:                 "tester",
 		SelectedIDs:           []string{helloID},
+		ExpectedPreviewHash:   resumed.Diff.PreviewHash,
 		ExpectedSelectionHash: helloHash,
 	})
 	if err != nil {
@@ -224,6 +241,19 @@ func TestCodingWorktreeWriteToolsAndEditServiceLifecycle(t *testing.T) {
 	}
 	if n := dbCount(t, rig.db, `SELECT COUNT(*) FROM worktree_leases`); n != 0 {
 		t.Fatalf("expected worktree_leases empty after apply, got %d", n)
+	}
+	latest, err := rig.db.LatestRevision(ctx, rig.project.ProjectID)
+	if err != nil || res.Revision == nil || latest.RevisionID != res.Revision.RevisionID || latest.RevisionID == task.RevisionID {
+		t.Fatalf("approved revision = %+v, latest = %+v (%v)", res.Revision, latest, err)
+	}
+	nextID, err := rig.chat.SendPrompt(ctx, session.SessionID, "再读一次 hello.txt", rig.model(upstream.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = readTaskStream(t, rig.server, nextID)
+	next, err := rig.db.GetTask(ctx, nextID)
+	if err != nil || next.RevisionID != latest.RevisionID || next.State != "completed" || calls.Load() != int32(len(steps)+3) {
+		t.Fatalf("second task must read approved revision: %+v (%v), calls=%d", next, err, calls.Load())
 	}
 }
 

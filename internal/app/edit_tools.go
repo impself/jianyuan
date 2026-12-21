@@ -14,9 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
-
-	"github.com/oklog/ulid/v2"
 
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/piworker"
@@ -47,7 +44,7 @@ type editToolArgs struct {
 
 // withWorktreeWriteTools 为编码模式按需开放受控 Worktree 写工具。
 // 仅在模型首次调用写工具时才懒创建独占写锁与隔离 Worktree，普通只读问答零开销。
-func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store.Task, next piworker.ToolHandler, modified *atomic.Bool) piworker.ToolHandler {
+func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store.Task, next piworker.ToolHandler) piworker.ToolHandler {
 	acquire := sync.OnceValues(func() (*gitws.Lease, error) {
 		return s.runtime.EditManager.AcquireLease(runCtx, task.ProjectID, task.TaskID, task.RevisionID)
 	})
@@ -86,7 +83,6 @@ func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store
 			if err := writeWorktreeContent(lease.WorktreePath, rel, []byte(args.Content)); err != nil {
 				return "", refuseTool(err)
 			}
-			modified.Store(true)
 			return fmt.Sprintf("wrote %s in isolated worktree (%d bytes); pending user approval", rel, len(args.Content)), nil
 		case "edit_worktree_file":
 			var args editToolArgs
@@ -107,7 +103,6 @@ func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store
 				}
 				return "", refuseTool(err)
 			}
-			modified.Store(true)
 			return fmt.Sprintf("edited %s in isolated worktree; pending user approval", rel), nil
 		default:
 			return "", errToolUnavailable
@@ -139,7 +134,7 @@ func writeWorktreeContent(wtPath, rel string, data []byte) error {
 		return err
 	}
 	defer root.Close()
-	return writeRootFileAtomic(root, filepath.FromSlash(rel), data, 0o644)
+	return workspace.WriteRootAtomic(root, filepath.FromSlash(rel), data, 0o644)
 }
 
 func editWorktreeContent(wtPath, rel, oldText, newText string) error {
@@ -181,35 +176,5 @@ func editWorktreeContent(wtPath, rel, oldText, newText string) error {
 	if len(updated) > maxWorktreeEditBytes {
 		return workspace.ErrTooLarge
 	}
-	return writeRootFileAtomic(root, native, []byte(updated), info.Mode().Perm())
-}
-
-func writeRootFileAtomic(root *os.Root, native string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(native)
-	if dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	tmpName := ".yuanjian-tmp-" + ulid.Make().String()
-	if dir != "." {
-		tmpName = filepath.Join(dir, tmpName)
-	}
-	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Remove(tmpName) }()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return root.Rename(tmpName, native)
+	return workspace.WriteRootAtomic(root, native, []byte(updated), info.Mode().Perm())
 }

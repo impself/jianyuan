@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 )
 
 const maxDiffPreviewBytes = 1 << 20
+
+var errWorktreePreviewChanged = errors.New("app: worktree preview changed")
 
 // EditService 对外提供受控 Worktree Diff 查询、逐 Hunk 审批落盘及草案暂存/恢复。
 type EditService struct {
@@ -52,6 +55,7 @@ type WorktreeDiffView struct {
 	TaskID        string         `json:"task_id"`
 	TaskState     string         `json:"task_state"`
 	BaseRevID     string         `json:"base_rev_id"`
+	PreviewHash   string         `json:"preview_hash"`
 	SelectionHash string         `json:"selection_hash"`
 	AllIDs        []string       `json:"all_ids"`
 	Files         []DiffFileView `json:"files"`
@@ -63,6 +67,7 @@ type ApplyHunksInput struct {
 	TaskID                string   `json:"task_id"`
 	Actor                 string   `json:"actor"`
 	SelectedIDs           []string `json:"selected_ids"`
+	ExpectedPreviewHash   string   `json:"expected_preview_hash"`
 	ExpectedSelectionHash string   `json:"expected_selection_hash"`
 }
 
@@ -83,7 +88,7 @@ func (s *EditService) ListWorktreeTasks(ctx context.Context, projectID string) (
 		COALESCE(t.draft_art_id, ''), CASE WHEN l.task_id IS NULL THEN 0 ELSE 1 END, t.updated_at
 		FROM tasks t
 		LEFT JOIN worktree_leases l ON l.task_id = t.task_id
-		WHERE t.project_id = ? AND (l.task_id IS NOT NULL OR t.state = 'shelved')
+		WHERE t.project_id = ? AND (t.state = 'shelved' OR (t.state = 'waiting_approval' AND l.task_id IS NOT NULL))
 		ORDER BY t.updated_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("app: list worktree tasks: %w", err)
@@ -115,18 +120,19 @@ func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID str
 	if err != nil {
 		return nil, err
 	}
-	task, err := s.db.GetTask(ctx, taskID)
+	task, err := s.approvalTask(ctx, projectID, taskID)
 	if err != nil {
 		return nil, err
-	}
-	if task.ProjectID != projectID {
-		return nil, fmt.Errorf("app: task %s does not belong to project %s", taskID, projectID)
 	}
 	wtPath, err := s.activeWorktreePath(ctx, projectID, taskID)
 	if err != nil {
 		return nil, err
 	}
-	files, err := s.loadWorktreeDiff(ctx, projectID, taskID)
+	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	files, err := gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
 	if err != nil {
 		return nil, err
 	}
@@ -175,18 +181,19 @@ func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID str
 		TaskID:        taskID,
 		TaskState:     task.State,
 		BaseRevID:     baseRevID,
+		PreviewHash:   worktreePreviewHash(raw),
 		SelectionHash: selHash,
 		AllIDs:        allIDs,
 		Files:         views,
 	}, nil
 }
 
-// ComputeSelectionHash 基于真实 Worktree Diff 重新计算选区摘要；空选区返回空串，非法 ID 报错。
-func (s *EditService) ComputeSelectionHash(ctx context.Context, projectID, taskID string, selectedIDs []string) (string, error) {
+// ComputeSelectionHash 仅为与面板预览一致的候选差异计算选区摘要。
+func (s *EditService) ComputeSelectionHash(ctx context.Context, projectID, taskID, previewHash string, selectedIDs []string) (string, error) {
 	if len(selectedIDs) == 0 {
 		return "", nil
 	}
-	files, err := s.loadWorktreeDiff(ctx, projectID, taskID)
+	files, err := s.loadApprovalDiff(ctx, projectID, taskID, previewHash)
 	if err != nil {
 		return "", err
 	}
@@ -195,7 +202,7 @@ func (s *EditService) ComputeSelectionHash(ctx context.Context, projectID, taskI
 
 // ApplySelectedHunks 重新解析真实 Worktree Diff，核验 selection_hash 与原文件基线 SHA-256 后应用选区。
 func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksInput) (*gitws.ApplyResult, error) {
-	files, err := s.loadWorktreeDiff(ctx, input.ProjectID, input.TaskID)
+	files, err := s.loadApprovalDiff(ctx, input.ProjectID, input.TaskID, input.ExpectedPreviewHash)
 	if err != nil {
 		return nil, err
 	}
@@ -210,21 +217,48 @@ func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksIn
 	})
 }
 
-func (s *EditService) loadWorktreeDiff(ctx context.Context, projectID, taskID string) ([]gitws.FileDiff, error) {
+func (s *EditService) loadApprovalDiff(ctx context.Context, projectID, taskID, previewHash string) ([]gitws.FileDiff, error) {
 	if s.git == nil {
 		return nil, errors.New("app: worktree manager is unavailable")
+	}
+	if _, err := s.approvalTask(ctx, projectID, taskID); err != nil {
+		return nil, err
 	}
 	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
 	if err != nil {
 		return nil, err
 	}
+	if previewHash != worktreePreviewHash(raw) {
+		return nil, errWorktreePreviewChanged
+	}
 	return gitws.ParseGroupedDiff(raw, gitws.GroupFeature)
+}
+
+func worktreePreviewHash(raw []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+}
+
+func (s *EditService) approvalTask(ctx context.Context, projectID, taskID string) (*store.Task, error) {
+	task, err := s.db.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.ProjectID != projectID {
+		return nil, fmt.Errorf("app: task %s does not belong to project %s", taskID, projectID)
+	}
+	if task.State != "waiting_approval" {
+		return nil, gitws.ErrApprovalNotReady
+	}
+	return task, nil
 }
 
 // ShelveDraft 打包当前 Worktree 差异并释放写锁，任务进入 shelved 状态。
 func (s *EditService) ShelveDraft(ctx context.Context, projectID, taskID string) (string, error) {
 	if s.git == nil {
 		return "", errors.New("app: worktree manager is unavailable")
+	}
+	if _, err := s.approvalTask(ctx, projectID, taskID); err != nil {
+		return "", err
 	}
 	raw, err := s.git.WorktreeDiff(ctx, projectID, taskID)
 	if err != nil {

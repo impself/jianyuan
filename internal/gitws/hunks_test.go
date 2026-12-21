@@ -1,6 +1,7 @@
 package gitws
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +19,26 @@ func mustSelectionHash(t *testing.T, files []FileDiff, ids []string) string {
 		t.Fatalf("ComputeSelectionHash(%v): %v", ids, err)
 	}
 	return hash
+}
+
+func TestGitDiffQuotedPathsAndZeroContextInsertion(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	initGitRepo(t, root)
+	const name = "中文 文档.txt"
+	writeFile(t, root, name, "first\r\nlast")
+	mustGit(t, ctx, root, "add", "--", name)
+	mustGit(t, ctx, root, "commit", "-m", "baseline")
+	writeFile(t, root, name, "first\r\ninserted\r\nlast")
+	patch := mustGit(t, ctx, root, "-c", "core.quotepath=true", "diff", "--unified=0", "--", name)
+	files, err := ParseGroupedDiff([]byte(patch), GroupFeature)
+	if err != nil || len(files) != 1 || files[0].Path != name || len(files[0].Hunks) != 1 {
+		t.Fatalf("diff = %+v (%v)", files, err)
+	}
+	out, err := applyHunksToLines([]string{"first\r\n", "last"}, files[0].Hunks)
+	if err != nil || strings.Join(out, "") != "first\r\ninserted\r\nlast" {
+		t.Fatalf("applied text = %q (%v)", out, err)
+	}
 }
 
 func TestParseGroupedDiffAndSelectionHash(t *testing.T) {
@@ -337,5 +358,72 @@ func TestApplySelectedHunksDeniesForbiddenPath(t *testing.T) {
 		ExpectedSelectionHash: hash,
 	}); !errors.Is(err, workspace.ErrPathDenied) {
 		t.Fatalf("expected ErrPathDenied for .env apply, got %v", err)
+	}
+}
+
+func TestApplyRestoresFilesWhenSQLiteRejectsApproval(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	writeFile(t, root, "original.txt", "before\n")
+	project, rev := env.seedProject(t, root, false, nil, nil)
+	task := env.seedTask(t, project.ProjectID, rev.RevisionID, "waiting_approval")
+	lease, err := env.mgr.AcquireLease(ctx, project.ProjectID, task.TaskID, rev.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, lease.WorktreePath, "original.txt", "after\n")
+	writeFile(t, lease.WorktreePath, "new.txt", "new\n")
+	raw, err := env.mgr.WorktreeDiff(ctx, project.ProjectID, task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := ParseGroupedDiff(raw, GroupFeature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"feature:original.txt:1", "feature:new.txt:1"}
+	request := ApplyRequest{ProjectID: project.ProjectID, TaskID: task.TaskID, Actor: "tester", Files: files,
+		SelectedIDs: ids, ExpectedSelectionHash: mustSelectionHash(t, files, ids), ReleaseLease: true}
+	if err := env.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_approval BEFORE INSERT ON approvals
+			BEGIN SELECT RAISE(ABORT, 'approval write rejected'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.mgr.ApplySelectedHunks(ctx, request); err == nil || !strings.Contains(err.Error(), "approval write rejected") {
+		t.Fatalf("expected SQLite to reject approval, got %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "original.txt")); err != nil || string(data) != "before\n" {
+		t.Fatalf("original after rejection = %q (%v)", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "new.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new file still present after rejection: %v", err)
+	}
+	if got, err := env.mgr.WorktreeDiff(ctx, project.ProjectID, task.TaskID); err != nil || string(got) != string(raw) {
+		t.Fatalf("candidate changed after rejection: %q (%v)", got, err)
+	}
+	if latest, err := env.db.LatestRevision(ctx, project.ProjectID); err != nil || latest.RevisionID != rev.RevisionID {
+		t.Fatalf("revision advanced without an approval: %+v (%v)", latest, err)
+	}
+	if err := env.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DROP TRIGGER reject_approval`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bare := env.mgr.shadowRepoPath(project.ProjectID)
+	lock := taskShadowRef(task.TaskID) + ".lock"
+	writeFile(t, bare, lock, "")
+	approved, err := env.mgr.ApplySelectedHunks(ctx, request)
+	if err != nil || !approved.CleanupPending {
+		t.Fatalf("committed approval must independently report cleanup failure: %+v (%v)", approved, err)
+	}
+	if err := os.Remove(filepath.Join(bare, filepath.FromSlash(lock))); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := env.mgr.RecoverOrphanWorktrees(ctx); err != nil || !slices.Contains(removed, lease.WorktreePath) {
+		t.Fatalf("retry cleanup did not remove the committed worktree: %v (%v)", removed, err)
 	}
 }

@@ -133,6 +133,11 @@ func run() (err error) {
 	if err != nil {
 		return fmt.Errorf("yuanjian: initialize worktree manager: %w", err)
 	}
+	if count, err := gitMgr.RecoverApprovals(context.Background()); err != nil {
+		return fmt.Errorf("yuanjian: recover approvals: %w", err)
+	} else if count > 0 {
+		log.Printf("yuanjian: recovered %d uncommitted approval(s)", count)
+	}
 	if orphans, err := gitMgr.RecoverOrphanWorktrees(context.Background()); err != nil {
 		log.Printf("yuanjian: recover orphan worktrees: %v", err)
 	} else if len(orphans) > 0 {
@@ -156,7 +161,7 @@ func run() (err error) {
 		return fmt.Errorf("yuanjian: recover interrupted chats: %w", err)
 	}
 	if interrupted > 0 {
-		log.Printf("yuanjian: cancelled %d prompt(s) left running by the previous run", interrupted)
+		log.Printf("yuanjian: recovered %d interrupted chat task(s)", interrupted)
 	}
 
 	shell := &ShellService{events: events}

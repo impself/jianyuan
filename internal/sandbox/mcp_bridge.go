@@ -62,11 +62,11 @@ type mcpSession struct {
 	execID        string
 	containerName string
 	runtime       RuntimeInfo
-	cmd           *exec.Cmd
 	cancel        context.CancelFunc
 	stdin         io.WriteCloser
 	lines         chan mcpLine
 	callMu        sync.Mutex // stdio MCP 单通道按行请求-响应，严格串行避免帧交错。
+	usedIDs       map[mcpRequestID]struct{}
 	done          chan struct{}
 	revoked       bool
 }
@@ -135,8 +135,16 @@ func (b *MCPBridge) StartMCPInContainer(ctx context.Context, cfg MCPConfig) erro
 	}
 	b.mu.Unlock()
 
+	sess, err := b.launchMCPSession(ctx, cfg.ID, spec)
+	if err != nil {
+		return err
+	}
+	return b.publishMCPSession(sess)
+}
+
+func (b *MCPBridge) launchMCPSession(ctx context.Context, id string, spec ExecSpec) (*mcpSession, error) {
 	execID := ulid.Make().String()
-	cmdText := strings.Join(cfg.Command, " ")
+	cmdText := strings.Join(spec.Command, " ")
 	startedAt := time.Now().UTC().UnixMilli()
 	runner := &Runner{db: b.db, dataDir: b.dataDir, detect: b.detect}
 	rt := b.detect(ctx)
@@ -144,29 +152,29 @@ func (b *MCPBridge) StartMCPInContainer(ctx context.Context, cfg MCPConfig) erro
 		endedAt := time.Now().UTC().UnixMilli()
 		isoRaw, _ := json.Marshal(isolationRecord{Network: "blocked"})
 		_ = runner.insertExecution(ctx, execID, spec, "blocked", BackendNone, isoRaw, cmdText, nil, "", "", ReasonRuntimeUnavailable, startedAt, &endedAt)
-		return ErrContainerUnavailable
+		return nil, ErrContainerUnavailable
 	}
 
-	workDir, err := filepath.Abs(cfg.WorkDir)
+	workDir, err := filepath.Abs(spec.WorkDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	maskDir, maskFile, err := runner.ensureEmptyMasks()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	masks, err := collectDeniedMasks(workDir, cfg.DeniedPaths)
+	masks, err := collectDeniedMasks(workDir, spec.DeniedPaths)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	containerName := "yuanjian-mcp-" + strings.ToLower(execID)
 	args, iso := buildContainerArgs(containerName, execID, workDir, maskDir, maskFile, masks, spec)
 	isoRaw, err := json.Marshal(iso)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := runner.insertExecution(ctx, execID, spec, "running", rt.Backend, isoRaw, cmdText, nil, "", "", "", startedAt, nil); err != nil {
-		return err
+		return nil, err
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -177,43 +185,35 @@ func (b *MCPBridge) StartMCPInContainer(ctx context.Context, cfg MCPConfig) erro
 	if err != nil {
 		cancel()
 		_, _ = runner.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-		return err
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
 		cancel()
 		_, _ = runner.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-		return err
+		return nil, err
 	}
 	cmd.Stderr = &bytes.Buffer{}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		cancel()
 		_, _ = runner.finalizeFailedStart(ctx, execID, rt.Backend, startedAt, err)
-		return err
+		return nil, err
 	}
 
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	sess := &mcpSession{
-		id:            cfg.ID,
+		id:            id,
 		execID:        execID,
 		containerName: containerName,
 		runtime:       rt,
-		cmd:           cmd,
 		cancel:        cancel,
 		stdin:         stdin,
 		lines:         make(chan mcpLine, 1),
 		done:          make(chan struct{}),
+		usedIDs:       make(map[mcpRequestID]struct{}),
 	}
-	b.mu.Lock()
-	if b.revoked[cfg.ID] {
-		b.mu.Unlock()
-		b.terminateSession(sess, "revoked_by_user")
-		return ErrMCPRevoked
-	}
-	b.servers[cfg.ID] = sess
-	b.mu.Unlock()
 	// 单读者协程独占 stdout：避免每次 CallTool 超时后残留并发读 goroutine。
 	go func() {
 		defer close(sess.lines)
@@ -235,10 +235,52 @@ func (b *MCPBridge) StartMCPInContainer(ctx context.Context, cfg MCPConfig) erro
 		defer close(sess.done)
 		_ = cmd.Wait()
 	}()
+	return sess, nil
+}
+
+func (b *MCPBridge) publishMCPSession(sess *mcpSession) error {
+	b.mu.Lock()
+	if b.revoked[sess.id] {
+		b.mu.Unlock()
+		return errors.Join(ErrMCPRevoked, b.terminateSession(sess, "revoked_by_user"))
+	}
+	b.servers[sess.id] = sess
+	b.mu.Unlock()
 	return nil
 }
 
-// CallTool 向隔离容器内的 MCP 服务发送一行 JSON-RPC 请求并读取一行响应。
+type mcpRequestID struct {
+	value  string
+	number bool
+}
+
+type mcpFrame struct {
+	Version string          `json:"jsonrpc"`
+	Method  string          `json:"method"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   json.RawMessage `json:"error"`
+}
+
+func (f mcpFrame) requestID() (mcpRequestID, error) {
+	if len(f.ID) > 0 {
+		raw := string(f.ID)
+		if raw[0] == '"' {
+			var id string
+			err := json.Unmarshal(f.ID, &id)
+			return mcpRequestID{value: id}, err
+		}
+		if (raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9') && !strings.ContainsAny(raw, ".eE") {
+			if raw == "-0" {
+				raw = "0"
+			}
+			return mcpRequestID{value: raw, number: true}, nil
+		}
+	}
+	return mcpRequestID{}, errors.New("sandbox: mcp id must be a string or an integer")
+}
+
+// CallTool 转发 MCP 请求或通知；请求只接收同一 ID 的响应。
 func (b *MCPBridge) CallTool(ctx context.Context, serverID string, jsonRPCRequest []byte) ([]byte, error) {
 	b.mu.Lock()
 	if b.revoked[serverID] {
@@ -250,12 +292,28 @@ func (b *MCPBridge) CallTool(ctx context.Context, serverID string, jsonRPCReques
 	if sess == nil {
 		return nil, ErrMCPNotFound
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, bytes.TrimSpace(jsonRPCRequest)); err != nil {
+	if len(jsonRPCRequest) > maxMCPFrameBytes {
+		return nil, fmt.Errorf("sandbox: mcp request exceeds %d bytes", maxMCPFrameBytes)
+	}
+	var frame mcpFrame
+	if err := json.Unmarshal(jsonRPCRequest, &frame); err != nil {
 		return nil, fmt.Errorf("sandbox: mcp request must be valid JSON: %w", err)
 	}
-	if compact.Len() > maxMCPFrameBytes {
-		return nil, fmt.Errorf("sandbox: mcp request exceeds %d bytes", maxMCPFrameBytes)
+	if frame.Version != "2.0" || frame.Method == "" || frame.Result != nil || frame.Error != nil {
+		return nil, errors.New("sandbox: expected a JSON-RPC 2.0 request or notification")
+	}
+	notification := frame.ID == nil
+	var id mcpRequestID
+	if !notification {
+		var err error
+		id, err = frame.requestID()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, jsonRPCRequest); err != nil {
+		return nil, err
 	}
 	compact.WriteByte('\n')
 
@@ -274,6 +332,15 @@ func (b *MCPBridge) CallTool(ctx context.Context, serverID string, jsonRPCReques
 		callCtx, cancel = context.WithTimeout(callCtx, mcpCallWaitDefault)
 		defer cancel()
 	}
+	if err := callCtx.Err(); err != nil {
+		return nil, err
+	}
+	if !notification {
+		if _, exists := sess.usedIDs[id]; exists {
+			return nil, errors.New("sandbox: mcp request id was already used in this session")
+		}
+		sess.usedIDs[id] = struct{}{}
+	}
 	if _, err := sess.stdin.Write(compact.Bytes()); err != nil {
 		if b.isRevoked(serverID) {
 			return nil, ErrMCPRevoked
@@ -281,26 +348,51 @@ func (b *MCPBridge) CallTool(ctx context.Context, serverID string, jsonRPCReques
 		return nil, fmt.Errorf("sandbox: write mcp stdin: %w", err)
 	}
 
-	select {
-	case out, ok := <-sess.lines:
-		if !ok {
+	if notification {
+		return nil, nil
+	}
+	for {
+		select {
+		case out, ok := <-sess.lines:
 			if b.isRevoked(serverID) {
 				return nil, ErrMCPRevoked
 			}
-			return nil, io.EOF
-		}
-		if out.err != nil {
+			if !ok {
+				return nil, io.EOF
+			}
+			if out.err != nil {
+				return nil, fmt.Errorf("sandbox: read mcp stdout: %w", out.err)
+			}
+			var response mcpFrame
+			if err := json.Unmarshal(out.line, &response); err != nil {
+				return nil, fmt.Errorf("sandbox: decode mcp frame: %w", err)
+			}
+			if response.Version != "2.0" {
+				return nil, errors.New("sandbox: invalid MCP response protocol version")
+			}
+			if response.Method != "" {
+				continue
+			}
+			responseID, err := response.requestID()
+			if err != nil {
+				return nil, err
+			}
+			if responseID != id {
+				continue
+			}
+			if (response.Result == nil) == (response.Error == nil) {
+				return nil, errors.New("sandbox: mcp response must contain exactly one of result or error")
+			}
+			if err := callCtx.Err(); err != nil {
+				return nil, err
+			}
+			return bytes.TrimSpace(out.line), nil
+		case <-callCtx.Done():
 			if b.isRevoked(serverID) {
 				return nil, ErrMCPRevoked
 			}
-			return nil, fmt.Errorf("sandbox: read mcp stdout: %w", out.err)
+			return nil, callCtx.Err()
 		}
-		return bytes.TrimSpace(out.line), nil
-	case <-callCtx.Done():
-		if b.isRevoked(serverID) {
-			return nil, ErrMCPRevoked
-		}
-		return nil, callCtx.Err()
 	}
 }
 
@@ -345,20 +437,18 @@ func (b *MCPBridge) terminateSession(sess *mcpSession, reason string) error {
 	_ = sess.stdin.Close()
 	sess.cancel()
 	rmErr := forceRemoveContainer(sess.runtime, sess.containerName)
+	var waitErr error
 	select {
 	case <-sess.done:
 	case <-time.After(mcpRevokeTimeout):
-		if sess.cmd.Process != nil {
-			_ = sess.cmd.Process.Kill()
-		}
-		<-sess.done
+		waitErr = fmt.Errorf("sandbox: wait for MCP process %q to exit: %w", sess.id, context.DeadlineExceeded)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
 	endedAt := time.Now().UTC().UnixMilli()
 	runner := &Runner{db: b.db, dataDir: b.dataDir, detect: b.detect}
 	updErr := runner.updateExecution(ctx, sess.execID, "failed", nil, "", "", reason, endedAt)
-	return errors.Join(rmErr, updErr)
+	return errors.Join(rmErr, waitErr, updErr)
 }
 
 func readLimitedLine(r *bufio.Reader, limit int) ([]byte, error) {

@@ -115,7 +115,7 @@ func (m *Manager) createGitWorktree(ctx context.Context, scope workspace.Scope, 
 		if rel == "" || scope.Allows(rel, false) != nil {
 			continue
 		}
-		if err := copyRegularFile(srcRoot, dstRoot, rel); err != nil {
+		if _, err := copyGitRegularFile(srcRoot, dstRoot, scope, rel); err != nil {
 			return fmt.Errorf("gitws: copy untracked %s: %w", rel, err)
 		}
 	}
@@ -239,24 +239,28 @@ func (m *Manager) removeWorktree(ctx context.Context, project *store.Project, ta
 		return errors.Join(errs...)
 	}
 
-	// 仅在登记根路径仍未变更时才对原仓库执行 git worktree 清理，防止根路径被换成外部仓库联接。
-	validGitRoot := false
 	if project != nil && project.IsGitRepo {
-		_, scopeErr := workspace.ScopeOf(project)
-		validGitRoot = scopeErr == nil
+		if _, err := workspace.ScopeOf(project); err != nil {
+			errs = append(errs, fmt.Errorf("gitws: validate worktree's source repository: %w", err))
+		} else if err := m.removeRegisteredWorktree(ctx, project.RootPath, wtPath); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if project != nil {
-		if validGitRoot && statErr == nil {
-			_, _ = RunGit(ctx, m.gitBin, project.RootPath, "worktree", "remove", "--force", wtPath)
-		}
 		bareDir := m.shadowRepoPath(project.ProjectID)
 		if _, err := os.Stat(filepath.Join(bareDir, "HEAD")); err == nil {
-			if statErr == nil {
-				_, _ = RunGit(ctx, m.gitBin, "", "--git-dir="+bareDir, "worktree", "remove", "--force", wtPath)
+			repoArg := "--git-dir=" + bareDir
+			if _, err := RunGit(ctx, m.gitBin, "", repoArg, "update-ref", "-d", taskShadowRef(taskID)); err != nil {
+				errs = append(errs, fmt.Errorf("gitws: remove shadow reference for %s: %w", taskID, err))
+			} else if err := m.removeRegisteredWorktree(ctx, "", wtPath, repoArg); err != nil {
+				errs = append(errs, err)
 			}
-			_, _ = RunGit(ctx, m.gitBin, "", "--git-dir="+bareDir, "update-ref", "-d", taskShadowRef(taskID))
-			_, _ = RunGit(ctx, m.gitBin, "", "--git-dir="+bareDir, "worktree", "prune")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("gitws: inspect shadow repository: %w", err))
 		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 	if _, err := os.Lstat(wtPath); err == nil {
 		if err := removeAllForce(wtPath); err != nil {
@@ -265,10 +269,24 @@ func (m *Manager) removeWorktree(ctx context.Context, project *store.Project, ta
 	} else if !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, fmt.Errorf("gitws: re-stat worktree %s: %w", taskID, err))
 	}
-	if validGitRoot {
-		_, _ = RunGit(ctx, m.gitBin, project.RootPath, "worktree", "prune")
-	}
 	return errors.Join(errs...)
+}
+
+func (m *Manager) removeRegisteredWorktree(ctx context.Context, dir, wtPath string, repoArgs ...string) error {
+	out, err := RunGit(ctx, m.gitBin, dir, append(repoArgs, "worktree", "list", "--porcelain", "-z")...)
+	if err != nil {
+		return fmt.Errorf("gitws: list registered worktrees: %w", err)
+	}
+	want := "worktree " + filepath.ToSlash(wtPath)
+	for _, field := range splitNul(out) {
+		if strings.EqualFold(field, want) {
+			if _, err := RunGit(ctx, m.gitBin, dir, append(repoArgs, "worktree", "remove", "--force", wtPath)...); err != nil {
+				return fmt.Errorf("gitws: remove registered worktree: %w", err)
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func applyDiffEntries(srcRoot, dstRoot *os.Root, scope workspace.Scope, raw []byte, forcedAdd *[]string) error {
@@ -284,7 +302,7 @@ func applyDiffEntries(srcRoot, dstRoot *os.Root, scope workspace.Scope, raw []by
 			}
 			continue
 		}
-		info, err := srcRoot.Lstat(filepath.FromSlash(rel))
+		copied, err := copyGitRegularFile(srcRoot, dstRoot, scope, rel)
 		if errors.Is(err, os.ErrNotExist) {
 			// 暂存区有新增或修改，但工作树文件已被删。
 			if rmErr := dstRoot.Remove(filepath.FromSlash(rel)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -293,19 +311,36 @@ func applyDiffEntries(srcRoot, dstRoot *os.Root, scope workspace.Scope, raw []by
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("gitws: stat %s: %w", rel, err)
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if err := copyRegularFile(srcRoot, dstRoot, rel); err != nil {
 			return fmt.Errorf("gitws: copy modified %s: %w", rel, err)
 		}
-		if status == "A" {
+		if copied && status == "A" {
 			*forcedAdd = append(*forcedAdd, rel)
 		}
 	}
 	return nil
+}
+
+// copyGitRegularFile 只同步普通文件；链接路径不应被复制为独立的文件内容。
+func copyGitRegularFile(srcRoot, dstRoot *os.Root, scope workspace.Scope, rel string) (bool, error) {
+	native := filepath.FromSlash(rel)
+	actual, err := workspace.ResolveSafePath(scope, rel)
+	if errors.Is(err, workspace.ErrPathDenied) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(actual, filepath.Join(scope.RootPath(), native)) {
+		return false, nil
+	}
+	info, err := srcRoot.Lstat(native)
+	if err != nil || !info.Mode().IsRegular() {
+		return false, err
+	}
+	if err := copyRegularFile(srcRoot, dstRoot, rel); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func stripDeniedFromWorktree(wtPath string, scope workspace.Scope) error {

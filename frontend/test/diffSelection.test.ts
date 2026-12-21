@@ -91,6 +91,7 @@ test("classifyDiffError identifies conflicts, stale hashes, and held leases", ()
   assert.equal(classifyDiffError("gitws: base file modified since revision").kind, "conflict");
   assert.equal(classifyDiffError("gitws: base revision changed since draft was shelved").kind, "conflict");
   assert.equal(classifyDiffError("gitws: selection hash mismatch").kind, "hash");
+  assert.equal(classifyDiffError("app: worktree preview changed").message, "候选改动已更新，请刷新预览并重新核对选区。");
   assert.equal(classifyDiffError("gitws: worktree lease is already held").kind, "lease");
   assert.equal(classifyDiffError("other error").kind, "generic");
 });

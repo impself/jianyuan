@@ -26,10 +26,10 @@ export function ApplySelectedHunks(input: $models.ApplyHunksInput): $Cancellable
 }
 
 /**
- * ComputeSelectionHash 基于真实 Worktree Diff 重新计算选区摘要；空选区返回空串，非法 ID 报错。
+ * ComputeSelectionHash 仅为与面板预览一致的候选差异计算选区摘要。
  */
-export function ComputeSelectionHash(projectID: string, taskID: string, selectedIDs: string[] | null): $CancellablePromise<string> {
-    return $Call.ByID(1586300818, projectID, taskID, selectedIDs);
+export function ComputeSelectionHash(projectID: string, taskID: string, previewHash: string, selectedIDs: string[] | null): $CancellablePromise<string> {
+    return $Call.ByID(1586300818, projectID, taskID, previewHash, selectedIDs);
 }
 
 /**

@@ -13,6 +13,7 @@ export interface ApplyHunksInput {
     "task_id": string;
     "actor": string;
     "selected_ids": string[] | null;
+    "expected_preview_hash": string;
     "expected_selection_hash": string;
 }
 
@@ -116,6 +117,7 @@ export interface WorktreeDiffView {
     "task_id": string;
     "task_state": string;
     "base_rev_id": string;
+    "preview_hash": string;
     "selection_hash": string;
     "all_ids": string[] | null;
     "files": DiffFileView[] | null;

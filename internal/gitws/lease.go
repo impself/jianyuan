@@ -22,7 +22,8 @@ var (
 	// ErrLeaseHeld：项目写锁已被其他任务占用，或该任务已持有写锁。
 	ErrLeaseHeld = errors.New("gitws: worktree lease is already held")
 	// ErrLeaseNotHeld：指定任务当前未持有该项目的写锁。
-	ErrLeaseNotHeld = errors.New("gitws: worktree lease is not held by this task")
+	ErrLeaseNotHeld            = errors.New("gitws: worktree lease is not held by this task")
+	ErrApprovalRecoveryPending = errors.New("gitws: approval recovery is pending")
 	// ErrNoShelvedDraft：任务未处于 shelved 状态或缺少暂存草案原件。
 	ErrNoShelvedDraft = errors.New("gitws: task has no shelved draft")
 	// ErrBaseRevisionChanged：草案暂存期间项目最新基线内容已发生变化，拒绝自动覆盖恢复。
@@ -155,6 +156,26 @@ func (m *Manager) ReleaseLease(ctx context.Context, projectID, taskID string) er
 		return err
 	}
 	return m.deleteLeaseRow(ctx, projectID, taskID)
+}
+
+// FinishTaskWorktree 保留有差异的草案；空 Worktree 或尚未创建目录的租约可以释放。
+func (m *Manager) FinishTaskWorktree(ctx context.Context, projectID, taskID string) (bool, error) {
+	wtPath, err := m.lookupLeasePath(ctx, projectID, taskID)
+	if errors.Is(err, ErrLeaseNotHeld) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(wtPath); err == nil {
+		diff, err := m.WorktreeDiff(ctx, projectID, taskID)
+		if err != nil || len(diff) > 0 {
+			return len(diff) > 0, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return false, m.ReleaseLease(ctx, projectID, taskID)
 }
 
 // ShelveDraft 将当前 Worktree 差异打包为 diff Artifact、销毁 Worktree 并将任务置为 shelved，
@@ -343,14 +364,18 @@ func (m *Manager) RecoverOrphanWorktrees(ctx context.Context) ([]string, error) 
 
 func (m *Manager) lookupLeasePath(ctx context.Context, projectID, taskID string) (string, error) {
 	var wtPath string
+	var pending bool
 	err := m.db.ReadDB().QueryRowContext(ctx,
-		`SELECT worktree_path FROM worktree_leases WHERE project_id = ? AND task_id = ?`,
-		projectID, taskID).Scan(&wtPath)
+		`SELECT worktree_path, approval_recovery IS NOT NULL FROM worktree_leases WHERE project_id = ? AND task_id = ?`,
+		projectID, taskID).Scan(&wtPath, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: project %s task %s", ErrLeaseNotHeld, projectID, taskID)
 	}
 	if err != nil {
 		return "", fmt.Errorf("gitws: query worktree lease: %w", err)
+	}
+	if pending {
+		return "", ErrApprovalRecoveryPending
 	}
 	return wtPath, nil
 }

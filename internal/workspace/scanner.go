@@ -71,6 +71,18 @@ func ReadManifest(ctx context.Context, db *store.DB, revision *store.Revision) (
 // 扫描只读：普通目录不会被写入任何东西。没有读取权限的文件被跳过，其余错误会让整次扫描失败。
 // Git 分支与提交号直接读 .git 元数据（见 GitState）；S2-03 接入 MinGit 后改由它提供。
 func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (*store.Revision, error) {
+	revision, err := PrepareRevision(ctx, db, project)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateRevision(ctx, tx, revision) }); err != nil {
+		return nil, fmt.Errorf("workspace: record revision: %w", err)
+	}
+	return revision, nil
+}
+
+// PrepareRevision 生成清单原件，调用方可在业务事务中登记版本。
+func PrepareRevision(ctx context.Context, db *store.DB, project *store.Project) (*store.Revision, error) {
 	if db == nil {
 		return nil, errors.New("workspace: db is required")
 	}
@@ -117,9 +129,6 @@ func CreateRevision(ctx context.Context, db *store.DB, project *store.Project) (
 		if commit != "" {
 			revision.CommitOID = &commit
 		}
-	}
-	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateRevision(ctx, tx, revision) }); err != nil {
-		return nil, fmt.Errorf("workspace: record revision: %w", err)
 	}
 	return revision, nil
 }

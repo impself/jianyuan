@@ -9,8 +9,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,15 +150,40 @@ func (d *DB) ReadDB() *sql.DB {
 //   - fn 内不得等待外部 I/O（模型请求、容器命令、MinGit、人工审批）：
 //     它独占整条写通道，等待期间其他所有写入都会排队。
 func (d *DB) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return writeTx(ctx, d.writer.BeginTx, fn)
+}
+
+// WriteDurableTx 在同一条 SQLite 写通道上同步提交，用于涉及文件替换的审批记录。
+func (d *DB) WriteDurableTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	conn, err := d.writer.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous = FULL`); err != nil {
+		return err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA synchronous = NORMAL`); err != nil {
+			log.Printf("store: discard writer after synchronous reset failed: %v", err)
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	return writeTx(ctx, conn.BeginTx, fn)
+}
+
+func writeTx(ctx context.Context, begin func(context.Context, *sql.TxOptions) (*sql.Tx, error), fn func(tx *sql.Tx) error) error {
 	if fn == nil {
 		return errors.New("store: WriteTx: fn is nil")
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	// 写连接的 DSN 带 _txlock=immediate：BEGIN 时就拿到写锁，
 	// 避免“先读后写”期间被进程外的写者插队而得到 SQLITE_BUSY_SNAPSHOT。
-	tx, err := d.writer.BeginTx(ctx, nil)
+	tx, err := begin(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin write tx: %w", err)
 	}
