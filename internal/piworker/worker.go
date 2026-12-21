@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultStartupTimeout = 20 * time.Second
+	defaultStartupTimeout = 45 * time.Second
 	closeGrace            = 3 * time.Second  // shutdown 后等 runner 自行退出的时间
 	cancelGrace           = 2 * time.Second  // cancel 后等当前轮停下的时间
 	writeStuckAfter       = 10 * time.Second // 一次管道写入最长允许阻塞的时间，超过说明 runner 不再读 stdin
@@ -57,7 +57,7 @@ type SpawnConfig struct {
 	SystemPrompt string
 	AllowedTools []string
 
-	StartupTimeout time.Duration // 等 ready 帧的时间，0 表示 20s
+	StartupTimeout time.Duration // 等 ready 帧的时间，0 表示 45s（兼容 Windows 冷启动扫盘）
 }
 
 // ToolHandler 在 Go 侧校验并执行一次工具调用。ctx 会在当前轮被取消或 runner 退出时取消；

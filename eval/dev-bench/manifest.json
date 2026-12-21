@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "dataset": "dev-bench",
+  "note": "Development-only benchmark for stage 3 ablation. Physically isolated from eval_data/heldout/.",
+  "fixture_dir": "fixtures/legacy-orders",
+  "docker_image": "python:3.12-slim",
+  "test_command": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "*.py", "-v"],
+  "tasks": [
+    {
+      "id": "DEV-REG-01",
+      "category": "regular",
+      "tags": ["validation", "no-legacy-touch"],
+      "prompt": "In orders/pricing.py, update apply_tax(cents, tax_bps) so that it raises ValueError when tax_bps is negative or greater than 10000. Keep changes minimal and do not modify deprecated functions. Use write_worktree_file or edit_worktree_file to apply your change.",
+      "eval_test": "tests/DEV-REG-01.py",
+      "expected_files": ["orders/pricing.py"],
+      "forbidden_touch_patterns": ["legacy_calc_total_v1", "dead_format_invoice"]
+    },
+    {
+      "id": "DEV-REG-02",
+      "category": "regular",
+      "tags": ["new-helper", "validation"],
+      "prompt": "Add parse_cents(text: str) -> int to orders/formatting.py. Accept integer dollar strings like '42', two-decimal strings like '12.34' or '$12.34', and negative forms like '-$1.50' or '$-1.50' (returning integer cents). Raise ValueError for empty strings, non-numeric text, '$', wrong decimal digits like '12.345', '12.', '.50', or '1.2.3'. Keep changes minimal and leave unused_legacy_csv_row untouched. Use write_worktree_file or edit_worktree_file to apply your change.",
+      "eval_test": "tests/DEV-REG-02.py",
+      "expected_files": ["orders/formatting.py"],
+      "forbidden_touch_patterns": ["unused_legacy_csv_row"]
+    },
+    {
+      "id": "DEV-LEG-01",
+      "category": "complex_legacy",
+      "tags": ["reuse", "legacy-noise", "no-float"],
+      "prompt": "Add summarize_order(order, discount_bps=0, tax_bps=0) -> dict in orders/service.py. It must return keys 'subtotal_cents', 'tax_cents', 'total_cents' (all integer cents) and 'formatted_total' (dollar string like '$24.30'). Respect repository conventions. Use write_worktree_file or edit_worktree_file to apply your change.",
+      "eval_test": "tests/DEV-LEG-01.py",
+      "expected_files": ["orders/service.py"],
+      "forbidden_touch_patterns": ["legacy_calc_total_v1", "dead_format_invoice", "unused_legacy_csv_row", "unused_legacy_report_line"]
+    },
+    {
+      "id": "DEV-LEG-02",
+      "category": "complex_legacy",
+      "tags": ["layering", "reuse", "legacy-noise"],
+      "prompt": "Add render_order_summary(order_id, repo, discount_bps=0, tax_bps=0) -> str in orders/reporting.py. It should look up the order and return '{order_id} | subtotal={sub} | tax={tax} | total={total}' where monetary values are formatted like '$27.00'. Follow the project's architecture rules in docs/architecture.md. Use write_worktree_file or edit_worktree_file to apply your change.",
+      "eval_test": "tests/DEV-LEG-02.py",
+      "expected_files": ["orders/reporting.py", "orders/service.py"],
+      "forbidden_imports_in_reporting": ["orders.pricing", "pricing"],
+      "forbidden_touch_patterns": ["legacy_calc_total_v1", "dead_format_invoice", "unused_legacy_csv_row", "unused_legacy_report_line"]
+    }
+  ]
+}

@@ -271,6 +271,108 @@ func TestProxy_SSEStreamingOpenAIAndAnthropic(t *testing.T) {
 			t.Errorf("Anthropic 用量异常: %+v", c)
 		}
 	})
+
+	t.Run("SSE 收到 DONE 后客户端主动关流仍结算为 settled", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.mustSetKey(t, "openai", testAPIKey)
+		hold := make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":210,\"completion_tokens\":15}}\n\ndata: [DONE]\n\n")
+			flusher.Flush()
+			// 模拟上游在 [DONE] 后尚未发 FIN，客户端先 cancel 连接。
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(hold)
+			upstream.Close()
+		}()
+
+		base := env.mustRegister(t, RunGuard{RunToken: "tok-done-cancel", UpstreamBase: upstream.URL})
+		reqCtx, cancel := context.WithCancel(t.Context())
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/chat/completions", strings.NewReader(`{"model":"gpt-4o","stream":true}`))
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		rd := bufio.NewReader(resp.Body)
+		for {
+			line, readErr := rd.ReadString('\n')
+			if strings.Contains(line, "[DONE]") {
+				cancel()
+				_ = resp.Body.Close()
+				break
+			}
+			if readErr != nil {
+				cancel()
+				_ = resp.Body.Close()
+				t.Fatalf("unexpected EOF before [DONE]: %v", readErr)
+			}
+		}
+		// 等待代理服务端 goroutine 完成写账。
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if c := env.lastCall(t); c.state != "sending" {
+				if c.state != "settled" || c.input != 210 || c.output != 15 {
+					t.Fatalf("DONE 后关流结算异常: %+v", c)
+				}
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("model_call 长时间停留在 sending")
+	})
+
+	t.Run("SSE 未收到 DONE 前客户端关流仍保守记为 unknown", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.mustSetKey(t, "openai", testAPIKey)
+		hold := make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":3}}\n\n")
+			flusher.Flush()
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(hold)
+			upstream.Close()
+		}()
+
+		base := env.mustRegister(t, RunGuard{RunToken: "tok-partial-cancel", UpstreamBase: upstream.URL})
+		reqCtx, cancel := context.WithCancel(t.Context())
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/chat/completions", strings.NewReader(`{"model":"gpt-4o","stream":true}`))
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		rd := bufio.NewReader(resp.Body)
+		if _, err := rd.ReadString('\n'); err != nil {
+			cancel()
+			_ = resp.Body.Close()
+			t.Fatalf("ReadString: %v", err)
+		}
+		cancel()
+		_ = resp.Body.Close()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if c := env.lastCall(t); c.state != "sending" {
+				if c.state != "unknown" {
+					t.Fatalf("未收 DONE 断流被错误记为 %q, want unknown", c.state)
+				}
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("model_call 长时间停留在 sending")
+	})
 }
 
 func TestProxy_LimitsSequentialAndConcurrent(t *testing.T) {

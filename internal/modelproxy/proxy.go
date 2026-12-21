@@ -240,8 +240,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, run runState, re
 	resp, err := p.client.Do(upReq)
 	if err != nil {
 		if wroteRequest.Load() {
+			log.Printf("modelproxy: call %s marked unknown (upstream_do): %v", callID, err)
 			p.markCallState(callID, callStateUnknown)
 		} else {
+			log.Printf("modelproxy: call %s released (before_write): %v", callID, err)
 			p.markCallState(callID, callStateReleased)
 		}
 		writeProxyError(w, http.StatusBadGateway, "YUANJIAN_UPSTREAM_ERROR", "upstream request failed")
@@ -252,8 +254,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, run runState, re
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		copyHeaders(w.Header(), resp.Header, false)
 		w.WriteHeader(resp.StatusCode)
-		usage, streamErr := relaySSE(w, resp.Body)
+		usage, sawDone, streamErr := relaySSE(w, resp.Body)
 		if streamErr != nil {
+			// 客户端（如 OpenAI SDK）收到显式结束哨兵后会主动 cancel 回环连接；
+			// 只有 sawDone 为真且错误为 context.Canceled 时才安全结算，其余断连一律保守记 unknown。
+			if sawDone && errors.Is(streamErr, context.Canceled) {
+				p.settleCall(callID, model, usage)
+				return
+			}
+			log.Printf("modelproxy: call %s marked unknown (sse_relay, status=%d, done=%v, in=%d, out=%d): %v",
+				callID, resp.StatusCode, sawDone, usage.InputTokens, usage.OutputTokens, streamErr)
 			p.markCallState(callID, callStateUnknown)
 			return
 		}
@@ -263,6 +273,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, run runState, re
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil || len(respBody) > maxBodyBytes {
+		log.Printf("modelproxy: call %s marked unknown (body_read, status=%d, bytes=%d): %v",
+			callID, resp.StatusCode, len(respBody), err)
 		p.markCallState(callID, callStateUnknown)
 		writeProxyError(w, http.StatusBadGateway, "YUANJIAN_UPSTREAM_ERROR", "upstream response interrupted")
 		return

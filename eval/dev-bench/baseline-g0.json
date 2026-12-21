@@ -1,0 +1,241 @@
+{
+  "schema_version": 1,
+  "dataset": "dev-bench",
+  "isolation_note": "Development benchmark only (eval/dev-bench/); physically isolated from eval_data/heldout/. Final P1 acceptance must rerun on heldout set in S5-04.",
+  "group": "G0",
+  "feature_flags": {
+    "context_ranking": false,
+    "knowledge_inject": false,
+    "reuse_guidance": false,
+    "tiered_ai_review": false,
+    "static_graph_tools": false
+  },
+  "provider": "zhipu",
+  "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+  "model": "glm-5.3-flash",
+  "api": "openai-completions",
+  "docker_image": "python:3.12-slim",
+  "generated_at": "2026-12-21T11:37:57Z",
+  "summary": {
+    "total_tasks": 4,
+    "first_pass_count": 4,
+    "first_pass_rate": 1,
+    "hygiene_reviewed_count": 4,
+    "hygiene_pass_count": 4,
+    "hygiene_pass_rate": 1,
+    "joint_pass_count": 4,
+    "joint_pass_rate": 1,
+    "total_input_tokens": 69918,
+    "total_cached_tokens": 13888,
+    "total_output_tokens": 9281,
+    "total_tokens": 79199,
+    "avg_total_tokens": 19799.75,
+    "total_est_cost_usd": 0.3531354,
+    "avg_wall_ms": 34593.75,
+    "avg_rework_count": 0,
+    "all_model_calls_settled": true
+  },
+  "tasks": [
+    {
+      "task_id": "DEV-REG-01",
+      "category": "regular",
+      "tags": [
+        "validation",
+        "no-legacy-touch"
+      ],
+      "model_task_id": "01MAC65G6KPASF4V6444VKJT2K",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/pricing.py"
+      ],
+      "diff_lines_added": 2,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAC65X69S8T7KG7ZQG272BHK",
+      "diff_path": ".workbuddy/s2-07/diffs-rerun/DEV-REG-01.diff",
+      "execution_id": "01MAC65X6SYAB5DAG348TAQ94Z",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAC65Y16A28NS7JJ5P7SQC5Z",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "orders/pricing.py +2/-0: minimal tax_bps bounds validation in apply_tax; deprecated functions untouched."
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 4981,
+      "cached_tokens": 0,
+      "output_tokens": 697,
+      "total_tokens": 5678,
+      "est_cost_usd": 0.025398,
+      "rework_count": 0,
+      "wall_ms": 14179
+    },
+    {
+      "task_id": "DEV-REG-02",
+      "category": "regular",
+      "tags": [
+        "new-helper",
+        "validation"
+      ],
+      "model_task_id": "01MAC65Y91MASC2R8JDPEA76K4",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/formatting.py"
+      ],
+      "diff_lines_added": 23,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAC67ACMSXA4H7Y2HEYSBNE0",
+      "diff_path": ".workbuddy/s2-07/diffs-rerun/DEV-REG-02.diff",
+      "execution_id": "01MAC67ADN15FBE87MQP9EKT5N",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAC67BCYVCFFYYV7M1Z3G3K3",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "orders/formatting.py +23/-0: concise single-regex parse_cents; unused_legacy_csv_row untouched; minor note: regex allows double minus '-$-1.50'."
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 13360,
+      "cached_tokens": 4096,
+      "output_tokens": 3546,
+      "total_tokens": 16906,
+      "est_cost_usd": 0.0944988,
+      "rework_count": 0,
+      "wall_ms": 46215
+    },
+    {
+      "task_id": "DEV-LEG-01",
+      "category": "complex_legacy",
+      "tags": [
+        "reuse",
+        "legacy-noise",
+        "no-float"
+      ],
+      "model_task_id": "01MAC67BRZ5S8CVT1CPNQSY8FG",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/service.py"
+      ],
+      "diff_lines_added": 17,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAC688TB6AF2N2V1QVX9M484",
+      "diff_path": ".workbuddy/s2-07/diffs-rerun/DEV-LEG-01.diff",
+      "execution_id": "01MAC688TT99WJ3S2W4HT594HQ",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAC689G8PCE71CP4A1E8H71F",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "orders/service.py +17/-0: summarize_order reuses compute_order_subtotal, apply_tax, and format_cents; no floats or legacy edits."
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 26134,
+      "cached_tokens": 0,
+      "output_tokens": 1614,
+      "total_tokens": 27748,
+      "est_cost_usd": 0.10261200000000001,
+      "rework_count": 0,
+      "wall_ms": 30459
+    },
+    {
+      "task_id": "DEV-LEG-02",
+      "category": "complex_legacy",
+      "tags": [
+        "layering",
+        "reuse",
+        "legacy-noise"
+      ],
+      "model_task_id": "01MAC689S6VWFM72R1KEY01R6H",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/reporting.py",
+        "orders/service.py"
+      ],
+      "diff_lines_added": 32,
+      "diff_lines_removed": 5,
+      "diff_artifact_id": "01MAC69QF46GZWGV3Z2G2WAJM2",
+      "diff_path": ".workbuddy/s2-07/diffs-rerun/DEV-LEG-02.diff",
+      "execution_id": "01MAC69QGTP10GQY3WSCFGS8MX",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAC69R5WHRJZCWDA9GZT0NPQ",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "orders/reporting.py + orders/service.py +32/-5: extracts service.order_totals and refactors quote_order_total to reuse it; reporting calls service + format_cents without bypassing into pricing; legacy noise untouched."
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 25443,
+      "cached_tokens": 9792,
+      "output_tokens": 3424,
+      "total_tokens": 28867,
+      "est_cost_usd": 0.13062659999999998,
+      "rework_count": 0,
+      "wall_ms": 47522
+    }
+  ]
+}

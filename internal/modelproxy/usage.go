@@ -24,10 +24,11 @@ type tokenUsage struct {
 	OutputTokens int64
 }
 
-// relaySSE 逐行转发上游 SSE 并实时 flush，同时累积 data: JSON 中的 Token 用量。
+// relaySSE 逐行转发上游 SSE 并实时 flush，同时累积 data: JSON 中的 Token 用量并追踪显式结束哨兵。
 // 单行超过 maxSSELineBytes 视为异常上游：停止转发并报错，由调用方记为 unknown。
-func relaySSE(w http.ResponseWriter, body io.Reader) (tokenUsage, error) {
+func relaySSE(w http.ResponseWriter, body io.Reader) (tokenUsage, bool, error) {
 	var usage tokenUsage
+	var sawDone bool
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReader(body)
 	var line []byte
@@ -36,11 +37,11 @@ func relaySSE(w http.ResponseWriter, body io.Reader) (tokenUsage, error) {
 		fragment, err := reader.ReadSlice('\n')
 		line = append(line, fragment...)
 		if len(line) > maxSSELineBytes {
-			return usage, fmt.Errorf("modelproxy: upstream SSE line exceeds %d bytes", maxSSELineBytes)
+			return usage, sawDone, fmt.Errorf("modelproxy: upstream SSE line exceeds %d bytes", maxSSELineBytes)
 		}
 		if len(fragment) > 0 {
 			if _, werr := w.Write(fragment); werr != nil {
-				return usage, werr
+				return usage, sawDone, werr
 			}
 			if flusher != nil {
 				flusher.Flush()
@@ -49,19 +50,35 @@ func relaySSE(w http.ResponseWriter, body io.Reader) (tokenUsage, error) {
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		if payload, ok := strings.CutPrefix(strings.TrimSpace(string(line)), "data:"); ok {
-			if payload = strings.TrimSpace(payload); payload != "" && payload != "[DONE]" {
+		trimmedLine := strings.TrimSpace(string(line))
+		if ev, ok := strings.CutPrefix(trimmedLine, "event:"); ok && strings.TrimSpace(ev) == "message_stop" {
+			sawDone = true
+		} else if payload, ok := strings.CutPrefix(trimmedLine, "data:"); ok {
+			payload = strings.TrimSpace(payload)
+			if payload == "[DONE]" {
+				sawDone = true
+			} else if payload != "" {
+				if isMessageStopJSON([]byte(payload)) {
+					sawDone = true
+				}
 				mergeUsageBytes([]byte(payload), &usage)
 			}
 		}
 		line = line[:0]
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return usage, nil
+				return usage, sawDone, nil
 			}
-			return usage, err
+			return usage, sawDone, err
 		}
 	}
+}
+
+func isMessageStopJSON(raw []byte) bool {
+	var env struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(raw, &env) == nil && env.Type == "message_stop"
 }
 
 // usageBlock 兼容 OpenAI / Anthropic / OpenAI Responses 三类常见响应结构。
