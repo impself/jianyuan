@@ -66,6 +66,7 @@ type TaskResult struct {
 	TestExitCode      *int           `json:"test_exit_code"`
 	TestLogArtifactID string         `json:"test_log_artifact_id,omitempty"`
 	FirstPass         bool           `json:"first_pass"`
+	FinalPass         bool           `json:"final_pass"`
 	AutoHygieneNotes  []string       `json:"auto_hygiene_notes"`
 	HygieneReview     *HygieneReview `json:"hygiene_review,omitempty"`
 	JointPass         *bool          `json:"joint_pass,omitempty"`
@@ -76,8 +77,19 @@ type TaskResult struct {
 	TotalTokens       int64          `json:"total_tokens"`
 	EstCostUSD        float64        `json:"est_cost_usd"`
 	ReworkCount       int64          `json:"rework_count"`
+	ReuseToolCalls    int            `json:"reuse_tool_calls"`
+	ReuseToolSuccess  int            `json:"reuse_tool_success"`
+	ReuseToolBadArgs  int            `json:"reuse_tool_bad_args"`
+	ReviewTier        string         `json:"review_tier,omitempty"`
+	ReviewVerdict     string         `json:"review_verdict,omitempty"`
+	ReviewExecuted    bool           `json:"review_executed,omitempty"`
+	ReviewError       string         `json:"review_error,omitempty"`
 	WallMs            int64          `json:"wall_ms"`
 	Error             string         `json:"error,omitempty"`
+
+	FirstExecutionID       string `json:"first_execution_id"`
+	FirstExecutionStatus   string `json:"first_execution_status"`
+	FirstTestLogArtifactID string `json:"first_test_log_artifact_id,omitempty"`
 }
 
 // Summary 记录开发基准集汇总指标（供阶段 3 消融对照）。
@@ -85,6 +97,8 @@ type Summary struct {
 	TotalTasks           int      `json:"total_tasks"`
 	FirstPassCount       int      `json:"first_pass_count"`
 	FirstPassRate        float64  `json:"first_pass_rate"`
+	FinalPassCount       int      `json:"final_pass_count"`
+	FinalPassRate        float64  `json:"final_pass_rate"`
 	HygieneReviewedCount int      `json:"hygiene_reviewed_count"`
 	HygienePassCount     int      `json:"hygiene_pass_count"`
 	HygienePassRate      *float64 `json:"hygiene_pass_rate"`
@@ -98,6 +112,11 @@ type Summary struct {
 	TotalEstCostUSD      float64  `json:"total_est_cost_usd"`
 	AvgWallMs            float64  `json:"avg_wall_ms"`
 	AvgReworkCount       float64  `json:"avg_rework_count"`
+	ReuseToolCalls       int      `json:"reuse_tool_calls"`
+	ReuseToolSuccess     int      `json:"reuse_tool_success"`
+	ReuseToolSuccessRate *float64 `json:"reuse_tool_success_rate,omitempty"`
+	ReviewExecutedCount  int      `json:"review_executed_count"`
+	ReviewFailureCount   int      `json:"review_failure_count"`
 	AllModelCallsSettled bool     `json:"all_model_calls_settled"`
 }
 
@@ -285,6 +304,9 @@ func ComputeSummary(results []TaskResult) Summary {
 		if r.FirstPass {
 			s.FirstPassCount++
 		}
+		if r.FinalPass {
+			s.FinalPassCount++
+		}
 		if h := HygienePassed(r.HygieneReview); h != nil {
 			s.HygieneReviewedCount++
 			if *h {
@@ -305,6 +327,14 @@ func ComputeSummary(results []TaskResult) Summary {
 		s.TotalEstCostUSD += r.EstCostUSD
 		sumWall += r.WallMs
 		sumRework += r.ReworkCount
+		s.ReuseToolCalls += r.ReuseToolCalls
+		s.ReuseToolSuccess += r.ReuseToolSuccess
+		if r.ReviewExecuted {
+			s.ReviewExecutedCount++
+		}
+		if r.ReviewError != "" {
+			s.ReviewFailureCount++
+		}
 		if len(r.ModelCallStates) == 0 {
 			s.AllModelCallsSettled = false
 		}
@@ -314,9 +344,14 @@ func ComputeSummary(results []TaskResult) Summary {
 			}
 		}
 	}
+	if s.ReuseToolCalls > 0 {
+		rate := float64(s.ReuseToolSuccess) / float64(s.ReuseToolCalls)
+		s.ReuseToolSuccessRate = &rate
+	}
 	if s.TotalTasks > 0 {
 		n := float64(s.TotalTasks)
 		s.FirstPassRate = float64(s.FirstPassCount) / n
+		s.FinalPassRate = float64(s.FinalPassCount) / n
 		s.AvgTotalTokens = float64(s.TotalTokens) / n
 		s.AvgWallMs = float64(sumWall) / n
 		s.AvgReworkCount = float64(sumRework) / n

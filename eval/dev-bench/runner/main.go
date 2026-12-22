@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"yuanjian/internal/app"
+	"yuanjian/internal/coding"
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/realmodel"
@@ -28,6 +29,7 @@ type runConfig struct {
 	Manifest    *Manifest
 	BaseDir     string
 	Group       string
+	Flags       coding.FeatureFlags
 	Model       app.ModelConfig
 	APIKey      string
 	NodePath    string
@@ -39,7 +41,7 @@ type runConfig struct {
 
 func main() {
 	manifestFlag := flag.String("manifest", "eval/dev-bench/manifest.json", "path to dev-bench manifest.json")
-	groupFlag := flag.String("group", "G0", "experiment group (only G0 is implemented in stage 2)")
+	groupFlag := flag.String("group", "G0", "experiment group: G0, G1, G2, G2R, G3-R, G3")
 	outFlag := flag.String("out", "eval/dev-bench/baseline-g0.json", "output JSON path")
 	diffDirFlag := flag.String("diff-dir", ".workbuddy/s2-07/diffs", "optional directory to save per-task diffs and test logs")
 	evidenceDirFlag := flag.String("evidence-dir", "", "optional directory to archive SQLite ledger, artifacts, and call/execution JSON (never secrets)")
@@ -66,9 +68,11 @@ func main() {
 		}
 		return
 	}
-	if *groupFlag != "G0" {
-		fatalf("only --group G0 is supported before stage 3 feature flags (got %q)", *groupFlag)
+	flags, err := coding.FlagsForGroup(*groupFlag)
+	if err != nil {
+		fatalf("invalid --group: %v", err)
 	}
+	canonicalGroup := strings.ToUpper(strings.TrimSpace(*groupFlag))
 
 	manifest, baseDir, err := LoadManifest(*manifestFlag)
 	if err != nil {
@@ -92,7 +96,8 @@ func main() {
 	rc := runConfig{
 		Manifest:    manifest,
 		BaseDir:     baseDir,
-		Group:       *groupFlag,
+		Group:       canonicalGroup,
+		Flags:       flags,
 		Model:       app.ModelConfig{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model, API: cfg.API},
 		APIKey:      key,
 		NodePath:    nodePath,
@@ -138,15 +143,21 @@ func main() {
 		Dataset:       manifest.Dataset,
 		IsolationNote: "Development benchmark only (eval/dev-bench/); physically isolated from eval_data/heldout/. Final P1 acceptance must rerun on heldout set in S5-04.",
 		Group:         rc.Group,
-		Flags:         FeatureFlags{},
-		Provider:      rc.Model.Provider,
-		BaseURL:       rc.Model.BaseURL,
-		Model:         rc.Model.Model,
-		API:           rc.Model.API,
-		DockerImage:   manifest.DockerImage,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-		Summary:       ComputeSummary(results),
-		Tasks:         results,
+		Flags: FeatureFlags{
+			ContextRanking:  rc.Flags.EnableContextRanking,
+			KnowledgeInject: rc.Flags.EnableKnowledge,
+			ReuseGuidance:   rc.Flags.EnableReuseGuide,
+			TieredAIReview:  rc.Flags.EnableAIReview,
+			StaticGraph:     false,
+		},
+		Provider:    rc.Model.Provider,
+		BaseURL:     rc.Model.BaseURL,
+		Model:       rc.Model.Model,
+		API:         rc.Model.API,
+		DockerImage: manifest.DockerImage,
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Summary:     ComputeSummary(results),
+		Tasks:       results,
 	}
 	if err := writeJSON(*outFlag, out); err != nil {
 		fatalf("write output: %v", err)
@@ -174,6 +185,7 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 	workDir := filepath.Join(tmpRoot, "workspace")
 	dataDir := filepath.Join(tmpRoot, "data")
 	verifyDir := filepath.Join(tmpRoot, "verify")
+	firstDir := filepath.Join(tmpRoot, "first")
 	fixtureAbs := filepath.Join(rc.BaseDir, filepath.FromSlash(rc.Manifest.FixtureDir))
 	evalTestAbs := filepath.Join(rc.BaseDir, filepath.FromSlash(spec.EvalTest))
 
@@ -191,13 +203,41 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		res.Error = fmt.Sprintf("open db: %v", err)
 		return res
 	}
+	vault, err := secrets.OpenVault(dataDir)
+	if err != nil {
+		_ = db.Close()
+		res.Error = fmt.Sprintf("open vault: %v", err)
+		return res
+	}
+	if err := vault.Set(rc.Model.Provider, rc.APIKey); err != nil {
+		_ = db.Close()
+		res.Error = fmt.Sprintf("store api key: %v", err)
+		return res
+	}
+	proxy, err := modelproxy.New(db, vault)
+	if err != nil {
+		_ = db.Close()
+		res.Error = fmt.Sprintf("start model proxy: %v", err)
+		return res
+	}
+	// 严格在 proxy.Close() 完全排空在途结算之后，再从 model_calls 全表统一复算最终用量与归档证据，
+	// 杜绝评审调用仍停留在 sending 状态导致少计 Token。
 	defer func() {
-		var snap *evidenceSnapshot
-		if res.ModelTaskID != "" {
-			if err := loadModelUsage(ctx, db, res.ModelTaskID, &res); err != nil {
-				res.Error = joinErr(res.Error, fmt.Sprintf("load model usage: %v", err))
-			}
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := proxy.Close(closeCtx); err != nil {
+			res.Error = joinErr(res.Error, fmt.Sprintf("close model proxy: %v", err))
 		}
+		if res.ModelTaskID != "" {
+			if err := loadFinalModelUsage(ctx, db, &res); err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("load final model usage: %v", err))
+			}
+			if err := loadReuseToolStats(ctx, db, res.ModelTaskID, &res); err != nil {
+				res.Error = joinErr(res.Error, fmt.Sprintf("load reuse tool stats: %v", err))
+			}
+			loadReviewSnapshotMeta(ctx, db, res.ModelTaskID, &res)
+		}
+		var snap *evidenceSnapshot
 		if rc.EvidenceDir != "" {
 			var err error
 			snap, err = captureEvidenceSnapshot(ctx, db, dataDir)
@@ -218,28 +258,6 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		}
 	}()
 
-	vault, err := secrets.OpenVault(dataDir)
-	if err != nil {
-		res.Error = fmt.Sprintf("open vault: %v", err)
-		return res
-	}
-	if err := vault.Set(rc.Model.Provider, rc.APIKey); err != nil {
-		res.Error = fmt.Sprintf("store api key: %v", err)
-		return res
-	}
-	proxy, err := modelproxy.New(db, vault)
-	if err != nil {
-		res.Error = fmt.Sprintf("start model proxy: %v", err)
-		return res
-	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := proxy.Close(closeCtx); err != nil {
-			res.Error = joinErr(res.Error, fmt.Sprintf("close model proxy: %v", err))
-		}
-	}()
-
 	gitMgr, err := gitws.NewManager(db, dataDir, "")
 	if err != nil {
 		res.Error = fmt.Sprintf("init gitws: %v", err)
@@ -252,11 +270,18 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 	}
 	projects := app.NewProjectService(db)
 	chat := app.NewChatService(db, vault, proxy, app.ChatRuntime{
-		NodePath:         rc.NodePath,
-		RunnerPath:       rc.RunnerPath,
-		DataDir:          dataDir,
-		StaticGraphTools: false, // G0：关闭全部智能增强与额外图工具
-		EditManager:      gitMgr,
+		NodePath:            rc.NodePath,
+		RunnerPath:          rc.RunnerPath,
+		DataDir:             dataDir,
+		StaticGraphTools:    false,
+		EditManager:         gitMgr,
+		ContainerRunner:     runner,
+		ReviewChecksImage:   rc.Manifest.DockerImage,
+		ReviewChecksCommand: rc.Manifest.TestCommand,
+		BeforeFirstRework: func(dir string) error {
+			return copyTree(dir, firstDir, true)
+		},
+		CodingFlags: rc.Flags,
 	})
 	defer chat.Close()
 
@@ -269,6 +294,12 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 	if err != nil {
 		res.Error = fmt.Sprintf("refresh revision: %v", err)
 		return res
+	}
+	if rc.Flags.EnableKnowledge {
+		if err := seedFixtureKnowledge(ctx, db, project, rev, workDir, dataDir); err != nil {
+			res.Error = fmt.Sprintf("seed fixture knowledge: %v", err)
+			return res
+		}
 	}
 	session, err := chat.OpenModeSession(ctx, project.ProjectID, "coding")
 	if err != nil {
@@ -297,12 +328,14 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 
 	verifySrc := workDir
 	var diffText string
+	var rawDiff []byte
 	var wtPath string
 	err = db.ReadDB().QueryRowContext(ctx, `SELECT worktree_path FROM worktree_leases WHERE project_id = ? AND task_id = ?`, project.ProjectID, taskID).Scan(&wtPath)
 	if err == nil && wtPath != "" {
 		res.ModifiedWorktree = true
 		verifySrc = wtPath
-		rawDiff, diffErr := gitMgr.WorktreeDiff(ctx, project.ProjectID, taskID)
+		var diffErr error
+		rawDiff, diffErr = gitMgr.WorktreeDiff(ctx, project.ProjectID, taskID)
 		if diffErr != nil {
 			res.Error = fmt.Sprintf("read worktree diff: %v", diffErr)
 		} else {
@@ -333,19 +366,7 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		res.Error = joinErr(res.Error, fmt.Sprintf("read eval test: %v", err))
 		return res
 	}
-	testDst := filepath.Join(verifyDir, "tests", "test_eval_"+strings.ToLower(strings.ReplaceAll(spec.ID, "-", "_"))+".py")
-	if err := os.MkdirAll(filepath.Dir(testDst), 0o755); err != nil {
-		res.WallMs = time.Since(started).Milliseconds()
-		res.Error = joinErr(res.Error, fmt.Sprintf("mkdir verify tests: %v", err))
-		return res
-	}
-	if err := os.WriteFile(testDst, evalBytes, 0o600); err != nil {
-		res.WallMs = time.Since(started).Milliseconds()
-		res.Error = joinErr(res.Error, fmt.Sprintf("write eval test: %v", err))
-		return res
-	}
-
-	execRes, execErr := runner.RunIsolated(ctx, sandbox.ExecSpec{
+	check := sandbox.ExecSpec{
 		ProjectID:    project.ProjectID,
 		TaskID:       taskID,
 		RevisionID:   rev.RevisionID,
@@ -357,28 +378,62 @@ func runTask(ctx context.Context, rc runConfig, spec TaskSpec) (res TaskResult) 
 		Image:        rc.Manifest.DockerImage,
 		Command:      rc.Manifest.TestCommand,
 		Timeout:      60 * time.Second,
-	})
-	// 统一端到端墙钟计时终点：候选 Diff 完成隔离容器自动检查。
-	res.WallMs = time.Since(started).Milliseconds()
-
+	}
+	testName := "test_eval_" + strings.ToLower(strings.ReplaceAll(spec.ID, "-", "_")) + ".py"
+	verify := func(dir string) (*sandbox.ExecResult, error) {
+		testDst := filepath.Join(dir, "tests", testName)
+		if err := os.MkdirAll(filepath.Dir(testDst), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(testDst, evalBytes, 0o600); err != nil {
+			return nil, err
+		}
+		check.WorkDir = dir
+		return runner.RunIsolated(ctx, check)
+	}
+	execRes, execErr := verify(verifyDir)
 	if execRes != nil {
-		res.ExecutionID = execRes.ExecutionID
-		res.ExecutionStatus = execRes.Status
-		res.RuntimeBackend = execRes.Runtime
-		res.TestExitCode = execRes.ExitCode
-		res.TestLogArtifactID = execRes.OutputArtID
-		res.FirstPass = execRes.Status == "passed" && execRes.ExitCode != nil && *execRes.ExitCode == 0
 		if rc.DiffDir != "" && execRes.OutputArtID != "" {
 			if logBytes, _, readErr := db.ReadArtifact(ctx, execRes.OutputArtID); readErr == nil {
 				_ = os.WriteFile(filepath.Join(rc.DiffDir, spec.ID+".test.log"), logBytes, 0o600)
 			}
 		}
 	}
-	if execErr != nil && res.ExecutionStatus != "failed" {
+	// 统一端到端墙钟计时终点：候选 Diff 完成伴随清理/分级评审/返工及独立容器验收测试。
+	res.WallMs = time.Since(started).Milliseconds()
+	if execErr != nil && (execRes == nil || execRes.Status != "failed") {
 		res.Error = joinErr(res.Error, fmt.Sprintf("sandbox exec: %v", execErr))
 	}
+	// 首次候选的额外计分在计时结束后执行，测试内容与结果均不进入返工会话。
+	first := execRes
+	if res.ReworkCount > 0 {
+		first, err = verify(firstDir)
+		if err != nil && (first == nil || first.Status != "failed") {
+			res.Error = joinErr(res.Error, fmt.Sprintf("first candidate: %v", err))
+		}
+	}
+	res.recordCandidateResults(first, execRes)
 
 	return res
+}
+
+func (res *TaskResult) recordCandidateResults(first, final *sandbox.ExecResult) {
+	passed := func(r *sandbox.ExecResult) bool {
+		return r != nil && r.Status == "passed" && r.ExitCode != nil && *r.ExitCode == 0
+	}
+	res.FirstPass, res.FinalPass = passed(first), passed(final)
+	if final != nil {
+		res.ExecutionID = final.ExecutionID
+		res.ExecutionStatus = final.Status
+		res.RuntimeBackend = final.Runtime
+		res.TestExitCode = final.ExitCode
+		res.TestLogArtifactID = final.OutputArtID
+	}
+	if first != nil {
+		res.FirstExecutionID = first.ExecutionID
+		res.FirstExecutionStatus = first.Status
+		res.FirstTestLogArtifactID = first.OutputArtID
+	}
 }
 
 func waitTaskTerminal(ctx context.Context, db *store.DB, taskID string, timeout time.Duration) (*store.Task, error) {
@@ -402,13 +457,16 @@ func waitTaskTerminal(ctx context.Context, db *store.DB, taskID string, timeout 
 	}
 }
 
-func loadModelUsage(ctx context.Context, db *store.DB, taskID string, dst *TaskResult) error {
+// loadFinalModelUsage 在 proxy.Close 排空之后从 model_calls 全表汇总当前隔离题库全部会话（含编码/返工/独立评审）的最终用量。
+func loadFinalModelUsage(ctx context.Context, db *store.DB, dst *TaskResult) error {
 	rows, err := db.ReadDB().QueryContext(ctx, `SELECT state, input_tokens, cached_tokens, output_tokens, est_cost_usd
-		FROM model_calls WHERE task_id = ? ORDER BY rowid`, taskID)
+		FROM model_calls ORDER BY rowid`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	dst.ModelCallStates = []string{}
+	dst.InputTokens, dst.CachedTokens, dst.OutputTokens, dst.EstCostUSD = 0, 0, 0, 0
 	for rows.Next() {
 		var state string
 		var inTok, cachedTok, outTok int64

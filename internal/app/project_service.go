@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"path/filepath"
 	"slices"
 	"time"
 
+	"yuanjian/internal/knowledge"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
 )
@@ -75,7 +77,15 @@ func (s *ProjectService) RefreshRevision(ctx context.Context, projectID string) 
 	if err != nil {
 		return nil, err
 	}
-	return workspace.CreateRevision(ctx, s.db, project)
+	rev, err := workspace.CreateRevision(ctx, s.db, project)
+	if err != nil {
+		return nil, err
+	}
+	// 代码快照更新后立即失效绑定文件哈希已变的知识条目，避免过期规则污染检索。
+	if _, err := knowledge.InvalidateOnRevision(ctx, s.db, projectID, rev.RevisionID); err != nil {
+		log.Printf("app: invalidate stale knowledge for revision %s: %v", rev.RevisionID, err)
+	}
+	return rev, nil
 }
 
 // CurrentRevision 返回已锁定的版本；新项目尚未锁定版本时返回 nil。

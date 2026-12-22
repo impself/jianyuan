@@ -3,5 +3,8 @@
 
 export type {
     ApplyResult,
-    Hunk
+    GateDecision,
+    Hunk,
+    PRResult,
+    RemoteRepo
 } from "./models.js";

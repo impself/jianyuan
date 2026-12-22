@@ -18,6 +18,23 @@ export interface ApplyResult {
 }
 
 /**
+ * GateDecision 返回门禁评估结论、阻塞项、未覆盖高风险文件与已匹配的豁免 ID（若有）。
+ */
+export interface GateDecision {
+    "allowed": boolean;
+    "requires_confirm": boolean;
+    "preset": string;
+    "action": string;
+    "target_ref": string;
+    "commit_oid"?: string;
+    "waiver_allowed": boolean;
+    "waived_by_approval_id"?: string;
+    "blocking_occurrences": string[] | null;
+    "uncovered_high_risk_files": string[] | null;
+    "warnings": string[] | null;
+}
+
+/**
  * Hunk 表示 Unified Diff 中可独立勾选的一个修改块。
  */
 export interface Hunk {
@@ -37,4 +54,29 @@ export interface Hunk {
     "deletes": number;
     "new_file": boolean;
     "deleted": boolean;
+}
+
+/**
+ * PRResult 返回已创建的 PR/MR 标识与关联门禁决策。
+ */
+export interface PRResult {
+    "provider": string;
+    "number": number;
+    "url": string;
+    "state": string;
+    "decision": GateDecision | null;
+}
+
+/**
+ * RemoteRepo 描述从 Git remote URL 解析出的代码托管平台目标。
+ */
+export interface RemoteRepo {
+    /**
+     * github | gitlab
+     */
+    "provider": string;
+    "host": string;
+    "owner": string;
+    "repo": string;
+    "api_base_url": string;
 }

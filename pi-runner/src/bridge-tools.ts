@@ -44,6 +44,14 @@ const workspaceTools = new Map([
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum results. Defaults to 25." })),
     }, { additionalProperties: false }),
   }],
+  ["find_reusable_symbols", {
+    description: "Search existing non-deprecated functions/classes in the current project revision to reuse before writing new helpers.",
+    parameters: Type.Object({
+      intent: Type.String({ minLength: 1, description: "Short description or keywords of the helper/logic you need to reuse." }),
+      target_dir: Type.Optional(Type.String({ description: "Optional project-relative directory to prioritize nearby helpers." })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum results (1..50). Defaults to 10." })),
+    }, { additionalProperties: false }),
+  }],
   ["write_worktree_file", {
     description: "Create or overwrite a text file inside the task's isolated worktree. The user's original workspace is not modified until approved.",
     parameters: Type.Object({

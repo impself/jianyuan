@@ -335,3 +335,31 @@ test("an uncaught exception fails fast with a non-zero exit instead of limping o
     assert.match(runner.stderr, /yj-test-crash/);
   });
 });
+
+test("find_reusable_symbols exposes strict parameter schema to the model", async () => {
+  const model = new FakeModel([{ text: "Done." }]);
+  await model.start();
+  try {
+    await withRunner({}, async (runner) => {
+      const frame = init(runner, `${model.url}/v1/tok_test`);
+      frame.allowed_tools = ["find_reusable_symbols"];
+      await runner.send(frame);
+      await runner.send(prompt("p1"));
+      await runner.next("turn_end");
+      await runner.send(SHUTDOWN);
+      await expectExit(runner, 0);
+    });
+  } finally {
+    await model.close();
+  }
+  const body: unknown = model.requests[0]?.body;
+  assert.ok(typeof body === "object" && body !== null && "tools" in body && Array.isArray(body.tools));
+  const tool: unknown = body.tools.find((item: unknown) => typeof item === "object" && item !== null && "name" in item && item.name === "find_reusable_symbols");
+  assert.ok(typeof tool === "object" && tool !== null && "input_schema" in tool);
+  const schema: unknown = tool.input_schema;
+  assert.ok(typeof schema === "object" && schema !== null && "properties" in schema && "required" in schema && "additionalProperties" in schema);
+  assert.deepEqual(schema.required, ["intent"]);
+  assert.equal(schema.additionalProperties, false);
+  const props: unknown = schema.properties;
+  assert.ok(typeof props === "object" && props !== null && "intent" in props && "target_dir" in props && "limit" in props);
+});

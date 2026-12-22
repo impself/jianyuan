@@ -2,17 +2,221 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
 )
+
+var (
+	graphLockMu    sync.Mutex
+	graphRevLocks  = map[string]*sync.Mutex{}
+	graphBuiltMemo = map[string]string{}
+)
+
+// DirectoryGraph 保存纯内存分析出的目录符号、调用边与五档可达性（零落库）。
+type DirectoryGraph struct {
+	Symbols []ExtractedSymbol
+	Edges   []SymbolEdge
+	States  map[string]string // symbol_ref -> reachability
+}
+
+// EnsureCallGraph 按当前版本建立并复用符号与调用图索引：同版本已完成分析则直接返回，避免重复解析。
+func EnsureCallGraph(ctx context.Context, db *store.DB, projectID, revisionID string) error {
+	if db == nil {
+		return errors.New("analyzer: db is required")
+	}
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(revisionID) == "" {
+		return errors.New("analyzer: project_id and revision_id are required")
+	}
+	lock := revisionGraphLock(revisionID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	graphLockMu.Lock()
+	builtVer := graphBuiltMemo[revisionID]
+	graphLockMu.Unlock()
+	if builtVer == analyzerVersion {
+		return nil
+	}
+
+	var version string
+	var hasFiles bool
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT symbol_analyzer_version, symbol_files_json != '[]' AND symbol_files_json != '' FROM revisions WHERE revision_id = ? AND project_id = ?`,
+		revisionID, projectID).Scan(&version, &hasFiles); err != nil {
+		return err
+	}
+	if version == analyzerVersion {
+		var ready bool
+		if err := db.ReadDB().QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM symbol_edges WHERE revision_id = ?)
+			OR EXISTS (SELECT 1 FROM symbols WHERE revision_id = ? AND reachability != 'unknown')
+			OR NOT EXISTS (SELECT 1 FROM symbols WHERE revision_id = ?)`,
+			revisionID, revisionID, revisionID).Scan(&ready); err != nil {
+			return err
+		}
+		if ready || !hasFiles {
+			graphLockMu.Lock()
+			graphBuiltMemo[revisionID] = analyzerVersion
+			graphLockMu.Unlock()
+			return nil
+		}
+	}
+
+	if _, err := BuildCallGraphAndReachability(ctx, db, projectID, revisionID); err != nil {
+		return err
+	}
+	graphLockMu.Lock()
+	graphBuiltMemo[revisionID] = analyzerVersion
+	graphLockMu.Unlock()
+	return nil
+}
+
+// AnalyzeDirectoryGraph 对隔离目录（如 Worktree）做纯内存符号与调用图分析，不修改任何数据库记录。
+func AnalyzeDirectoryGraph(ctx context.Context, dir string, allowedPaths, deniedPaths []string) (*DirectoryGraph, error) {
+	wtScope, err := workspace.NewScope(dir, allowedPaths, deniedPaths)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(wtScope.RootPath())
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	var manifest []workspace.FileManifest
+	var files []analyzedFile
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrPermission) {
+				return nil
+			}
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || wtScope.Allows(rel, true) != nil {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || wtScope.Allows(rel, false) != nil {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil || info.Size() > maxSourceBytes {
+			return nil
+		}
+		norm := filepath.ToSlash(rel)
+		if excludedSource(norm) {
+			return nil
+		}
+		if path.Base(norm) == "go.mod" {
+			manifest = append(manifest, workspace.FileManifest{Path: norm, Bytes: info.Size()})
+			return nil
+		}
+		lang := sourceLanguage(norm)
+		if lang == "" {
+			return nil
+		}
+		src, readErr := workspace.ReadAllowedFile(wtScope, norm, maxSourceBytes)
+		if readErr != nil {
+			return nil
+		}
+		sum := sha256.Sum256(src)
+		digest := "sha256:" + hex.EncodeToString(sum[:])
+		manifest = append(manifest, workspace.FileManifest{Path: norm, SHA256: digest, Bytes: info.Size()})
+		files = append(files, analyzedFile{fileKey: fileKey{digest, lang}, Path: norm})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	modules, err := goModulesForDir(wtScope, manifest)
+	if err != nil {
+		return nil, err
+	}
+	fileHashes := make(map[string]string, len(files))
+	for _, f := range files {
+		fileHashes[f.Path] = f.Hash
+	}
+	var parsed []*callSymbol
+	for _, file := range files {
+		source, err := workspace.ReadAllowedFile(wtScope, file.Path, maxSourceBytes)
+		if err != nil {
+			continue
+		}
+		found, err := parseCalls(ctx, file, source, modules)
+		if err != nil {
+			return nil, fmt.Errorf("analyzer: parse worktree graph %s: %w", file.Path, err)
+		}
+		parsed = append(parsed, found...)
+	}
+	edges, err := resolveCalls(ctx, parsed)
+	if err != nil {
+		return nil, err
+	}
+	states, _ := computeReachability(parsed, edges)
+	out := &DirectoryGraph{
+		Symbols: make([]ExtractedSymbol, 0, len(parsed)),
+		Edges:   edges,
+		States:  make(map[string]string, len(parsed)),
+	}
+	for _, sym := range parsed {
+		st := states[sym.fullRef]
+		out.Symbols = append(out.Symbols, ExtractedSymbol{
+			Path: sym.file.path, SymbolRef: sym.fullRef, Kind: sym.kind, Language: sym.file.language,
+			StartLine: sym.startLine, EndLine: sym.endLine, FileHash: fileHashes[sym.file.path],
+			IsEntry: sym.entry, IsDeprecated: sym.deprecated, ParseError: sym.parseError,
+		})
+		out.States[sym.fullRef] = st.state
+	}
+	return out, nil
+}
+
+func revisionGraphLock(revisionID string) *sync.Mutex {
+	graphLockMu.Lock()
+	defer graphLockMu.Unlock()
+	m := graphRevLocks[revisionID]
+	if m == nil {
+		m = &sync.Mutex{}
+		graphRevLocks[revisionID] = m
+	}
+	return m
+}
+
+func goModulesForDir(scope workspace.Scope, manifest []workspace.FileManifest) (map[string]string, error) {
+	modules := make(map[string]string)
+	for _, file := range manifest {
+		if path.Base(file.Path) != "go.mod" || file.Bytes > maxSourceBytes || excludedSource(file.Path) {
+			continue
+		}
+		source, err := workspace.ReadAllowedFile(scope, file.Path, maxSourceBytes)
+		if err != nil {
+			return nil, fmt.Errorf("analyzer: read module %s: %w", file.Path, err)
+		}
+		modules[path.Dir(file.Path)] = modfile.ModulePath(source)
+	}
+	return modules, nil
+}
 
 const GraphDepth = 8
 
@@ -88,6 +292,9 @@ func BuildCallGraphAndReachability(ctx context.Context, db *store.DB, projectID,
 	if err := saveGraph(ctx, db, revisionID, snapshot, symbols, edges, states); err != nil {
 		return nil, err
 	}
+	graphLockMu.Lock()
+	graphBuiltMemo[revisionID] = analyzerVersion
+	graphLockMu.Unlock()
 	return stats, nil
 }
 

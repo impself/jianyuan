@@ -16,6 +16,7 @@ import (
 
 	"yuanjian/internal/app"
 	"yuanjian/internal/sandbox"
+	"yuanjian/internal/store"
 )
 
 func TestValidateIsolationPath(t *testing.T) {
@@ -200,7 +201,7 @@ func TestRunTaskPipelineWithLocalModel(t *testing.T) {
 		EvidenceDir: evidenceDir,
 	}, manifest.Tasks[0])
 
-	if !res.FirstPass || res.TaskState != "waiting_approval" || res.ExecutionStatus != "passed" {
+	if !res.FirstPass || !res.FinalPass || res.FirstExecutionID != res.ExecutionID || res.TaskState != "waiting_approval" || res.ExecutionStatus != "passed" {
 		t.Fatalf("unexpected task result: %+v", res)
 	}
 	if !res.ArtifactsVerified || res.LedgerPath == "" || res.EvidenceDir == "" {
@@ -225,4 +226,61 @@ func TestRunTaskPipelineWithLocalModel(t *testing.T) {
 	if string(afterBytes) != string(origBytes) {
 		t.Fatal("fixture file was mutated during devbench run")
 	}
+}
+
+func TestIndependentCandidateScores(t *testing.T) {
+	ctx := t.Context()
+	if rt := sandbox.DetectRuntime(ctx, ""); rt.Backend == sandbox.BackendNone {
+		t.Skipf("container runtime unavailable: %s", rt.Reason)
+	}
+	manifest, base, err := LoadManifest(filepath.Join(findRepoRoot(), "eval", "dev-bench", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, first, final := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := copyTree(filepath.Join(base, manifest.FixtureDir), final, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTree(final, first, true); err != nil {
+		t.Fatal(err)
+	}
+	// 首次候选缺少定价模块，最终候选包含完整实现。两次执行同一套真实测试。
+	if err := os.Rename(filepath.Join(first, "orders", "pricing.py"), filepath.Join(first, "orders", "pricing.old")); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ps := app.NewProjectService(db)
+	project, err := ps.OpenProject(ctx, final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := ps.RefreshRevision(ctx, project.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := sandbox.NewRunner(db, data, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := sandbox.ExecSpec{ProjectID: project.ProjectID, RevisionID: rev.RevisionID, Kind: "test", WorkDir: first,
+		ReadOnlyWork: true, Image: manifest.DockerImage, Command: manifest.TestCommand, DeniedPaths: []string{".env"}}
+	a, err := runner.RunIsolated(ctx, spec)
+	if err != nil || a.Status != "failed" {
+		t.Fatalf("first: %+v %v", a, err)
+	}
+	spec.WorkDir = final
+	b, err := runner.RunIsolated(ctx, spec)
+	if err != nil || b.Status != "passed" {
+		t.Fatalf("final: %+v %v", b, err)
+	}
+	var result TaskResult
+	result.recordCandidateResults(a, b)
+	if result.FirstPass || !result.FinalPass || result.FirstExecutionID == result.ExecutionID || result.FirstTestLogArtifactID == result.TestLogArtifactID {
+		t.Fatalf("candidate evidence: %+v", result)
+	}
+	t.Logf("first=%s (%s), final=%s (%s)", result.FirstExecutionStatus, result.FirstExecutionID, result.ExecutionStatus, result.ExecutionID)
 }

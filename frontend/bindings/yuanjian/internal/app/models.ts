@@ -3,7 +3,13 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as coding$0 from "../coding/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as gitws$0 from "../gitws/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as knowledge$0 from "../knowledge/models.js";
 
 /**
  * ApplyHunksInput 是前端提交逐 Hunk 审批落盘的请求；后端重新读取真实 Worktree Diff 核验。
@@ -33,6 +39,59 @@ export interface ChatTurn {
     "task_id": string;
     "state": string;
     "events": ChatEvent[] | null;
+}
+
+/**
+ * ContextFilterPreview 是上下文净化状态条所需的脱敏统计与清单。
+ */
+export interface ContextFilterPreview {
+    "project_id": string;
+    "revision_id": string;
+    "active_files": coding$0.FileSlice[] | null;
+    "deprioritized_items": coding$0.FilteredItem[] | null;
+    "ignored_by_user": string[] | null;
+    "filtered_denied": string[] | null;
+    "denied_paths": string[] | null;
+    "context_ignore_paths": string[] | null;
+    "total_est_tokens": number;
+    "bypassed": boolean;
+}
+
+/**
+ * CoverageSignalSummary 描述当前项目已导入的覆盖率正向加权信息。
+ */
+export interface CoverageSignalSummary {
+    "source": string;
+    "file_count": number;
+    "symbol_count": number;
+}
+
+/**
+ * CreateKnowledgeInput 描述用户手工新增的第一条项目知识草案。
+ */
+export interface CreateKnowledgeInput {
+    "project_id": string;
+    "layer": string;
+    "title": string;
+    "body": string;
+    "bindings": knowledge$0.Binding[] | null;
+}
+
+/**
+ * CreatePRInput 描述内置 PR 创建面板提交的创建请求。
+ */
+export interface CreatePRInput {
+    "project_id": string;
+    "remote": string;
+    "head_branch": string;
+    "base_branch": string;
+    "title": string;
+    "body": string;
+    "draft": boolean;
+    "actor": string;
+    "expected_commit_oid": string;
+    "expected_diff_hash": string;
+    "confirm_uncovered": boolean;
 }
 
 /**
@@ -82,6 +141,32 @@ export interface FileContent {
     "code": string;
 }
 
+/**
+ * GitGateStatus 描述当前项目 Git 仓库待提交/待推送/待建 PR 的门禁状态。
+ */
+export interface GitGateStatus {
+    "action": string;
+    "remote": string;
+    "branch": string;
+    "base_branch"?: string;
+    "commit_oid"?: string;
+    "diff_hash": string;
+    "changed_files": string[] | null;
+    "decision": gitws$0.GateDecision | null;
+}
+
+/**
+ * GitWorkspaceStatus 汇集分支、已暂存/未暂存文件清单与托管平台 PR 配置状态（不含明文 Token）。
+ */
+export interface GitWorkspaceStatus {
+    "branch": string;
+    "staged": string[] | null;
+    "unstaged": string[] | null;
+    "remote": string;
+    "repo"?: gitws$0.RemoteRepo | null;
+    "token_configured": boolean;
+}
+
 export interface ModelConfig {
     "Provider": string;
     "BaseURL": string;
@@ -125,6 +210,19 @@ export interface SessionSummary {
 }
 
 /**
+ * TaskReviewSnapshot 保存在 tasks.config_json.graded_review 中，供 Diff 审批面板展示确定性检查与分级评审结果。
+ */
+export interface TaskReviewSnapshot {
+    "report"?: coding$0.ReviewReport | null;
+    "checks": coding$0.CheckSummary;
+    "check_execution_id"?: string;
+    "check_log_artifact_id"?: string;
+    "rework_count": number;
+    "rework_stopped"?: boolean;
+    "review_error"?: string;
+}
+
+/**
  * WorktreeDiffView 是某个任务当前 Worktree 的审批视图数据。
  */
 export interface WorktreeDiffView {
@@ -136,6 +234,8 @@ export interface WorktreeDiffView {
     "selection_hash": string;
     "all_ids": string[] | null;
     "files": DiffFileView[] | null;
+    "review"?: TaskReviewSnapshot | null;
+    "companion_candidates"?: coding$0.OrphanCandidate[] | null;
 }
 
 /**

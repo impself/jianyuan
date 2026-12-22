@@ -12,8 +12,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { EditService } from "../../bindings/yuanjian/internal/app";
-import type { DiffFileView, WorktreeDiffView, WorktreeTaskSummary } from "../../bindings/yuanjian/internal/app";
+import { ChatService, EditService, SandboxService } from "../../bindings/yuanjian/internal/app";
+import type { DiffFileView, TaskReviewSnapshot, WorktreeDiffView, WorktreeTaskSummary } from "../../bindings/yuanjian/internal/app";
 import type { Hunk } from "../../bindings/yuanjian/internal/gitws";
 import {
   classifyDiffError,
@@ -220,8 +220,9 @@ export function DiffApprovalPanel() {
   const [actor, setActor] = useState<string>(defaultActor);
   const [loading, setLoading] = useState(false);
   const [hashing, setHashing] = useState(false);
-  const [busyAction, setBusyAction] = useState<"apply" | "shelve" | "resume" | "group" | null>(null);
+  const [busyAction, setBusyAction] = useState<"apply" | "shelve" | "resume" | "group" | "review" | null>(null);
   const [banner, setBanner] = useState<DiffErrorInfo | null>(null);
+  const [checkLog, setCheckLog] = useState<string | null>(null);
 
   const editorWrapRef = useRef<HTMLDivElement>(null);
   const [editorWidth, setEditorWidth] = useState(0);
@@ -430,6 +431,39 @@ export function DiffApprovalPanel() {
     }
   };
 
+  const handleManualReview = async (): Promise<void> => {
+    if (preview === null) return;
+    const model = useWorkspaceStore.getState().modelConfig;
+    setBusyAction("review");
+    setBanner(null);
+    try {
+      await ChatService.RunManualReview(preview.project_id, preview.task_id, model);
+      toast.success("已完成独立只读评审");
+      await refreshDiff(preview.project_id, preview.task_id);
+    } catch (error) {
+      setBanner(classifyDiffError(describeError(error)));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLoadCheckLog = async (executionID: string): Promise<void> => {
+    try {
+      const content = await SandboxService.ReadExecutionLog(executionID);
+      setCheckLog(content || "（无日志输出）");
+    } catch (error) {
+      setBanner(classifyDiffError(describeError(error)));
+    }
+  };
+
+  const handleRouteToAudit = (review: TaskReviewSnapshot): void => {
+    const triggers = review.report?.security_risk_triggers ?? [];
+    const summary = triggers.map((t) => `- [${t.category}] ${t.path}:${t.line} ${t.reason}`).join("\n");
+    const ws = useWorkspaceStore.getState();
+    ws.setDraft("audit", `请对以下编码改动命中的高风险触发器执行安全审计：\n${summary}`);
+    ws.setNav("audit");
+  };
+
   const files: readonly DiffFileView[] = diffView?.files ?? [];
   const grouped = useMemo(() => groupHunks(files), [files]);
   const selectedSet = useMemo(() => new Set(selectedIDs), [selectedIDs]);
@@ -520,6 +554,76 @@ export function DiffApprovalPanel() {
         </div>
       ) : (
         <>
+          {preview !== null && (preview.review || (preview.companion_candidates?.length ?? 0) > 0) && (() => {
+            const rv = preview.review;
+            const rep = rv?.report;
+            const riskCount = rep?.security_risk_triggers?.length ?? 0;
+            const dupCount = rep?.duplication_findings?.length ?? 0;
+            const archCount = rep?.architecture_violations?.length ?? 0;
+            const deadCount = rep?.leftover_dead_code?.length ?? 0;
+            const companions = preview.companion_candidates ?? [];
+            return (
+              <div className="shrink-0 space-y-1.5 rounded-[10px] border border-line bg-pill/45 p-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {rep && (
+                    <Chip tone={rep.classified_tier === "tier3" ? "bad" : rep.classified_tier === "tier2" ? "warn" : "ok"}>
+                      {rep.classified_tier.toUpperCase()} · {rep.tier === "none" ? "跳过 AI 评审" : rep.tier}
+                    </Chip>
+                  )}
+                  {rep && (
+                    <Chip tone={rep.verdict === "approve" ? "ok" : rep.verdict === "request_changes" ? "bad" : "warn"}>
+                      {rep.verdict}
+                    </Chip>
+                  )}
+                  {rv && (
+                    <Chip tone={rv.checks.no_container ? "warn" : rv.checks.passed ? "ok" : "bad"}>
+                      检查：{rv.checks.no_container ? "未执行(无容器)" : rv.checks.passed ? "通过" : "失败"}
+                    </Chip>
+                  )}
+                  {rv && rv.rework_count > 0 && (
+                    <Chip tone={rv.rework_stopped ? "bad" : "accent"}>
+                      返工 {rv.rework_count}/2{rv.rework_stopped ? "（已达上限交人工）" : ""}
+                    </Chip>
+                  )}
+                  {rep?.heterogeneous && <Chip tone="accent">异构模型</Chip>}
+                  <span className="flex-1" />
+                  {rv?.check_execution_id && (
+                    <Button variant="ghost" size="small" onClick={() => void handleLoadCheckLog(rv.check_execution_id ?? "")}>
+                      查看日志
+                    </Button>
+                  )}
+                  {rv && (rep?.tier === "none" || Boolean(rv.review_error)) && (
+                    <Button variant="secondary" size="small" disabled={busyAction !== null} onClick={() => void handleManualReview()}>
+                      {busyAction === "review" ? "评审中…" : "手动触发评审"}
+                    </Button>
+                  )}
+                  {rv && riskCount > 0 && (
+                    <Button variant="warn" size="small" onClick={() => handleRouteToAudit(rv)}>
+                      转安全审计 ({riskCount})
+                    </Button>
+                  )}
+                </div>
+                {rv?.review_error && <p className="text-bad">评审失败：{rv.review_error}</p>}
+                {(dupCount > 0 || archCount > 0 || deadCount > 0) && (
+                  <p className="text-fg-subtle">
+                    评审发现：重复 {dupCount} · 分层越界 {archCount} · 遗留死代码 {deadCount}
+                  </p>
+                )}
+                {companions.length > 0 && (
+                  <p className="text-warn">
+                    伴随清理线索（{companions.length}）：{companions.slice(0, 4).map((c) => c.symbol_ref).join("、")}
+                    {companions.length > 4 ? " 等" : ""}
+                  </p>
+                )}
+                {checkLog !== null && (
+                  <pre className="max-h-28 overflow-auto rounded border border-line bg-side p-2 font-mono text-[10px] text-fg-subtle">
+                    {checkLog}
+                  </pre>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="grid shrink-0 grid-cols-1 gap-2 xl:grid-cols-2">
             <HunkGroupList
               title="功能修改"

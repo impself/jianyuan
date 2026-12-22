@@ -16,6 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"yuanjian/internal/analyzer"
+	"yuanjian/internal/coding"
+	"yuanjian/internal/knowledge"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/piworker"
 	"yuanjian/internal/store"
@@ -56,7 +59,14 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 	// 工具调用与结果分头到达：由 journal 对上号并补齐摘要，界面才看得到每次调用读了什么、为什么被拒。
 	journal := newToolJournal()
 	allowedTools := []string{"read_file", "list_dir"}
-	handler := s.workspaceTools(task.ProjectID, files)
+	var worktree string
+	if task.Kind == kindCodingChat && task.RetryCount > 0 {
+		worktree, err = s.runtime.EditManager.WorktreePath(ctx, task.ProjectID, task.TaskID)
+		if err != nil {
+			return chatOutcome{err: err, code: "worktree_unavailable"}
+		}
+	}
+	handler := s.workspaceTools(task.ProjectID, files, worktree)
 	if s.runtime.StaticGraphTools {
 		allowedTools = append(allowedTools, graphToolNames[:]...)
 		handler = s.withGraphTools(ctx, task, handler)
@@ -66,6 +76,47 @@ func (s *ChatService) execute(ctx context.Context, task *store.Task, session *st
 		allowedTools = append(allowedTools, worktreeWriteToolNames[:]...)
 		handler = s.withWorktreeWriteTools(ctx, task, handler)
 		systemPrompt = "Help the user understand and edit the project. File edits go to an isolated worktree via write_worktree_file or edit_worktree_file and require user approval before applying."
+	}
+	if session.Mode == "coding" && s.runtime.CodingFlags.EnableReuseGuide {
+		allowedTools = append(allowedTools, reuseToolName)
+		handler = s.withReuseTool(ctx, task, handler)
+		systemPrompt += "\n\nBefore writing new helpers or abstractions, call find_reusable_symbols({\"intent\": \"<keywords>\", \"target_dir\": \"<optional dir>\", \"limit\": 10}) to check existing non-deprecated implementations and reuse them instead of duplicating logic."
+	}
+	if session.Mode == "coding" && (s.runtime.CodingFlags.EnableContextRanking || s.runtime.CodingFlags.EnableKnowledge) {
+		var l2Rules, l3l4 []coding.KnowledgeSnippet
+		if s.runtime.CodingFlags.EnableKnowledge {
+			if rows, err := knowledge.SearchActive(ctx, s.db, task.ProjectID, []string{"L2"}, "", 10); err == nil {
+				for _, r := range rows {
+					l2Rules = append(l2Rules, coding.KnowledgeSnippet{EntryID: r.EntryID, Layer: r.Layer, Title: r.Title, Content: r.Body})
+				}
+			}
+			if rows, err := knowledge.SearchActive(ctx, s.db, task.ProjectID, []string{"L3", "L4"}, text, 8); err == nil {
+				for _, r := range rows {
+					l3l4 = append(l3l4, coding.KnowledgeSnippet{EntryID: r.EntryID, Layer: r.Layer, Title: r.Title, Content: r.Body})
+				}
+			}
+		}
+		if s.runtime.CodingFlags.EnableContextRanking {
+			if err := analyzer.EnsureCallGraph(ctx, s.db, task.ProjectID, task.RevisionID); err != nil {
+				log.Printf("app: ensure call graph for task %s: %v", task.TaskID, err)
+			}
+		}
+		if bundle, err := coding.BuildContext(ctx, coding.ContextRequest{
+			DB:             s.db,
+			ProjectID:      task.ProjectID,
+			RevisionID:     task.RevisionID,
+			Query:          text,
+			MentionedPaths: extractMentions(text),
+			Flags:          s.runtime.CodingFlags,
+			Signals:        s.runtime.CoverageSignals.Get(task.ProjectID),
+			L2Rules:        l2Rules,
+			L3L4Snippets:   l3l4,
+		}); err == nil {
+			systemPrompt += formatContextMap(bundle)
+			systemPrompt += formatKnowledgeBlock(bundle.L2Rules, bundle.L3L4Snippets)
+		} else {
+			log.Printf("app: build coding context for task %s: %v", task.TaskID, err)
+		}
 	}
 
 	worker, err := piworker.Spawn(ctx, piworker.SpawnConfig{
@@ -199,10 +250,35 @@ func (s *ChatService) run(ctx context.Context, cancel context.CancelFunc, task *
 			if writeErr == nil {
 				writeErr = drain()
 			}
+			pendingWorktree := false
+			if writeErr == nil && out.err == nil && s.runtime.EditManager != nil && task.Kind == kindCodingChat {
+				cleanCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+				hasPending, wtErr := s.runtime.EditManager.FinishTaskWorktree(cleanCtx, task.ProjectID, task.TaskID)
+				stop()
+				if wtErr != nil {
+					log.Printf("app: finish worktree for task %s: %v", task.TaskID, wtErr)
+					out.err = wtErr
+					out.code = "worktree_finalize_failed"
+				} else if hasPending {
+					pendingWorktree = true
+					s.runWorktreeReviewLoop(ctx, task, session, model, base, &seq, func(ev chatEvent) {
+						mu.Lock()
+						pending = appendChatEvent(pending, ev)
+						mu.Unlock()
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+					})
+					if writeErr == nil {
+						writeErr = drain()
+					}
+				}
+			}
 			s.mu.Lock()
 			delete(s.active, session.SessionID)
 			s.mu.Unlock()
-			s.finish(task, seq, out, writeErr)
+			s.finish(task, seq, out, writeErr, pendingWorktree)
 			return
 		}
 	}
@@ -235,7 +311,7 @@ func (s *ChatService) appendEvents(ctx context.Context, tx *sql.Tx, taskID strin
 	return nil
 }
 
-func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, writeErr error) {
+func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, writeErr error, pendingWorktree bool) {
 	state, event := "failed", chatEvent{"error", out.code}
 	switch {
 	case writeErr != nil:
@@ -259,14 +335,16 @@ func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, write
 		}
 		log.Printf("app: chat task %s failed: %s: %v", task.TaskID, event.text, cause)
 	}
-	if s.runtime.EditManager != nil && task.Kind == kindCodingChat {
+	if pendingWorktree {
+		state, event = "waiting_approval", chatEvent{"approval_needed", task.TaskID}
+	} else if s.runtime.EditManager != nil && task.Kind == kindCodingChat {
 		cleanCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
-		pending, err := s.runtime.EditManager.FinishTaskWorktree(cleanCtx, task.ProjectID, task.TaskID)
+		hasPending, err := s.runtime.EditManager.FinishTaskWorktree(cleanCtx, task.ProjectID, task.TaskID)
 		stop()
 		if err != nil {
 			log.Printf("app: finish worktree for task %s: %v", task.TaskID, err)
 			state, event = "failed", chatEvent{"error", "worktree_finalize_failed"}
-		} else if pending {
+		} else if hasPending {
 			state, event = "waiting_approval", chatEvent{"approval_needed", task.TaskID}
 		}
 	}
@@ -278,7 +356,9 @@ func (s *ChatService) finish(task *store.Task, seq int64, out chatOutcome, write
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
-		if err := s.db.UpdateTask(ctx, tx, task); err != nil {
+		// 仅更新任务状态与结束时间，绝不用旧内存快照覆盖 config_json（含自动分组与分级评审结论）。
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = ?, retry_count = ?, updated_at = ?, ended_at = ? WHERE task_id = ?`,
+			task.State, task.RetryCount, time.Now().UnixMilli(), task.EndedAt, task.TaskID); err != nil {
 			return err
 		}
 		return s.appendEvents(ctx, tx, task.TaskID, seq, []chatEvent{event})

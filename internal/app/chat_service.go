@@ -16,9 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"yuanjian/internal/coding"
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/piworker"
+	"yuanjian/internal/sandbox"
 	"yuanjian/internal/secrets"
 	"yuanjian/internal/store"
 )
@@ -33,6 +35,14 @@ type ChatRuntime struct {
 	NodePath, RunnerPath, DataDir string
 	StaticGraphTools              bool
 	EditManager                   *gitws.Manager
+	ContainerRunner               *sandbox.Runner
+	ReviewChecksImage             string
+	ReviewChecksCommand           []string
+	ReviewModel                   *ModelConfig
+	ReviewModelFunc               coding.ReviewRunnerFunc
+	BeforeFirstRework             func(worktree string) error
+	CodingFlags                   coding.FeatureFlags
+	CoverageSignals               *coding.SignalStore
 }
 
 type ModelConfig struct{ Provider, BaseURL, Model, API string }

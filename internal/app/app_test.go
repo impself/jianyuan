@@ -226,7 +226,7 @@ func TestProjectAndModeSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := chat.workspaceTools(project.ProjectID, files)
+	tools := chat.workspaceTools(project.ProjectID, files, "")
 	if _, err := tools(ctx, "read_file", []byte(`{"path":".env"}`)); !refusedWith(err, "path_denied") {
 		t.Errorf("read_file must deny .env, got %v", err)
 	}

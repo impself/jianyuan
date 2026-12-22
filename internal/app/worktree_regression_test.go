@@ -87,6 +87,41 @@ func TestApprovalRequiresCurrentPreview(t *testing.T) {
 	}
 }
 
+func TestReworkReadsAndEditsPendingWorktree(t *testing.T) {
+	rig, mgr, _ := newEditRig(t)
+	ctx := t.Context()
+	task := seedEditTask(t, rig, "running")
+	write := rig.chat.withWorktreeWriteTools(ctx, task, nil)
+	if _, err := write(ctx, "write_worktree_file", []byte(`{"path":"hello.txt","content":"first"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := mgr.FinishTaskWorktree(ctx, task.ProjectID, task.TaskID); err != nil || !changed {
+		t.Fatalf("pending: %v %v", changed, err)
+	}
+	dir, err := mgr.WorktreePath(ctx, task.ProjectID, task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.RetryCount++
+	handler := rig.chat.withWorktreeWriteTools(ctx, task, rig.chat.workspaceTools(task.ProjectID, nil, dir))
+	if text, err := handler(ctx, "read_file", []byte(`{"path":"hello.txt"}`)); err != nil || !strings.Contains(text, "first") {
+		t.Fatalf("read draft: %q %v", text, err)
+	}
+	if _, err := handler(ctx, "edit_worktree_file", []byte(`{"path":"hello.txt","old_text":"first","new_text":"second"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "hello.txt")); err != nil || string(data) != "second" {
+		t.Fatalf("rework: %q %v", data, err)
+	}
+	other := seedEditTask(t, rig, "running")
+	if _, err := mgr.AcquireLease(ctx, other.ProjectID, other.TaskID, other.RevisionID); !errors.Is(err, gitws.ErrLeaseHeld) {
+		t.Fatalf("other task: %v", err)
+	}
+	if err := mgr.ReleaseLease(ctx, task.ProjectID, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFinishCodingTaskReconcilesWorktree(t *testing.T) {
 	rig, mgr, edits := newEditRig(t)
 	ctx := t.Context()
@@ -113,7 +148,7 @@ func TestFinishCodingTaskReconcilesWorktree(t *testing.T) {
 			if n := dbCount(t, rig.db, `SELECT COUNT(*) FROM worktree_leases`); n != 1 {
 				t.Fatalf("expected one lease before finish, got %d", n)
 			}
-			rig.chat.finish(task, 1, tc.out, nil)
+			rig.chat.finish(task, 1, tc.out, nil, false)
 			got, err := rig.db.GetTask(ctx, task.TaskID)
 			if err != nil || got.State != tc.state {
 				t.Fatalf("finished task = %+v (%v), want %s", got, err, tc.state)

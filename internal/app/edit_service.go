@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
+	"yuanjian/internal/coding"
 	"yuanjian/internal/gitws"
+	"yuanjian/internal/knowledge"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
 )
@@ -52,14 +55,16 @@ type DiffFileView struct {
 
 // WorktreeDiffView 是某个任务当前 Worktree 的审批视图数据。
 type WorktreeDiffView struct {
-	ProjectID     string         `json:"project_id"`
-	TaskID        string         `json:"task_id"`
-	TaskState     string         `json:"task_state"`
-	BaseRevID     string         `json:"base_rev_id"`
-	PreviewHash   string         `json:"preview_hash"`
-	SelectionHash string         `json:"selection_hash"`
-	AllIDs        []string       `json:"all_ids"`
-	Files         []DiffFileView `json:"files"`
+	ProjectID           string                   `json:"project_id"`
+	TaskID              string                   `json:"task_id"`
+	TaskState           string                   `json:"task_state"`
+	BaseRevID           string                   `json:"base_rev_id"`
+	PreviewHash         string                   `json:"preview_hash"`
+	SelectionHash       string                   `json:"selection_hash"`
+	AllIDs              []string                 `json:"all_ids"`
+	Files               []DiffFileView           `json:"files"`
+	Review              *TaskReviewSnapshot      `json:"review,omitempty"`
+	CompanionCandidates []coding.OrphanCandidate `json:"companion_candidates,omitempty"`
 }
 
 // ApplyHunksInput 是前端提交逐 Hunk 审批落盘的请求；后端重新读取真实 Worktree Diff 核验。
@@ -177,15 +182,18 @@ func (s *EditService) GetWorktreeDiff(ctx context.Context, projectID, taskID str
 			return nil, err
 		}
 	}
+	reviewSnap, companionCands := readTaskMetadata(task.ConfigJSON)
 	return &WorktreeDiffView{
-		ProjectID:     projectID,
-		TaskID:        taskID,
-		TaskState:     task.State,
-		BaseRevID:     baseRevID,
-		PreviewHash:   worktreePreviewHash(raw, task.ConfigJSON),
-		SelectionHash: selHash,
-		AllIDs:        allIDs,
-		Files:         views,
+		ProjectID:           projectID,
+		TaskID:              taskID,
+		TaskState:           task.State,
+		BaseRevID:           baseRevID,
+		PreviewHash:         worktreePreviewHash(raw, task.ConfigJSON),
+		SelectionHash:       selHash,
+		AllIDs:              allIDs,
+		Files:               views,
+		Review:              reviewSnap,
+		CompanionCandidates: companionCands,
 	}, nil
 }
 
@@ -207,7 +215,7 @@ func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksIn
 	if err != nil {
 		return nil, err
 	}
-	return s.git.ApplySelectedHunks(ctx, gitws.ApplyRequest{
+	result, err := s.git.ApplySelectedHunks(ctx, gitws.ApplyRequest{
 		ProjectID:             input.ProjectID,
 		TaskID:                input.TaskID,
 		Actor:                 input.Actor,
@@ -216,6 +224,15 @@ func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksIn
 		ExpectedSelectionHash: input.ExpectedSelectionHash,
 		ReleaseLease:          true,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if result != nil && result.Revision != nil {
+		if _, invErr := knowledge.InvalidateOnRevision(ctx, s.db, input.ProjectID, result.Revision.RevisionID); invErr != nil {
+			log.Printf("app: invalidate stale knowledge after apply revision %s: %v", result.Revision.RevisionID, invErr)
+		}
+	}
+	return result, nil
 }
 
 func (s *EditService) loadApprovalDiff(ctx context.Context, projectID, taskID, previewHash string) ([]gitws.FileDiff, error) {
@@ -318,6 +335,16 @@ func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error
 	if err != nil {
 		return nil, err
 	}
+	if task.Kind == "deadcode_cleanup" {
+		for i := range files {
+			for j := range files[i].Hunks {
+				files[i].Hunks[j].Group = gitws.GroupCleanup
+			}
+		}
+	} else if len(groups) > 0 {
+		_, candidates := readTaskMetadata(task.ConfigJSON)
+		files, _ = coding.TagCleanupHunks(files, candidates)
+	}
 	for k, g := range groups {
 		if g != gitws.GroupFeature && g != gitws.GroupCleanup {
 			return nil, fmt.Errorf("app: invalid hunk group %q for %q", g, k)
@@ -334,6 +361,17 @@ func parseTaskGroupedDiff(raw []byte, task *store.Task) ([]gitws.FileDiff, error
 		}
 	}
 	return files, nil
+}
+
+func readTaskMetadata(config []byte) (*TaskReviewSnapshot, []coding.OrphanCandidate) {
+	var meta struct {
+		GradedReview     *TaskReviewSnapshot      `json:"graded_review"`
+		CompanionCleanup []coding.OrphanCandidate `json:"companion_cleanup"`
+	}
+	if err := json.Unmarshal(config, &meta); err != nil {
+		return nil, nil
+	}
+	return meta.GradedReview, meta.CompanionCleanup
 }
 
 func readTaskHunkGroups(raw, config []byte) (map[string]string, error) {

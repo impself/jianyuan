@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"yuanjian/internal/knowledge"
 	"yuanjian/internal/sandbox"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
@@ -76,6 +78,9 @@ func (s *SandboxService) ScanLocalRules(ctx context.Context, projectID, rulesPat
 	revision, err := workspace.CreateRevision(ctx, s.db, project)
 	if err != nil {
 		return nil, err
+	}
+	if _, invErr := knowledge.InvalidateOnRevision(ctx, s.db, projectID, revision.RevisionID); invErr != nil {
+		log.Printf("app: invalidate stale knowledge after sandbox revision %s: %v", revision.RevisionID, invErr)
 	}
 	return sandbox.RunSemgrep(ctx, s.runner, sandbox.SemgrepOptions{
 		Enabled: true, ProjectID: projectID, RevisionID: revision.RevisionID, WorkDir: scope.RootPath(),

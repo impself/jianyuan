@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"yuanjian/internal/workspace"
 )
 
 // DefaultSemgrepImage 是容器化 Semgrep 旁路的默认镜像。
@@ -52,6 +56,10 @@ type SemgrepResult struct {
 }
 
 type semgrepPayload struct {
+	Paths struct {
+		Scanned []string `json:"scanned"`
+	} `json:"paths"`
+	Errors  []json.RawMessage `json:"errors"`
 	Results []struct {
 		CheckID string `json:"check_id"`
 		Path    string `json:"path"`
@@ -143,24 +151,68 @@ func RunSemgrep(ctx context.Context, runner *Runner, opts SemgrepOptions) (*Semg
 	if truncated {
 		return nil, fmt.Errorf("sandbox: Semgrep JSON exceeds %d bytes; log artifact %s", maxCapturedBytes, res.OutputArtID)
 	}
-	signals, err := ParseSemgrepJSON(stdout.Bytes())
+	payload, err := decodeSemgrep(stdout.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: parse semgrep output (artifact %s): %w", res.OutputArtID, err)
 	}
+	if len(payload.Errors) == 0 && len(payload.Paths.Scanned) > 0 {
+		if err := runner.recordScannedFiles(ctx, res.ExecutionID, opts, payload.Paths.Scanned); err != nil {
+			return nil, err
+		}
+	}
 	return &SemgrepResult{
-		Signals:     signals,
+		Signals:     payload.signals(),
 		ExecutionID: res.ExecutionID,
 		OutputArtID: res.OutputArtID,
 	}, nil
 }
 
+// 只记录工具报告已扫描且在授权范围内的文件，空结果也能证明文件经过检查。
+func (r *Runner) recordScannedFiles(ctx context.Context, id string, opts SemgrepOptions, scanned []string) error {
+	scope, err := workspace.NewScope(opts.WorkDir, opts.AllowedPaths, opts.DeniedPaths)
+	if err != nil {
+		return err
+	}
+	files := make(map[string]string)
+	for _, path := range scanned {
+		rel := normalizeContainerPath(path)
+		if scope.Allows(rel, false) != nil {
+			continue
+		}
+		data, err := workspace.ReadAllowedFile(scope, rel, maxCapturedBytes)
+		if errors.Is(err, workspace.ErrTooLarge) || errors.Is(err, workspace.ErrBinaryFile) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		files[rel] = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	}
+	raw, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	return r.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE executions SET isolation_json=json_set(isolation_json, '$.covered_files', json(?)) WHERE execution_id=?`, string(raw), id)
+		return err
+	})
+}
+
 // ParseSemgrepJSON 解析 Semgrep JSON 输出，剥离 /workspace/ 前缀并按 (path, start_line, rule_id) 去重排序。
 func ParseSemgrepJSON(raw []byte) ([]StaticSignal, error) {
+	payload, err := decodeSemgrep(raw)
+	if err != nil {
+		return nil, err
+	}
+	return payload.signals(), nil
+}
+
+func decodeSemgrep(raw []byte) (*semgrepPayload, error) {
+	var payload semgrepPayload
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return []StaticSignal{}, nil
+		return &payload, nil
 	}
-	var payload semgrepPayload
 	if err := json.Unmarshal(trimmed, &payload); err != nil {
 		// Semgrep 可能向 stderr 混入提示行；仅在严格解析失败时尝试截取最外层 JSON 对象。
 		start := bytes.IndexByte(trimmed, '{')
@@ -173,6 +225,10 @@ func ParseSemgrepJSON(raw []byte) ([]StaticSignal, error) {
 		}
 	}
 
+	return &payload, nil
+}
+
+func (payload *semgrepPayload) signals() []StaticSignal {
 	type dedupKey struct {
 		path      string
 		startLine int
@@ -210,7 +266,7 @@ func ParseSemgrepJSON(raw []byte) ([]StaticSignal, error) {
 		}
 		return strings.Compare(a.RuleID, b.RuleID)
 	})
-	return signals, nil
+	return signals
 }
 
 func normalizeContainerPath(p string) string {

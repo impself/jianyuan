@@ -25,6 +25,10 @@ import type { SlashCommandItem, SlashQuery } from "../lib/slash";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 import type { Mode } from "../stores/useWorkspaceStore";
+import { CleanupModal } from "./CleanupModal";
+import { ContextStatusBar } from "./ContextStatusBar";
+import { GitDeliveryPanel } from "./GitDeliveryPanel";
+import { KnowledgeTodoDrawer } from "./KnowledgeTodoDrawer";
 import { SessionBar } from "./SessionBar";
 import { TurnArticle } from "./TurnArticle";
 import { Banner, Button, Chip, Kbd, join } from "./ui";
@@ -187,6 +191,7 @@ interface Props {
 
 /** ChatPanel：居中呼吸感流式消息区 + 悬浮熏黑/冷晶光学控制台。 */
 export function ChatPanel({ mode }: Props) {
+  const projectID = useWorkspaceStore((store) => store.project?.ProjectID);
   const state = useWorkspaceStore((store) => store.modes[mode]);
   const files = useWorkspaceStore((store) => store.files);
   const providers = useWorkspaceStore((store) => store.providers);
@@ -406,6 +411,16 @@ export function ChatPanel({ mode }: Props) {
             >
               尚未配置可用的模型或密钥，配置后即可发送指令。
             </Banner>
+          )}
+          {mode === "coding" && (
+            <>
+              <div className="flex flex-wrap items-center gap-1">
+                <KnowledgeTodoDrawer key={`knowledge-${projectID}`} />
+                <CleanupModal key={`cleanup-${projectID}`} />
+                <GitDeliveryPanel key={`git-${projectID}`} />
+              </div>
+              <ContextStatusBar mentionedPaths={referenced} />
+            </>
           )}
 
           <div className="prism-console relative rounded-[18px] transition-shadow duration-200">

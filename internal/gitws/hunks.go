@@ -112,7 +112,7 @@ func (m *Manager) WorktreeDiff(ctx context.Context, projectID, taskID string) ([
 	if err := validateIDs(projectID, taskID); err != nil {
 		return nil, err
 	}
-	wtPath, err := m.lookupLeasePath(ctx, projectID, taskID)
+	wtPath, err := m.WorktreePath(ctx, projectID, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +211,89 @@ func ParseGroupedDiff(raw []byte, group string) ([]FileDiff, error) {
 	return files, nil
 }
 
+// PartitionCleanup 仅把完整删除的旧符号单独交给清理审批。上下文行不能作为删除证据。
+func (h Hunk) PartitionCleanup(ranges [][2]int) []Hunk {
+	if h.Deletes == 0 || h.NewFile {
+		return []Hunk{h}
+	}
+	deleted := make(map[int]bool)
+	old := h.OldStart
+	for _, line := range h.lines {
+		if line.Old() {
+			deleted[old] = !line.New()
+			old++
+		}
+	}
+	clean := make(map[int]bool)
+	for _, r := range ranges {
+		if r[0] < h.OldStart || r[1] >= h.OldStart+h.OldCount {
+			continue
+		}
+		complete := true
+		for n := r[0]; n <= r[1]; n++ {
+			if !deleted[n] {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			for n := r[0]; n <= r[1]; n++ {
+				clean[n] = true
+			}
+		}
+	}
+	if len(clean) == 0 {
+		return []Hunk{h}
+	}
+	old, next := h.OldStart, h.NewStart
+	var parts []Hunk
+	for i := 0; i < len(h.lines); {
+		line := h.lines[i]
+		if line.Old() && line.New() {
+			old++
+			next++
+			i++
+			continue
+		}
+		cleanup := line.Old() && clean[old]
+		start := i
+		frag := gitdiff.TextFragment{OldPosition: int64(old), NewPosition: int64(next)}
+		for i < len(h.lines) {
+			l := h.lines[i]
+			if l.Old() && l.New() || (l.Old() && clean[old]) != cleanup {
+				break
+			}
+			if l.Old() {
+				frag.LinesDeleted++
+				old++
+			} else {
+				frag.LinesAdded++
+				next++
+			}
+			i++
+		}
+		frag.Lines = h.lines[start:i]
+		frag.OldLines, frag.NewLines = frag.LinesDeleted, frag.LinesAdded
+		if frag.OldLines == 0 {
+			frag.OldPosition--
+		}
+		if frag.NewLines == 0 {
+			frag.NewPosition = max(0, frag.NewPosition-1)
+		}
+		part := h
+		part.ID = fmt.Sprintf("%s.%d", h.ID, len(parts)+1)
+		part.lines, part.Body, part.Header = frag.Lines, frag.String(), strings.TrimSuffix(frag.Header(), "\n")
+		part.OldStart, part.NewStart = int(frag.OldPosition), int(frag.NewPosition)
+		part.OldCount, part.Deletes = int(frag.OldLines), int(frag.LinesDeleted)
+		part.NewCount, part.Adds = int(frag.NewLines), int(frag.LinesAdded)
+		if cleanup {
+			part.Group = GroupCleanup
+		}
+		parts = append(parts, part)
+	}
+	return parts
+}
+
 // 普通 Unified Diff 的路径由库原样返回；审批界面使用去掉 a/、b/ 后的路径。
 func trimPlainDiffPrefix(name string) string {
 	if prefix, rest, ok := strings.Cut(name, "/"); ok && (prefix == "a" || prefix == "b") {
@@ -257,7 +340,7 @@ func (m *Manager) ApplySelectedHunks(ctx context.Context, req ApplyRequest) (_ *
 		return nil, fmt.Errorf("%w: got %q, want %q", ErrSelectionHashMismatch, req.ExpectedSelectionHash, actualHash)
 	}
 
-	wtPath, err := m.lookupLeasePath(ctx, req.ProjectID, req.TaskID)
+	wtPath, err := m.WorktreePath(ctx, req.ProjectID, req.TaskID)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"yuanjian/internal/gitws"
+	"yuanjian/internal/workspace"
 )
 
 func TestParseSemgrepJSONAndDedup(t *testing.T) {
@@ -356,10 +359,14 @@ func TestSemgrepRealContainerScan(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
+	rev, err := workspace.CreateRevision(ctx, env.db, env.project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := RunSemgrep(ctx, runner, SemgrepOptions{
 		Enabled:      true,
 		ProjectID:    env.project.ProjectID,
-		RevisionID:   env.rev.RevisionID,
+		RevisionID:   rev.RevisionID,
 		WorkDir:      env.workDir,
 		AllowedPaths: []string{"app.py", "rules.yml"},
 		DeniedPaths:  []string{".env"},
@@ -390,6 +397,25 @@ func TestSemgrepRealContainerScan(t *testing.T) {
 	out, err := runCLI(ctx, rt.Binary, "ps", "-a", "-q", "--filter", "label="+AppLabelKey+"="+AppLabelVal)
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("orphan semgrep container left behind: %q err=%v", string(out), err)
+	}
+	manifest, err := workspace.ReadManifest(ctx, env.db, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashes := make(map[string]string)
+	for _, f := range manifest {
+		hashes[f.Path] = f.SHA256
+	}
+	paths := []string{"app.py", "outside.py"}
+	req := gitws.GateRequest{ProjectID: env.project.ProjectID, Action: "git_commit", Preset: "strict", ChangedFiles: paths, HighRiskFiles: paths, ChangedFileHashes: hashes}
+	decision, err := gitws.EvaluateGate(ctx, env.db, req)
+	if err != nil || decision.Allowed || !slices.Equal(decision.UncoveredHighRiskFiles, []string{"outside.py"}) {
+		t.Fatalf("partial coverage: %+v, %v", decision, err)
+	}
+	hashes["app.py"] = hashes["rules.yml"]
+	decision, err = gitws.EvaluateGate(ctx, env.db, req)
+	if err != nil || !slices.Equal(decision.UncoveredHighRiskFiles, paths) {
+		t.Fatalf("changed content: %+v, %v", decision, err)
 	}
 	t.Logf("semgrep image=%s exec=%s art=%s signal=%+v", image, res.ExecutionID, res.OutputArtID, sig)
 }

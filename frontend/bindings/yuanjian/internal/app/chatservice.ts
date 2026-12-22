@@ -62,6 +62,13 @@ export function RenameSession(sessionID: string, title: string): $CancellablePro
     return $Call.ByID(496499053, sessionID, title);
 }
 
+/**
+ * RunManualReview 为 Tier 1 或评审失败的待审批任务手工触发一次独立只读评审。
+ */
+export function RunManualReview(projectID: string, taskID: string, model: $models.ModelConfig): $CancellablePromise<$models.TaskReviewSnapshot | null> {
+    return $Call.ByID(2716652624, projectID, taskID, model);
+}
+
 export function SaveDraft(sessionID: string, text: string): $CancellablePromise<void> {
     return $Call.ByID(1465998411, sessionID, text);
 }

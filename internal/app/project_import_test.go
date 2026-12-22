@@ -72,7 +72,7 @@ func TestFirstImportReadsWorkspaceOnDemand(t *testing.T) {
 		t.Fatalf("live preview after snapshot = %+v (%v)", live, err)
 	}
 	chat := NewChatService(db, nil, nil, ChatRuntime{})
-	tools := chat.workspaceTools(project.ProjectID, digests)
+	tools := chat.workspaceTools(project.ProjectID, digests, "")
 	if content, err := tools(ctx, "read_file", []byte(`{"path":"src/late.go"}`)); content != "" || !errors.Is(err, workspace.ErrRevisionMismatch) {
 		t.Fatalf("locked model read = %q (%v)", content, err)
 	}

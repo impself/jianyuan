@@ -17,6 +17,7 @@ import (
 
 	"yuanjian"
 	"yuanjian/internal/app"
+	"yuanjian/internal/coding"
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/sandbox"
@@ -155,10 +156,24 @@ func run() (err error) {
 			log.Printf("yuanjian: removed %d orphan container(s)", removed)
 		}
 	}
+	codingFlags := coding.DefaultFlags()
+	if group := os.Getenv("YUANJIAN_EVAL_GROUP"); group != "" {
+		if codingFlags, err = coding.FlagsForGroup(group); err != nil {
+			return fmt.Errorf("yuanjian: invalid YUANJIAN_EVAL_GROUP: %w", err)
+		}
+	}
+	coverageSignals := coding.NewSignalStore()
+	codingSvc := app.NewCodingService(db, codingFlags)
+	codingSvc.SetSignalStore(coverageSignals)
+	codingSvc.SetWorktreeManager(gitMgr)
+	codingSvc.SetVault(vault)
 	chat = app.NewChatService(db, vault, proxy, app.ChatRuntime{
 		NodePath: node, RunnerPath: runner, DataDir: dataDir,
 		StaticGraphTools: os.Getenv("YUANJIAN_STATIC_GRAPH_TOOLS") == "1",
 		EditManager:      gitMgr,
+		ContainerRunner:  containerRunner,
+		CodingFlags:      codingFlags,
+		CoverageSignals:  coverageSignals,
 	})
 	// 上次运行被强行结束（断电、崩溃、被任务管理器结束）时留下的提问，在接受任何新提问之前先收尾。
 	interrupted, err := chat.RecoverInterrupted(context.Background())
@@ -176,6 +191,8 @@ func run() (err error) {
 		Services: []application.Service{
 			application.NewService(app.NewProjectService(db)),
 			application.NewService(chat),
+			application.NewService(codingSvc),
+			application.NewService(app.NewKnowledgeService(db, dataDir)),
 			application.NewService(app.NewEditService(db, gitMgr)),
 			application.NewService(app.NewSandboxService(db, containerRunner, logs)),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),

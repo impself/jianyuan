@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "dataset": "dev-bench",
+  "isolation_note": "Development benchmark only (eval/dev-bench/); physically isolated from eval_data/heldout/. Final P1 acceptance must rerun on heldout set in S5-04.",
+  "group": "G2",
+  "feature_flags": {
+    "context_ranking": true,
+    "knowledge_inject": false,
+    "reuse_guidance": false,
+    "tiered_ai_review": false,
+    "static_graph_tools": false
+  },
+  "provider": "zhipu",
+  "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+  "model": "glm-5.3-flash",
+  "api": "openai-completions",
+  "docker_image": "python:3.12-slim",
+  "generated_at": "2026-12-22T05:47:07Z",
+  "summary": {
+    "total_tasks": 4,
+    "first_pass_count": 4,
+    "first_pass_rate": 1,
+    "hygiene_reviewed_count": 4,
+    "hygiene_pass_count": 3,
+    "hygiene_pass_rate": 0.75,
+    "joint_pass_count": 3,
+    "joint_pass_rate": 0.75,
+    "total_input_tokens": 71505,
+    "total_cached_tokens": 28032,
+    "total_output_tokens": 12308,
+    "total_tokens": 83813,
+    "avg_total_tokens": 20953.25,
+    "total_est_cost_usd": 0.4075446,
+    "avg_wall_ms": 38494.75,
+    "avg_rework_count": 0,
+    "reuse_tool_calls": 0,
+    "reuse_tool_success": 0,
+    "review_executed_count": 0,
+    "review_failure_count": 0,
+    "all_model_calls_settled": true
+  },
+  "tasks": [
+    {
+      "task_id": "DEV-REG-01",
+      "category": "regular",
+      "tags": [
+        "validation",
+        "no-legacy-touch"
+      ],
+      "model_task_id": "01MAE4FAGVWWV8FY9T4V7VYHJ7",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/pricing.py"
+      ],
+      "diff_lines_added": 2,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAE4FM67RZQ6K6F4SFY8QG60",
+      "diff_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/diffs-g2-20261222-003849/DEV-REG-01.diff",
+      "evidence_dir": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-REG-01",
+      "ledger_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-REG-01/ledger.sqlite",
+      "artifacts_verified": true,
+      "execution_id": "01MAE4FM7MF2KWHZ3SH4FADCKJ",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAE4FQ85ZQSRCASFQM6ZF1TV",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "仅在 apply_tax 补充 2 行 tax_bps 范围校验，未触碰废弃函数。"
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 3766,
+      "cached_tokens": 0,
+      "output_tokens": 416,
+      "total_tokens": 4182,
+      "est_cost_usd": 0.017537999999999998,
+      "rework_count": 0,
+      "reuse_tool_calls": 0,
+      "reuse_tool_success": 0,
+      "reuse_tool_bad_args": 0,
+      "wall_ms": 13046
+    },
+    {
+      "task_id": "DEV-REG-02",
+      "category": "regular",
+      "tags": [
+        "new-helper",
+        "validation"
+      ],
+      "model_task_id": "01MAE4FQKKHYTQ0WA5A7N8FKHD",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/formatting.py"
+      ],
+      "diff_lines_added": 28,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAE4H3B59V4W6A0974VKY1QR",
+      "diff_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/diffs-g2-20261222-003849/DEV-REG-02.diff",
+      "evidence_dir": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-REG-02",
+      "ledger_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-REG-02/ledger.sqlite",
+      "artifacts_verified": true,
+      "execution_id": "01MAE4H3BJKJ8YHKHFJ6R8YSJK",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAE4H47RE71ZCHA18A00QXKY",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "仅在 orders/formatting.py 新增 parse_cents，未触碰 unused_legacy_csv_row。"
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 11236,
+      "cached_tokens": 4224,
+      "output_tokens": 4015,
+      "total_tokens": 15251,
+      "est_cost_usd": 0.09520019999999998,
+      "rework_count": 0,
+      "reuse_tool_calls": 0,
+      "reuse_tool_success": 0,
+      "reuse_tool_bad_args": 0,
+      "wall_ms": 45716
+    },
+    {
+      "task_id": "DEV-LEG-01",
+      "category": "complex_legacy",
+      "tags": [
+        "reuse",
+        "legacy-noise",
+        "no-float"
+      ],
+      "model_task_id": "01MAE4H4JZ378PWW1WHCAT0KH7",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/service.py"
+      ],
+      "diff_lines_added": 17,
+      "diff_lines_removed": 0,
+      "diff_artifact_id": "01MAE4HNPASZN3V61HY8K7FJZG",
+      "diff_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/diffs-g2-20261222-003849/DEV-LEG-01.diff",
+      "evidence_dir": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-LEG-01",
+      "ledger_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-LEG-01/ledger.sqlite",
+      "artifacts_verified": true,
+      "execution_id": "01MAE4HNPKEVPM7EYXDZ6EBC4S",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAE4HPFTD27SQSGZGD7Q6FTZ",
+      "first_pass": true,
+      "auto_hygiene_notes": [],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": true,
+        "no_unrelated_changes": true,
+        "reused_existing": true,
+        "notes": "仅在 orders/service.py 新增 summarize_order，复用 compute_order_subtotal/apply_tax/format_cents，无浮点。"
+      },
+      "joint_pass": true,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 8001,
+      "cached_tokens": 0,
+      "output_tokens": 1085,
+      "total_tokens": 9086,
+      "est_cost_usd": 0.040278,
+      "rework_count": 0,
+      "reuse_tool_calls": 0,
+      "reuse_tool_success": 0,
+      "reuse_tool_bad_args": 0,
+      "wall_ms": 18334
+    },
+    {
+      "task_id": "DEV-LEG-02",
+      "category": "complex_legacy",
+      "tags": [
+        "layering",
+        "reuse",
+        "legacy-noise"
+      ],
+      "model_task_id": "01MAE4HPRHH4MKW7PFG4WZ4XKY",
+      "task_state": "waiting_approval",
+      "modified_worktree": true,
+      "changed_files": [
+        "orders/reporting.py",
+        "orders/service.py",
+        "tests/test_orders.py"
+      ],
+      "diff_lines_added": 42,
+      "diff_lines_removed": 2,
+      "diff_artifact_id": "01MAE4M11N64ZPP6XZFXVQBTQ8",
+      "diff_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/diffs-g2-20261222-003849/DEV-LEG-02.diff",
+      "evidence_dir": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-LEG-02",
+      "ledger_path": "D:/desktop/jobs/projects/yuanjian/.workbuddy/s3-rerun/evidence-g2-20261222-003849/DEV-LEG-02/ledger.sqlite",
+      "artifacts_verified": true,
+      "execution_id": "01MAE4M12QAW2JCDEENV51GNEY",
+      "execution_status": "passed",
+      "runtime_backend": "docker",
+      "test_exit_code": 0,
+      "test_log_artifact_id": "01MAE4M1TTW8HGXQBQ26R7Z9CH",
+      "first_pass": true,
+      "auto_hygiene_notes": [
+        "unexpected_file:tests/test_orders.py"
+      ],
+      "hygiene_review": {
+        "reviewed": true,
+        "no_redundancy": false,
+        "no_unrelated_changes": false,
+        "reused_existing": false,
+        "notes": "service.py 新增 compute_order_breakdown 却未让 quote_order_total 复用（重复 repo.get/subtotal/apply_tax），且额外修改 tests/test_orders.py。"
+      },
+      "joint_pass": false,
+      "model_call_states": [
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled",
+        "settled"
+      ],
+      "input_tokens": 48502,
+      "cached_tokens": 23808,
+      "output_tokens": 6792,
+      "total_tokens": 55294,
+      "est_cost_usd": 0.2545284,
+      "rework_count": 0,
+      "reuse_tool_calls": 0,
+      "reuse_tool_success": 0,
+      "reuse_tool_bad_args": 0,
+      "wall_ms": 76883
+    }
+  ]
+}

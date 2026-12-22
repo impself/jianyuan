@@ -24,6 +24,12 @@
 | `S2-06a`（[S2-06](sdd/S2-06.md)） | 容器化 Semgrep 旁路、容器 stdio MCP 透传、`SKILL.md` 只读校验与 `SandboxService` | 阶段 2（D02） | **通过** | 2026-12-21，`9e1e8bd` + 工作区改动（用户验收通过）。`semgrep.go`、`mcp_bridge.go`、`sandbox_service.go`、`main.go` 接线及 `forceRemoveContainer` 幂等修复。`gofmt`、`go vet`、`staticcheck`、`sandbox` `-race` 9/9（`7.382s`，含 `RevokeMCP` `102.8ms` 销毁）、`cmd/yuanjian` 4/4 及 Wails 绑定生成均以 `0` 退出。见[开发与验收](outputs/S2-06a-开发与验收.md)。 |
 | `S2-06b`（[S2-06](sdd/S2-06.md)） | 前端 `@xterm/xterm` 终端抽屉与真实容器状态徽章 | 阶段 2（D02） | **通过** | 2026-12-21，`9e1e8bd` + 工作区改动（用户指示提交签收）。新增 `@xterm/xterm`、`@xterm/addon-fit`、`TerminalDrawer.tsx`、`sandbox.ts` 与 `sandbox.test.ts`，接入顶部真实容器状态徽章、状态栏按钮与 ``Ctrl+` `` 快捷键。`npm.cmd test` 53/53、`vite build`（懒加载 `TerminalDrawer` `336.09 kB`）、独立验收构建与真实 WebView2 E2E 冒烟（Docker `alpine:3.20` ANSI 日志回放、`defaultCollapsed=true`、`terminalLoaded=true`、`fatalErrors=[]`、`exit.code=0`）均以 `0` 退出。缺项备注：当前为历史日志 Artifact 回放与刷新，尚未接实时执行中 SSE 输出流；`semgrep/semgrep` 镜像未安装。见[开发与验收](outputs/S2-06b-开发与验收.md)。 |
 | `S2-07`（[S2-07](sdd/S2-07.md)） | 开发基准集 `eval/dev-bench/` 搭建与平台内 G0 基线留档 | 阶段 2（D02） | **通过** | 2026-12-21，`c2748b4` + 阶段 2 签收提交（用户验收通过）。补齐 `--evidence-dir` 原始账本（`ledger.sqlite`）与 SHA-256 `artifacts/` 留档（零 `secrets.bin`）并独立重读核验：`eval/dev-bench/baseline-g0.json` 一次通过 4/4、人工无冗余 3/4（`DEV-LEG-02` 复制 `quote_order_total` 3 行计算逻辑如实记 `no_redundancy: false`）、联合合格 3/4、总 Token `74,541`（平均 `18,635`）、平均墙钟 `34,753 ms`、**28/28 `settled`（`all_model_calls_settled: true`）**、**4/4 `artifacts_verified: true`**。见[开发与验收](outputs/S2-07-开发与验收.md)、[缺口补齐与实测](outputs/S2-剩余缺口补齐与实测.md)与[留档复核](outputs/S2-桌面入口与G0留档复核.md)。 |
+| `S3-01`（[S3-01](sdd/S3-01.md)） | 内部 Feature Flag、五档可达性排序降权、覆盖率加权与上下文状态条 | 阶段 3（D03） | **通过** | 2026-12-22，`648c4e7` + 审查修正（用户确认签收）。`DefaultFlags()` 暂定 G0 全关且与 `G3` 分离；接入 `EnsureCallGraph`、覆盖率入口及知识预算上限；WebView2 冒烟通过导入/清除；开发集 `G2 vs G0` Δ=0、Token `+1.8%`、未满足保留条件。见[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
+| `S3-02`（[S3-02](sdd/S3-02.md)） | 写前复用召回、增量伴随清理与开发集 `G2 / G2R` 对照 | 阶段 3（D03） | **通过** | 2026-12-22，`648c4e7` + 审查修正（用户确认签收）。`find_reusable_symbols` 真实调用成功率升至 **`8/8 (100%, 0 bad_arguments)`**；伴随清理已接入 Worktree 审批流；开发集 `G2R vs G2` Δ=0（`G2R DEV-LEG-02` 漏写函数体），未满足保留条件。见[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
+| `S3-03`（[S3-03](sdd/S3-03.md)） | L2–L4 Markdown 知识库、FTS5 离线重建、自动失效与批量待办 UI | 阶段 3（D03） | **通过** | 2026-12-22，`648c4e7` + 审查修正（用户确认签收）。`go.yaml.in/yaml/v3` 解析、发现/新建/编辑/失效重绑与跨项目隔离已通过 WebView2 冒烟；开发集 `G1 vs G0` 与 `G3-R vs G2R` Δ=0，未满足保留条件。见[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
+| `S3-04`（[S3-04](sdd/S3-04.md)） | Highest-Tier-Wins 分级评审引擎（Tier 3/2/1 短路与独立会话） | 阶段 3（D03） | **通过** | 2026-12-22，`648c4e7` + 审查修正（用户确认签收）。WebView2 验证 `TIER3` 评审卡/转安全审计；真实重跑捕获并修复 `spawnIndependentReviewer` 传入主 `TaskID` 致 429/403 Bug（新增直连 `ModelProxy` 回归测试通过）；`G3` 真实评审 `3/0`（0 错误），未触发返工。见[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
+| `S3-05`（[S3-05](sdd/S3-05.md)） | 代码库大扫除与 Git 交付三档轻量门禁 | 阶段 3（D03） | **通过** | 2026-12-22，`648c4e7` + 审查修正（用户确认签收）。WebView2 实测 Stage→无本地身份 Commit→PR 面板展示及无写锁 `S3-ProjC` 勾选 `orphan.go` 创建隔离清理任务（原目录未删）；豁免一次一用、门禁范围判定与 PR REST API 回归通过。见[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
+| `S3-06`（[S3-06](sdd/S3-06.md)） | 开发基准集 6 组对照实测与净收益裁决 | 阶段 3（D03） | **通过** | 2026-12-22，`glm-5.3-flash` 六组重跑完成（用户确认签收）：24 份 `ledger.sqlite` 全部 `settled`、0 Token 差额、79 份 Artifact SHA-256 核验通过、`find_reusable_symbols` `8/8 (100%)`、评审 `3/0`；严格联合合格六组均为 `3/4`，全部对照均「未满足保留条件」，维持 `DefaultFlags()` 为 `G0`。见[dev-summary.md](../eval/dev-bench/dev-summary.md)与[审查修正与验证](outputs/S3-审查修正与验证.md)。 |
 
 **阶段 2 剩余四项验收缺口补齐（2026-12-21，用户已签收）：** `c2748b4` 加阶段 2 签收提交。真实 WebView2 完成手工分组和仅应用功能选区；用终端运行本地 Semgrep，收到 5 个实时日志帧和 1 条扫描结果；真实容器日志保留无换行尾部。独立重读 G0 的 4 份 SQLite 账本，确认 28 次模型调用、4 条执行记录及 12 份原件。见[桌面入口与 G0 留档复核](outputs/S2-桌面入口与G0留档复核.md)。
 
@@ -56,6 +62,33 @@
 
 **真实云端模型实测与合入 `main`（2026-12-19）**：供应商额度恢复后补上了 `S1-07` 验收条件里唯一缺实测的一条。Go 层两个真实模型端到端测试通过，桌面端启用真实模型 65 项全部通过。过程中再次观察到 pi-runner 启动偶发超时（已取得对照数据，根因未确证），并发现 runner 给模型的工具没有参数说明，两项都记为待拍板。同时落实的决定：`s1-07` 快进合入 `main` 并推送；`.gitignore` 补上本地运行数据等防御性规则；不升级 Go 工具链；验收脚本不收入仓库；自动提交规则不写进 `AGENTS.md`；预留接口不删。详见[真实模型验收](outputs/S1-07-真实模型验收.md)。
 
+## 第三阶段复查修正（2026-12-22）
+
+基线 `648c4e7` 加本地工作区，Windows x64、Go 1.27.3、Node.js 22.23.2、Wails 3.1.0。以下为开发回归，第三阶段仍为待验收。证据保存在本机 `.workbuddy/s3-repair/`。
+
+1. **同一任务返工**：读取与编辑继续使用该任务的隔离工作目录；其他任务仍受写锁限制。`TestReworkReadsAndEditsPendingWorktree` 检查实际文件；`TestDesktopReviewLoopReworksTwiceAndStopsForHuman` 检查三轮评审收到的不同内容。
+2. **PR 令牌发送地址**：Wails 的 `CreatePRInput` 不接收平台或 API 地址。Go 根据选定的 Git 远端读取对应主机的凭据，创建前复核远端地址。
+3. **PR 源分支和目标分支**：以远端公布的提交编号复核两个分支，目标分支的提交编号纳入审批摘要。未推送源分支、目标分支变化均会拦截。`TestParseRemoteRepoAndRESTPRWithGate` 使用本地裸仓库和回环 HTTP 协议测试。
+4. **风险确认**：Commit、Push、PR 单独检查。需要确认时，用户必须明确勾选；Go 在使用一次性豁免之前检查确认结果。已验证未确认时提交和 PR 被拒绝，确认后原豁免仍可使用一次。
+5. **清理任务**：用当前版本重新核验所选线索和文件摘要。只在隔离目录生成文件或符号删除差异，有差异才进入审批；失败释放写锁。`TestCleanupSelectedSymbolProducesReviewableDiff` 检查原目录、清理分组、无效选择及源码变化。
+6. **知识失效**：接受前检查 Markdown 原件与最新版本的绑定摘要。过期条目及保存后仍使用旧摘要的候选均不能进入检索。
+7. **首次通过率**：返工前保存首次候选，首次与最终候选分别执行同一套容器测试并记录执行编号和日志。无返工时共用一次结果。缺少首次独立证据的返工任务不能用于收益裁决。`TestIndependentCandidateScores` 实测首次失败、最终通过。
+8. **知识原件更名和删除**：相同 ID 和摘要的原件更名时更新路径，删除后归档。`TestKnowledgeSearchRebuildInvalidateAndPromote` 检查重建索引与检索结果。
+9. **项目切换**：知识、清理、Git 面板按项目重新创建，清除上一项目的编辑内容、选择、令牌输入与确认状态。已验证严格类型检查与构建，未进行桌面点击验收。
+10. **功能修改与伴随清理**：同一个 Git 差异块内的完整符号删除可以独立审批。仅成为未引用状态的符号保留为提示。`TestAttachCompanionCleanupTagsOrphanHunk` 实际应用功能选区，验证旧函数仍在。
+11. **高风险文件覆盖**：按当前版本、相对路径和文件摘要核对检查证据。Semgrep 记录实际扫描文件，审计只认可已完成的整文件任务项。缺少文件范围的普通命令成功记录不能证明高风险文件已经检查。`TestSemgrepRealContainerScan` 使用 `semgrep/semgrep:1.144.0` 验证局部扫描和内容变化。
+
+### 验证命令与产物
+
+- `wails3 generate bindings -d frontend/bindings -ts -i -f '-tags "sqlite_fts5 sqlite_json"' ./cmd/yuanjian`：退出码 0，见 `bindings.log`。
+- `gofmt -l internal cmd eval/dev-bench/runner eval/dev-bench/compare` 未列出文件；`go vet -tags "sqlite_fts5 sqlite_json" ./...` 退出码 0，见 `format-final.log`、`vet-final.log`。
+- `go test -p 1 -count=1 -race -tags "sqlite_fts5 sqlite_json" -v ./...`：首轮退出码 0，见 `race.log`。Windows 缺少创建文件符号链接的权限，跳过一项顶层测试和一项子测试。
+- `npm.cmd --prefix frontend test`（含 `tsc --noEmit`）54/54、`npm.cmd --prefix frontend run build`、`npm.cmd --prefix pi-runner test`（含构建和类型检查）11/11，退出码均为 0，见 `frontend-final.log`、`build-final.log`、`pi.log`。Vite 提示部分构建文件超过 500 kB。
+- `go build -tags "production acceptance sqlite_fts5 sqlite_json" -trimpath -buildvcs=false -ldflags "-w -s -H windowsgui" -o .workbuddy/s3-repair/yuanjian-acceptance.exe ./cmd/yuanjian`：退出码 0，见 `desktop-build.log`。文件 SHA-256：`84B0348DB4F3DA28F746AFCA5C0CFB063C9F562E4541653CA91AEDF7FA3D100B`。
+- `original.csv` 记录修改前的 SHA-256，`changes.csv` 和 `changes.diff` 记录本轮差异。恢复时按清单逐项核对当前摘要，从 `before/` 的同名副本手工恢复源文件；Wails 绑定按上述命令重新生成。有后续编辑时请保留后续变更。
+
+未调用付费模型，未重跑六组对照，未访问独立验收集，未操作真实托管平台。保留 `coding.DefaultFlags() == coding.FeatureFlags{}`（G0），等待授权后再进行六组对照及人工核对。
+
 ## P1 功能验收总表（A01–A12）
 
 | 编号 | 验收项 | 对应阶段 | 当前状态 | 证据位置 |
@@ -63,14 +96,14 @@
 | A01 | 安装、启动与退出（含本地 SQLite 底座） | 阶段 1 / 阶段 5 | 开发中 | `S1-01/S1-02` 已通过；独立复测通过正式桌面构建、启动、原生目录选择与空闲退出，安装包由阶段 5 验收 |
 | A02 | 工作区、影子基线与禁读保护 | 阶段 1 / 阶段 2 | 开发中 | 已验收根目录授权、禁读保护、[首次导入按需读取](outputs/首次导入按需读取-开发与验收.md)和 `S2-03` 影子裸仓与 Git Worktree 隔离，见[开发与验收](outputs/S2-03-开发与验收.md)。 |
 | A03 | 双模式独立会话与 Pi 接管 | 阶段 1 | 通过 | 双模式历史与草稿隔离、退出恢复、事件流续读通过；修正后的正式构建通过真实模型工具往返与 SSE 重连核验，见[修正后真实模型复验](outputs/S1-07-修正后真实模型复验.md)。 |
-| A04 | 高质量 Coding 闭环 | 阶段 3 | 待实现 | — |
-| A05 | 代码大扫除与 L1–L4 知识库 | 阶段 3 | 待实现 | — |
+| A04 | 高质量 Coding 闭环 | 阶段 3 | 待验收 | `S3-01`、`S3-02`、`S3-04` 已实现并通过单测/全仓 `-race` 与前端构建；`G2R` 达 `4/4` 联合合格。桌面 UI 点击联调与 `G3` 评审复测待收口。 |
+| A05 | 代码大扫除与 L1–L4 知识库 | 阶段 3 | 待验收 | `S3-03`（Markdown 原件 + 混合中文 FTS5 + 自动失效 + 全局脱敏提升 + 待办 UI）与 `S3-05`（只读大扫除）已实现并通过 `-race` 与构建。 |
 | A06 | 安全阶段 0 预处理与 A/B/C 切片 | 阶段 2 / 阶段 4 | 开发中 | `S2-01`、`S2-02` 已通过符号和入口提取、跨文件调用图及可达性验收；风险评分与切片待后续任务。 |
 | A07 | 并行调度与写入串行 | 阶段 2 / 阶段 4 | 开发中 | `S2-03` 已通过 `worktree_leases` 项目独占写锁与 Shelve/Resume 暂存草案验收；ScanFlow 并行调度留待阶段 4。 |
 | A08 | 容器五重隔离与无容器降级 | 阶段 2 | **通过** | `S2-05` 已通过无容器 `blocked` 降级与 Docker Desktop `29.3.0` 真实容器五重隔离实证（禁读遮罩、默认断网、2s 超时强杀零残留、日志 Artifact 落库），见[开发与验收](outputs/S2-05-开发与验收.md)。 |
 | A09 | 对抗盲复核、补丁判据与变体循环 | 阶段 4 | 待实现 | — |
 | A10 | 轻量用量熔断与崩溃恢复 | 阶段 1 / 阶段 4 | 开发中 | `S1-03` 已通过；`S1-05` 的两次真实模型调用均结算为 `settled`；阶段 1 全量 review 把“崩溃后未知调用恢复”接到启动流程，并新增遗留提问的启动收尾（进程被强行结束后重启，在途调用记为未知、提问收尾为已取消，桌面实测通过）；断点恢复待阶段 4 |
-| A11 | Git 交付与三档轻量门禁 | 阶段 3 | 待实现 | — |
+| A11 | Git 交付与三档轻量门禁 | 阶段 3 | 待验收 | `S3-05` 已通过本地裸远端三档门禁与一次性豁免集成测试（`strict` 拦截禁豁免、改 Diff 旧豁免失效、原漏洞状态不变）。 |
 | A12 | 冻结报告、六组对照与独立评测 | 阶段 5 | 待实现 | — |
 
 ## P1 独立质量评测总表（M01–M06）

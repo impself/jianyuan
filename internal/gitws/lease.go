@@ -144,7 +144,7 @@ func (m *Manager) ReleaseLease(ctx context.Context, projectID, taskID string) er
 	if err := validateIDs(projectID, taskID); err != nil {
 		return err
 	}
-	wtPath, err := m.lookupLeasePath(ctx, projectID, taskID)
+	wtPath, err := m.WorktreePath(ctx, projectID, taskID)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (m *Manager) ReleaseLease(ctx context.Context, projectID, taskID string) er
 
 // FinishTaskWorktree 保留有差异的草案；空 Worktree 或尚未创建目录的租约可以释放。
 func (m *Manager) FinishTaskWorktree(ctx context.Context, projectID, taskID string) (bool, error) {
-	wtPath, err := m.lookupLeasePath(ctx, projectID, taskID)
+	wtPath, err := m.WorktreePath(ctx, projectID, taskID)
 	if errors.Is(err, ErrLeaseNotHeld) {
 		return false, nil
 	}
@@ -184,7 +184,7 @@ func (m *Manager) ShelveDraft(ctx context.Context, projectID, taskID string, dif
 	if err := validateIDs(projectID, taskID); err != nil {
 		return "", err
 	}
-	wtPath, err := m.lookupLeasePath(ctx, projectID, taskID)
+	wtPath, err := m.WorktreePath(ctx, projectID, taskID)
 	if err != nil {
 		return "", err
 	}
@@ -362,7 +362,8 @@ func (m *Manager) RecoverOrphanWorktrees(ctx context.Context) ([]string, error) 
 	return removed, errors.Join(errs...)
 }
 
-func (m *Manager) lookupLeasePath(ctx context.Context, projectID, taskID string) (string, error) {
+// WorktreePath 只返回本项目当前任务持有且无需恢复的工作副本。
+func (m *Manager) WorktreePath(ctx context.Context, projectID, taskID string) (string, error) {
 	var wtPath string
 	var pending bool
 	err := m.db.ReadDB().QueryRowContext(ctx,

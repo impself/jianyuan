@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 
-	"yuanjian/internal/gitws"
 	"yuanjian/internal/piworker"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
@@ -45,8 +44,15 @@ type editToolArgs struct {
 // withWorktreeWriteTools 为编码模式按需开放受控 Worktree 写工具。
 // 仅在模型首次调用写工具时才懒创建独占写锁与隔离 Worktree，普通只读问答零开销。
 func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store.Task, next piworker.ToolHandler) piworker.ToolHandler {
-	acquire := sync.OnceValues(func() (*gitws.Lease, error) {
-		return s.runtime.EditManager.AcquireLease(runCtx, task.ProjectID, task.TaskID, task.RevisionID)
+	acquire := sync.OnceValues(func() (string, error) {
+		if task.RetryCount > 0 {
+			return s.runtime.EditManager.WorktreePath(runCtx, task.ProjectID, task.TaskID)
+		}
+		lease, err := s.runtime.EditManager.AcquireLease(runCtx, task.ProjectID, task.TaskID, task.RevisionID)
+		if err != nil {
+			return "", err
+		}
+		return lease.WorktreePath, nil
 	})
 	return func(ctx context.Context, tool string, raw json.RawMessage) (string, error) {
 		if !slices.Contains(worktreeWriteToolNames[:], tool) {
@@ -76,11 +82,11 @@ func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store
 			if len(args.Content) > maxWorktreeEditBytes {
 				return "", refuseTool(workspace.ErrTooLarge)
 			}
-			lease, err := acquire()
+			dir, err := acquire()
 			if err != nil {
 				return "", refuseTool(err)
 			}
-			if err := writeWorktreeContent(lease.WorktreePath, rel, []byte(args.Content)); err != nil {
+			if err := writeWorktreeContent(dir, rel, []byte(args.Content)); err != nil {
 				return "", refuseTool(err)
 			}
 			return fmt.Sprintf("wrote %s in isolated worktree (%d bytes); pending user approval", rel, len(args.Content)), nil
@@ -93,11 +99,11 @@ func (s *ChatService) withWorktreeWriteTools(runCtx context.Context, task *store
 			if err != nil {
 				return "", refuseTool(err)
 			}
-			lease, err := acquire()
+			dir, err := acquire()
 			if err != nil {
 				return "", refuseTool(err)
 			}
-			if err := editWorktreeContent(lease.WorktreePath, rel, args.OldText, args.NewText); err != nil {
+			if err := editWorktreeContent(dir, rel, args.OldText, args.NewText); err != nil {
 				if errors.Is(err, errEditNotUnique) || errors.Is(err, errEditTargetBinary) {
 					return "", err
 				}

@@ -21,7 +21,7 @@ type toolArgs struct {
 	EndLine   int    `json:"end_line"`
 }
 
-func (s *ChatService) workspaceTools(projectID string, files map[string]string) piworker.ToolHandler {
+func (s *ChatService) workspaceTools(projectID string, files map[string]string, worktree string) piworker.ToolHandler {
 	return func(ctx context.Context, tool string, raw json.RawMessage) (string, error) {
 		var args toolArgs
 		if err := jsonv2.Unmarshal(raw, &args, jsonv2.RejectUnknownMembers(true)); err != nil {
@@ -35,13 +35,19 @@ func (s *ChatService) workspaceTools(projectID string, files map[string]string) 
 		if err != nil {
 			return "", refuseTool(err)
 		}
-		scope, err := workspace.ScopeOf(project)
+		var scope workspace.Scope
+		if worktree != "" {
+			scope, err = workspace.NewScope(worktree, project.AllowedPaths, project.DeniedPaths)
+		} else {
+			scope, err = workspace.ScopeOf(project)
+			scope = scope.WithRevisionFiles(files)
+		}
 		if err != nil {
 			return "", refuseTool(err)
 		}
 		switch tool {
 		case "read_file":
-			content, truncated, err := workspace.ReadAllowedSlice(scope.WithRevisionFiles(files), args.Path, args.StartLine, args.EndLine)
+			content, truncated, err := workspace.ReadAllowedSlice(scope, args.Path, args.StartLine, args.EndLine)
 			if err != nil {
 				return "", refuseTool(err)
 			}
