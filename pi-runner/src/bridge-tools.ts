@@ -52,6 +52,25 @@ const workspaceTools = new Map([
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum results (1..50). Defaults to 10." })),
     }, { additionalProperties: false }),
   }],
+  ["read_code_slice", {
+    description: "Read a bounded line slice from an authorized project file at the locked revision. Omit line bounds to read the whole file.",
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, description: "Project-relative file path." }),
+      start_line: Type.Optional(Type.Integer({ minimum: 0, description: "Inclusive start line (1-based). Omit or use 0 to start at line 1." })),
+      end_line: Type.Optional(Type.Integer({ minimum: 0, description: "Inclusive end line (1-based). Omit or use 0 to read to the end." })),
+    }, { additionalProperties: false }),
+  }],
+  ["search_code", {
+    description: "Search authorized project source files for a plain substring or identifier.",
+    parameters: Type.Object({
+      query: Type.String({ minLength: 1, description: "Case-insensitive literal search text." }),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum matching lines." })),
+    }, { additionalProperties: false }),
+  }],
+  ["read_business_doc", {
+    description: "Read the project's attached L3 business constraints document for this audit item.",
+    parameters: Type.Object({}, { additionalProperties: false }),
+  }],
   ["write_worktree_file", {
     description: "Create or overwrite a text file inside the task's isolated worktree. The user's original workspace is not modified until approved.",
     parameters: Type.Object({

@@ -195,6 +195,7 @@ func run() (err error) {
 			application.NewService(app.NewKnowledgeService(db, dataDir)),
 			application.NewService(app.NewEditService(db, gitMgr)),
 			application.NewService(app.NewSandboxService(db, containerRunner, logs)),
+			application.NewService(app.NewAuditService(db, containerRunner)),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),
 			application.NewService(shell),
 		},

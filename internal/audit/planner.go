@@ -1,0 +1,669 @@
+package audit
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+
+	"yuanjian/internal/analyzer"
+	"yuanjian/internal/sandbox"
+	"yuanjian/internal/store"
+	"yuanjian/internal/workspace"
+)
+
+// 四大 P1 安全审计场景（直接对应 tasks.kind CHECK 约束）。
+const (
+	SceneChange   = "audit_change"
+	SceneBusiness = "audit_business"
+	SceneFull     = "audit_full"
+	SceneRecheck  = "audit_recheck"
+
+	LargeFileLineLimit  = 400
+	LargeFileEntryLimit = 6
+)
+
+var (
+	// ErrEmptyAuditScope 表示授权范围或筛选后有效文件数为 0，拒绝生成假阴性结论。
+	ErrEmptyAuditScope = errors.New("audit: effective scope has zero files")
+	// ErrInvalidScene 表示传入了非法的审计场景标识。
+	ErrInvalidScene = errors.New("audit: invalid audit scene")
+)
+
+// AuditPlanRequest 描述一次零 LLM 审计预览或阶段 0–1 初始化请求。
+type AuditPlanRequest struct {
+	ProjectID      string   `json:"project_id"`
+	RevisionID     string   `json:"revision_id,omitempty"`
+	Scene          string   `json:"scene"`
+	TargetPaths    []string `json:"target_paths,omitempty"`
+	FindingIDs     []string `json:"finding_ids,omitempty"`
+	BusinessDoc    string   `json:"business_doc,omitempty"`
+	BusinessPaths  []string `json:"business_paths,omitempty"`
+	EnableSemgrep  bool     `json:"enable_semgrep,omitempty"`
+	SemgrepRuleset string   `json:"semgrep_ruleset,omitempty"`
+	SkipTierC      bool     `json:"skip_tier_c,omitempty"`
+}
+
+// RiskBreakdown 保存透明可查的 RiskScore 每一分项得分与原始计数。
+type RiskBreakdown struct {
+	ReachabilityScore float64 `json:"reachability_score"`
+	TaintScore        float64 `json:"taint_score"`
+	SinkScore         float64 `json:"sink_score"`
+	SemgrepScore      float64 `json:"semgrep_score"`
+	BusinessScore     float64 `json:"business_score"`
+	Total             float64 `json:"total"`
+	MinEntryDistance  int     `json:"min_entry_distance"`
+	AttackerReachable bool    `json:"attacker_reachable"`
+	UnsanitizedTaints int     `json:"unsanitized_taints"`
+	DangerousSinks    int     `json:"dangerous_sinks"`
+	SemgrepHighs      int     `json:"semgrep_highs"`
+	BusinessWeight    float64 `json:"business_weight"`
+}
+
+// WorkItemBrief 是写入 artifacts(kind='brief') 的阶段 0 静态简报 JSON。
+type WorkItemBrief struct {
+	FilePath         string                 `json:"file_path"`
+	FileHash         string                 `json:"file_hash"`
+	Language         string                 `json:"language"`
+	Lines            int                    `json:"lines"`
+	EntrySymbol      string                 `json:"entry_symbol,omitempty"`
+	ClusterSymbols   []string               `json:"cluster_symbols,omitempty"`
+	Entrypoints      []analyzer.SymbolLoc   `json:"entrypoints"`
+	DangerousSinks   []analyzer.SinkHit     `json:"dangerous_sinks"`
+	TaintPaths       []analyzer.TaintPath   `json:"taint_paths"`
+	SemgrepHits      []sandbox.StaticSignal `json:"semgrep_hits"`
+	RegexHits        []sandbox.StaticSignal `json:"regex_hits"`
+	BusinessDoc      string                 `json:"business_doc,omitempty"`
+	Risk             RiskBreakdown          `json:"risk"`
+	Tier             string                 `json:"tier"`
+	SplitFromLarge   bool                   `json:"split_from_large,omitempty"`
+	SplitFallbackMsg string                 `json:"split_fallback_msg,omitempty"`
+}
+
+// WorkItemPlan 是阶段 1 输出的切片计划项。
+type WorkItemPlan struct {
+	FilePath    string        `json:"file_path"`
+	EntrySymbol string        `json:"entry_symbol,omitempty"`
+	Tier        string        `json:"tier"`
+	RiskScore   float64       `json:"risk_score"`
+	Risk        RiskBreakdown `json:"risk"`
+	SkipReason  string        `json:"skip_reason,omitempty"`
+	Brief       WorkItemBrief `json:"brief"`
+}
+
+// AuditPreview 是启动前零 LLM 展示给用户的预览单。
+type AuditPreview struct {
+	ProjectID            string         `json:"project_id"`
+	RevisionID           string         `json:"revision_id"`
+	Scene                string         `json:"scene"`
+	FileCount            int            `json:"file_count"`
+	SkippedFiles         int            `json:"skipped_files"`
+	TotalEntrypoints     int            `json:"total_entrypoints"`
+	TotalUnsanitized     int            `json:"total_unsanitized"`
+	TotalSinks           int            `json:"total_sinks"`
+	TotalSemgrepHits     int            `json:"total_semgrep_hits"`
+	TierACount           int            `json:"tier_a_count"`
+	TierBCount           int            `json:"tier_b_count"`
+	TierCCount           int            `json:"tier_c_count"`
+	SemgrepSkippedReason string         `json:"semgrep_skipped_reason,omitempty"`
+	Warnings             []string       `json:"warnings"`
+	Items                []WorkItemPlan `json:"items"`
+}
+
+// AuditStartResult 返回阶段 0–1 初始化落库后的任务 ID 与工作项数量。
+type AuditStartResult struct {
+	TaskID     string         `json:"task_id"`
+	RevisionID string         `json:"revision_id"`
+	Scene      string         `json:"scene"`
+	Preview    *AuditPreview  `json:"preview"`
+	WorkItems  []WorkItemView `json:"work_items"`
+}
+
+// WorkItemView 是供前端看板展示的 work_items 视图（附阶段 0 风险明细）。
+type WorkItemView struct {
+	ItemID      string         `json:"item_id"`
+	TaskID      string         `json:"task_id"`
+	FilePath    string         `json:"file_path"`
+	EntrySymbol string         `json:"entry_symbol,omitempty"`
+	Tier        string         `json:"tier"`
+	RiskScore   float64        `json:"risk_score"`
+	State       string         `json:"state"`
+	BriefArtID  string         `json:"brief_art_id,omitempty"`
+	SessionID   string         `json:"session_id,omitempty"`
+	SkipReason  string         `json:"skip_reason,omitempty"`
+	UpdatedAt   int64          `json:"updated_at"`
+	Brief       *WorkItemBrief `json:"brief,omitempty"`
+}
+
+// AuditTaskSummary 是审计任务列表条目。
+type AuditTaskSummary struct {
+	TaskID       string `json:"task_id"`
+	ProjectID    string `json:"project_id"`
+	RevisionID   string `json:"revision_id"`
+	Kind         string `json:"kind"`
+	State        string `json:"state"`
+	CurrentStage string `json:"current_stage"`
+	PauseReason  string `json:"pause_reason,omitempty"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+	TotalItems   int    `json:"total_items"`
+	DoneItems    int    `json:"done_items"`
+}
+
+func validateScene(scene string) (string, error) {
+	s := strings.TrimSpace(scene)
+	switch s {
+	case SceneChange, SceneBusiness, SceneFull, SceneRecheck:
+		return s, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidScene, scene)
+	}
+}
+
+// PreviewAudit 执行阶段 0（零 LLM）分析与阶段 1 风险打分切片，不写入 tasks / work_items。
+func PreviewAudit(ctx context.Context, db *store.DB, req AuditPlanRequest, opts analyzer.AnalyzeOpts) (*AuditPreview, error) {
+	scene, err := validateScene(req.Scene)
+	if err != nil {
+		return nil, err
+	}
+	revID := strings.TrimSpace(req.RevisionID)
+	if revID == "" {
+		rev, err := db.LatestRevision(ctx, req.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		revID = rev.RevisionID
+	}
+	bundle, err := analyzer.AnalyzeRevision(ctx, db, req.ProjectID, revID, opts)
+	if err != nil {
+		return nil, err
+	}
+	project, err := db.GetProject(ctx, req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := workspace.ScopeOf(project)
+	if err != nil {
+		return nil, err
+	}
+	targetFiles, warnings := resolveSceneTargets(ctx, db, req, scene, scope, bundle)
+	if len(targetFiles) == 0 {
+		return nil, ErrEmptyAuditScope
+	}
+	bizPrefixes := extractBusinessPrefixes(req.BusinessPaths, req.BusinessDoc)
+	items := buildWorkItems(ctx, db, bundle, targetFiles, bizPrefixes, req.BusinessDoc, scene, req.SkipTierC)
+	if len(items) == 0 {
+		return nil, ErrEmptyAuditScope
+	}
+	return assemblePreview(bundle, scene, len(targetFiles), warnings, items), nil
+}
+
+// StartStage01 运行零 LLM 阶段 0–1，并在 SQLite 中创建审计任务、简报 Artifact 与 A/B/C work_items。
+func StartStage01(ctx context.Context, db *store.DB, req AuditPlanRequest, opts analyzer.AnalyzeOpts) (*AuditStartResult, error) {
+	preview, err := PreviewAudit(ctx, db, req, opts)
+	if err != nil {
+		return nil, err
+	}
+	// 先在事务外落盘所有阶段 0 静态简报 Artifact，避免长事务阻塞单写通道。
+	briefArtIDs := make([]string, len(preview.Items))
+	for i, item := range preview.Items {
+		raw, err := json.Marshal(item.Brief)
+		if err != nil {
+			return nil, err
+		}
+		art, err := db.PutArtifact(ctx, req.ProjectID, "brief", raw, false)
+		if err != nil {
+			return nil, err
+		}
+		briefArtIDs[i] = art.ArtifactID
+	}
+
+	cfgBytes, err := json.Marshal(map[string]any{
+		"scene":          preview.Scene,
+		"target_paths":   req.TargetPaths,
+		"finding_ids":    req.FindingIDs,
+		"business_paths": req.BusinessPaths,
+		"has_biz_doc":    strings.TrimSpace(req.BusinessDoc) != "",
+		"semgrep_skip":   preview.SemgrepSkippedReason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	task := &store.Task{
+		ProjectID:    req.ProjectID,
+		RevisionID:   preview.RevisionID,
+		Kind:         preview.Scene,
+		State:        "queued",
+		CurrentStage: "stage1",
+		ConfigJSON:   cfgBytes,
+	}
+	now := time.Now().UTC().UnixMilli()
+	views := make([]WorkItemView, 0, len(preview.Items))
+	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if err := db.CreateTask(ctx, tx, task); err != nil {
+			return err
+		}
+		for i, plan := range preview.Items {
+			id := ulid.Make().String()
+			state := "queued"
+			if plan.SkipReason != "" {
+				state = "skipped"
+			}
+			var entrySym, skipReason any
+			if plan.EntrySymbol != "" {
+				entrySym = plan.EntrySymbol
+			}
+			if plan.SkipReason != "" {
+				skipReason = plan.SkipReason
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO work_items
+				(item_id, task_id, file_path, entry_symbol, tier, risk_score, state, brief_art_id, skip_reason, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, task.TaskID, plan.FilePath, entrySym, plan.Tier, plan.RiskScore, state, briefArtIDs[i], skipReason, now); err != nil {
+				return err
+			}
+			briefCopy := plan.Brief
+			views = append(views, WorkItemView{
+				ItemID: id, TaskID: task.TaskID, FilePath: plan.FilePath,
+				EntrySymbol: plan.EntrySymbol, Tier: plan.Tier, RiskScore: plan.RiskScore,
+				State: state, BriefArtID: briefArtIDs[i], SkipReason: plan.SkipReason,
+				UpdatedAt: now, Brief: &briefCopy,
+			})
+		}
+		payload, err := json.Marshal(map[string]any{
+			"stage": "stage1", "tier_a": preview.TierACount, "tier_b": preview.TierBCount, "tier_c": preview.TierCCount,
+		})
+		if err != nil {
+			return err
+		}
+		return db.AppendTaskEvent(ctx, tx, &store.TaskEvent{
+			TaskID: task.TaskID, Seq: 1, Kind: "stage_changed", PayloadJSON: payload,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &AuditStartResult{
+		TaskID: task.TaskID, RevisionID: preview.RevisionID, Scene: preview.Scene,
+		Preview: preview, WorkItems: views,
+	}, nil
+}
+
+// BuildWorkItems 暴露纯阶段 1 打分与切片函数（方便单元测试与外部复用）。
+func BuildWorkItems(bundle *analyzer.StaticAnalysisBundle, businessPaths []string, businessDoc, scene string, skipTierC bool) ([]WorkItemPlan, error) {
+	if bundle == nil || len(bundle.Files) == 0 {
+		return nil, ErrEmptyAuditScope
+	}
+	s, err := validateScene(cmp.Or(scene, SceneFull))
+	if err != nil {
+		return nil, err
+	}
+	return buildWorkItems(context.Background(), nil, bundle, bundle.Files, extractBusinessPrefixes(businessPaths, businessDoc), businessDoc, s, skipTierC), nil
+}
+
+// ListAuditTasks 返回指定项目的安全审计任务列表。
+func ListAuditTasks(ctx context.Context, db *store.DB, projectID string) ([]AuditTaskSummary, error) {
+	rows, err := db.ReadDB().QueryContext(ctx, `SELECT t.task_id, t.project_id, t.revision_id, t.kind, t.state, t.current_stage,
+		COALESCE(t.pause_reason, ''), t.created_at, t.updated_at,
+		COUNT(w.item_id),
+		COALESCE(SUM(CASE WHEN w.state IN ('completed','skipped','failed') THEN 1 ELSE 0 END), 0)
+		FROM tasks t
+		LEFT JOIN work_items w ON w.task_id = t.task_id
+		WHERE t.project_id = ? AND t.kind IN ('audit_change','audit_business','audit_full','audit_recheck')
+		GROUP BY t.task_id
+		ORDER BY t.created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditTaskSummary{}
+	for rows.Next() {
+		var s AuditTaskSummary
+		if err := rows.Scan(&s.TaskID, &s.ProjectID, &s.RevisionID, &s.Kind, &s.State, &s.CurrentStage,
+			&s.PauseReason, &s.CreatedAt, &s.UpdatedAt, &s.TotalItems, &s.DoneItems); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ListWorkItems 查询任务下按 A->B->C 与风险分降序排列的全部工作项（并加载 Brief 明细）。
+func ListWorkItems(ctx context.Context, db *store.DB, taskID string) ([]WorkItemView, error) {
+	rows, err := db.ReadDB().QueryContext(ctx, `SELECT item_id, task_id, file_path, COALESCE(entry_symbol,''), tier, risk_score,
+		state, COALESCE(brief_art_id,''), COALESCE(session_id,''), COALESCE(skip_reason,''), updated_at
+		FROM work_items WHERE task_id = ?
+		ORDER BY CASE tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, risk_score DESC, file_path, entry_symbol`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WorkItemView{}
+	for rows.Next() {
+		var v WorkItemView
+		if err := rows.Scan(&v.ItemID, &v.TaskID, &v.FilePath, &v.EntrySymbol, &v.Tier, &v.RiskScore,
+			&v.State, &v.BriefArtID, &v.SessionID, &v.SkipReason, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].BriefArtID == "" {
+			continue
+		}
+		if raw, _, rErr := db.ReadArtifact(ctx, out[i].BriefArtID); rErr == nil {
+			var b WorkItemBrief
+			if json.Unmarshal(raw, &b) == nil {
+				out[i].Brief = &b
+			}
+		}
+	}
+	return out, nil
+}
+
+func resolveSceneTargets(ctx context.Context, db *store.DB, req AuditPlanRequest, scene string, scope workspace.Scope, bundle *analyzer.StaticAnalysisBundle) ([]analyzer.FileProfile, []string) {
+	warnings := []string{}
+	allowedSet := map[string]bool{}
+	explicit := cleanPrefixes(req.TargetPaths)
+	switch scene {
+	case SceneChange:
+		for _, p := range explicit {
+			if scope.Allows(p, false) == nil {
+				allowedSet[p] = true
+			}
+		}
+	case SceneRecheck:
+		for _, fid := range req.FindingIDs {
+			rows, err := db.ReadDB().QueryContext(ctx, `SELECT DISTINCT file_path FROM finding_occurrences WHERE finding_id = ?`, fid)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var fp string
+				if rows.Scan(&fp) == nil && scope.Allows(fp, false) == nil {
+					allowedSet[fp] = true
+				}
+			}
+			_ = rows.Close()
+		}
+	default:
+		if len(explicit) > 0 {
+			for _, f := range bundle.Files {
+				if matchesAnyPrefix(f.Path, explicit) {
+					allowedSet[f.Path] = true
+				}
+			}
+		}
+	}
+	if scene == SceneChange && len(explicit) == 0 {
+		warnings = append(warnings, "变更审计未指定目标文件，当前有效范围为 0")
+		return nil, warnings
+	}
+	if scene == SceneRecheck && len(allowedSet) == 0 {
+		warnings = append(warnings, "历史问题复查未匹配到有效的授权文件")
+		return nil, warnings
+	}
+	var out []analyzer.FileProfile
+	for _, f := range bundle.Files {
+		if scope.Allows(f.Path, false) != nil {
+			continue
+		}
+		if (scene == SceneChange || scene == SceneRecheck || len(explicit) > 0) && !allowedSet[f.Path] && !matchesAnyPrefix(f.Path, explicit) {
+			continue
+		}
+		out = append(out, f)
+	}
+	if bundle.SemgrepSkippedReason != "" {
+		warnings = append(warnings, "Semgrep 旁路未执行："+bundle.SemgrepSkippedReason)
+	}
+	return out, warnings
+}
+
+func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAnalysisBundle, files []analyzer.FileProfile, bizPrefixes []string, bizDoc, scene string, skipTierC bool) []WorkItemPlan {
+	var out []WorkItemPlan
+	for _, f := range files {
+		bizWeight := 0.0
+		if matchesAnyPrefix(f.Path, bizPrefixes) {
+			bizWeight = 1.0
+		}
+		isLarge := f.Lines > LargeFileLineLimit || len(f.Entrypoints) > LargeFileEntryLimit
+		if !isLarge || len(f.Entrypoints) == 0 {
+			risk := computeRiskScore(f, f.TaintPaths, f.DangerousSinks, f.SemgrepHits, bizWeight)
+			tier := classifyTier(risk, bizWeight, scene)
+			skip := ""
+			if skipTierC && tier == "C" {
+				skip = "low_risk_tier_c_skipped"
+			}
+			fallback := ""
+			if isLarge && len(f.Entrypoints) == 0 {
+				fallback = "large_file_without_entrypoints"
+			}
+			out = append(out, WorkItemPlan{
+				FilePath: f.Path, Tier: tier, RiskScore: risk.Total, Risk: risk, SkipReason: skip,
+				Brief: WorkItemBrief{
+					FilePath: f.Path, FileHash: f.FileHash, Language: f.Language, Lines: f.Lines,
+					Entrypoints: f.Entrypoints, DangerousSinks: f.DangerousSinks, TaintPaths: f.TaintPaths,
+					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
+					Risk: risk, Tier: tier, SplitFallbackMsg: fallback,
+				},
+			})
+			continue
+		}
+
+		// 大文件按入口函数 + 同文件直接调用子函数簇二次切片，保证所有入口均被覆盖。
+		for _, ep := range f.Entrypoints {
+			cluster := loadLocalCalleeCluster(ctx, db, bundle.RevisionID, f.Path, ep.SymbolRef)
+			subTaints := filterTaintsForCluster(f.TaintPaths, cluster)
+			subSinks := filterSinksForCluster(f.DangerousSinks, cluster)
+			subRisk := computeRiskScore(f, subTaints, subSinks, f.SemgrepHits, bizWeight)
+			tier := classifyTier(subRisk, bizWeight, scene)
+			skip := ""
+			if skipTierC && tier == "C" {
+				skip = "low_risk_tier_c_skipped"
+			}
+			clusterNames := slices.Collect(func(yield func(string) bool) {
+				for sym := range cluster {
+					if !yield(sym) {
+						return
+					}
+				}
+			})
+			slices.Sort(clusterNames)
+			out = append(out, WorkItemPlan{
+				FilePath: f.Path, EntrySymbol: ep.SymbolRef, Tier: tier, RiskScore: subRisk.Total, Risk: subRisk, SkipReason: skip,
+				Brief: WorkItemBrief{
+					FilePath: f.Path, FileHash: f.FileHash, Language: f.Language, Lines: f.Lines,
+					EntrySymbol: ep.SymbolRef, ClusterSymbols: clusterNames,
+					Entrypoints: []analyzer.SymbolLoc{ep}, DangerousSinks: subSinks, TaintPaths: subTaints,
+					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
+					Risk: subRisk, Tier: tier, SplitFromLarge: true,
+				},
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b WorkItemPlan) int {
+		if ta, tb := tierRank(a.Tier), tierRank(b.Tier); ta != tb {
+			return ta - tb
+		}
+		if a.RiskScore != b.RiskScore {
+			if a.RiskScore > b.RiskScore {
+				return -1
+			}
+			return 1
+		}
+		if a.FilePath != b.FilePath {
+			return strings.Compare(a.FilePath, b.FilePath)
+		}
+		return strings.Compare(a.EntrySymbol, b.EntrySymbol)
+	})
+	return out
+}
+
+func computeRiskScore(f analyzer.FileProfile, taints []analyzer.TaintPath, sinks []analyzer.SinkHit, semgrep []sandbox.StaticSignal, bizWeight float64) RiskBreakdown {
+	unsan := 0
+	for _, t := range taints {
+		if !t.Sanitized {
+			unsan++
+		}
+	}
+	semHigh := 0
+	for _, s := range semgrep {
+		sev := strings.ToUpper(s.Severity)
+		if sev == "ERROR" || sev == "HIGH" || sev == "CRITICAL" {
+			semHigh++
+		}
+	}
+	reachScore := 0.0
+	if f.AttackerReachable {
+		dist := max(f.MinEntryDistance, 0)
+		reachScore = 30.0 / (1.0 + float64(dist)*0.3)
+	}
+	taintScore := 25.0 * float64(min(unsan, 3)) / 3.0
+	sinkScore := 15.0 * float64(min(len(sinks), 5)) / 5.0
+	semScore := 15.0 * float64(min(semHigh, 3)) / 3.0
+	bizScore := 15.0 * bizWeight
+	total := math.Round((reachScore+taintScore+sinkScore+semScore+bizScore)*100) / 100
+	return RiskBreakdown{
+		ReachabilityScore: math.Round(reachScore*100) / 100,
+		TaintScore:        math.Round(taintScore*100) / 100,
+		SinkScore:         math.Round(sinkScore*100) / 100,
+		SemgrepScore:      math.Round(semScore*100) / 100,
+		BusinessScore:     math.Round(bizScore*100) / 100,
+		Total:             total,
+		MinEntryDistance:  f.MinEntryDistance,
+		AttackerReachable: f.AttackerReachable,
+		UnsanitizedTaints: unsan,
+		DangerousSinks:    len(sinks),
+		SemgrepHighs:      semHigh,
+		BusinessWeight:    bizWeight,
+	}
+}
+
+func classifyTier(r RiskBreakdown, bizWeight float64, scene string) string {
+	if r.Total >= 50 || r.UnsanitizedTaints > 0 || r.SemgrepHighs > 0 {
+		return "A"
+	}
+	if r.Total >= 20 || bizWeight > 0 || scene == SceneChange {
+		return "B"
+	}
+	return "C"
+}
+
+func loadLocalCalleeCluster(ctx context.Context, db *store.DB, revisionID, filePath, entryRef string) map[string]bool {
+	cluster := map[string]bool{entryRef: true}
+	if db == nil {
+		return cluster
+	}
+	edges, err := analyzer.GetCallees(ctx, db, revisionID, entryRef, 2)
+	if err != nil {
+		return cluster
+	}
+	for _, e := range edges {
+		if e.CalleePath == filePath {
+			cluster[e.CalleeRef] = true
+		}
+	}
+	return cluster
+}
+
+func filterTaintsForCluster(in []analyzer.TaintPath, cluster map[string]bool) []analyzer.TaintPath {
+	out := []analyzer.TaintPath{}
+	for _, t := range in {
+		if cluster[t.FuncSymbol] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func filterSinksForCluster(in []analyzer.SinkHit, cluster map[string]bool) []analyzer.SinkHit {
+	out := []analyzer.SinkHit{}
+	for _, s := range in {
+		if cluster[s.FuncSymbol] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+var businessPathRE = regexp.MustCompile(`[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?`)
+
+func extractBusinessPrefixes(explicit []string, doc string) []string {
+	out := cleanPrefixes(explicit)
+	for _, match := range businessPathRE.FindAllString(doc, -1) {
+		norm := strings.ReplaceAll(strings.TrimPrefix(match, "./"), "\\", "/")
+		if norm != "" && !strings.HasPrefix(norm, "http") && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func cleanPrefixes(in []string) []string {
+	out := []string{}
+	for _, raw := range in {
+		norm := strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(raw), "./"), "\\", "/")
+		if norm != "" && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func matchesAnyPrefix(path string, prefixes []string) bool {
+	norm := strings.ReplaceAll(path, "\\", "/")
+	for _, p := range prefixes {
+		if norm == p || strings.HasPrefix(norm, strings.TrimSuffix(p, "/")+"/") || strings.HasPrefix(norm, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func assemblePreview(bundle *analyzer.StaticAnalysisBundle, scene string, fileCount int, warnings []string, items []WorkItemPlan) *AuditPreview {
+	p := &AuditPreview{
+		ProjectID: bundle.ProjectID, RevisionID: bundle.RevisionID, Scene: scene,
+		FileCount: fileCount, SkippedFiles: bundle.SkippedFiles,
+		TotalEntrypoints: bundle.TotalEntrypoints, TotalUnsanitized: bundle.TotalUnsanitized,
+		TotalSinks: bundle.TotalSinks, TotalSemgrepHits: bundle.TotalSemgrepHits,
+		SemgrepSkippedReason: bundle.SemgrepSkippedReason,
+		Warnings:             warnings, Items: items,
+	}
+	for _, item := range items {
+		switch item.Tier {
+		case "A":
+			p.TierACount++
+		case "B":
+			p.TierBCount++
+		default:
+			p.TierCCount++
+		}
+	}
+	if p.Warnings == nil {
+		p.Warnings = []string{}
+	}
+	return p
+}
+
+func tierRank(tier string) int {
+	switch tier {
+	case "A":
+		return 0
+	case "B":
+		return 1
+	default:
+		return 2
+	}
+}
