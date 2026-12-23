@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -482,6 +483,98 @@ func TestVerifyRevisionMatchesHeadRefIgnoresCRLF(t *testing.T) {
 	}, analyzer.AnalyzeOpts{})
 	if err != nil || p.HeadMismatch != "" {
 		t.Fatalf("expected no head mismatch when only CRLF/LF differs, got headMismatch=%q err=%v", p.HeadMismatch, err)
+	}
+}
+
+func TestPlannerCrossFileContextSharedSecurityHubsAndBusinessAggregation(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{
+		"auth/guard.py": `def verify_jwt(token):
+    if not token:
+        raise PermissionError("missing")
+    return {"role": "user"}
+`,
+		"orders/create.py": `from flask import request
+from auth.guard import verify_jwt
+
+def create_order():
+    verify_jwt(request.headers.get("Authorization"))
+    return "created"
+`,
+		"orders/refund.py": `from flask import request
+from auth.guard import verify_jwt
+
+def refund_order():
+    verify_jwt(request.headers.get("Authorization"))
+    return "refunded"
+`,
+		"utils/math.py": `def add(a, b):
+    return a + b
+`,
+	})
+
+	bizDoc := `# 订单核心业务规则
+- orders/ 目录接口必须统一经由 auth/guard.py::verify_jwt 鉴权
+- 退款操作不得突破订单实付金额上限`
+	start, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID:   proj.ProjectID,
+		RevisionID:  rev.RevisionID,
+		Scene:       SceneBusiness,
+		BusinessDoc: bizDoc,
+	}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]WorkItemView{}
+	for _, it := range start.WorkItems {
+		byPath[it.FilePath] = it
+	}
+	createItem := byPath["orders/create.py"]
+	if createItem.Brief == nil {
+		t.Fatalf("expected brief for orders/create.py")
+	}
+	// 1) SharedSecurityHubs 应自动识别高频公共安全组件 auth/guard.py::verify_jwt 且不含 utils/math.py。
+	foundAuthHub := false
+	for _, hub := range createItem.Brief.SharedSecurityHubs {
+		if hub.FilePath == "auth/guard.py" && strings.Contains(hub.SymbolRef, "verify_jwt") {
+			if hub.Category != "auth" || hub.InDegree < 2 || !strings.Contains(hub.Excerpt, "PermissionError") || hub.FileHash == "" {
+				t.Fatalf("unexpected auth hub metadata: %+v", hub)
+			}
+			foundAuthHub = true
+		}
+		if hub.FilePath == "utils/math.py" {
+			t.Fatalf("unrelated low-degree utility must not enter SharedSecurityHubs: %+v", hub)
+		}
+	}
+	if !foundAuthHub {
+		t.Fatalf("expected auth/guard.py::verify_jwt in SharedSecurityHubs, got %+v", createItem.Brief.SharedSecurityHubs)
+	}
+
+	// 2) CrossFileContext 应包含跨文件 1 跳 callee auth/guard.py::verify_jwt。
+	foundCross := false
+	for _, ref := range createItem.Brief.CrossFileContext {
+		if ref.Direction == "callee" && ref.FilePath == "auth/guard.py" && strings.Contains(ref.SymbolRef, "verify_jwt") {
+			foundCross = true
+		}
+	}
+	if !foundCross {
+		t.Fatalf("expected cross-file callee auth/guard.py::verify_jwt in CrossFileContext, got %+v", createItem.Brief.CrossFileContext)
+	}
+
+	// 3) SceneBusiness 下 RelatedFiles 应自动聚合跨文件鉴权模块与同业务面平行接口 orders/refund.py。
+	if !slices.Contains(createItem.Brief.RelatedFiles, "auth/guard.py") || !slices.Contains(createItem.Brief.RelatedFiles, "orders/refund.py") {
+		t.Fatalf("expected RelatedFiles to aggregate auth/guard.py and orders/refund.py, got %v", createItem.Brief.RelatedFiles)
+	}
+
+	// 4) AuditObjectives 应从业务文档结构化抽出业务检查目标。
+	if len(createItem.Brief.AuditObjectives) < 2 {
+		t.Fatalf("expected structured AuditObjectives extracted from business doc, got %v", createItem.Brief.AuditObjectives)
+	}
+
+	// 5) 核验修复后的 loadStaticReachabilityHint 能真实命中 symbols 表的 reachability/attacker_reachable/entry_distance 列。
+	hint := loadStaticReachabilityHint(ctx, db, rev.RevisionID, "orders/create.py", "orders/create.py::create_order")
+	if strings.Contains(hint, "静态可达性未知") {
+		t.Fatalf("expected real static reachability from symbols table, got %q", hint)
 	}
 }
 

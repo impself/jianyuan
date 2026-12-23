@@ -82,7 +82,7 @@ export interface AuditTaskSummary {
 }
 
 /**
- * BlindReviewDetail 汇聚真实源码切片、Hunter 中性陈述、多轮盲复核原件与容器补丁判据日志。
+ * BlindReviewDetail 汇聚真实源码切片、业务背景、可达性、业务影响、Hunter 分析过程、多轮盲复核原件与容器补丁判据日志。
  */
 export interface BlindReviewDetail {
     "occurrence_id": string;
@@ -96,6 +96,15 @@ export interface BlindReviewDetail {
     "validity": string;
     "change_kind": string;
     "hunter_claim": string;
+    "business_context"?: string;
+    "reachability"?: string;
+    "business_impact"?: string;
+    "preconditions"?: string;
+    "source_expr"?: string;
+    "sink_expr"?: string;
+    "trace": string[] | null;
+    "analysis_steps": string[] | null;
+    "reasoning"?: string;
     "code_slice": string;
     "reviews": BlindReviewRoundDetail[] | null;
     "patch_proof_logs": string[] | null;
@@ -112,6 +121,10 @@ export interface BlindReviewRoundDetail {
     "supporting_refs": string[] | null;
     "counter_evidence": string[] | null;
     "missing_info": string[] | null;
+    "obligations": ProofObligation[] | null;
+    "reachability_check"?: string;
+    "business_impact_check"?: string;
+    "analysis_process"?: string;
 }
 
 /**
@@ -137,6 +150,22 @@ export interface CoverageSummary {
     "verifying": number;
     "resolved": number;
     "restricted_closed": number;
+}
+
+/**
+ * CrossFileSymbolRef 描述与当前工作项直接相连的 1 跳跨文件上游调用者或下游被调用者摘要。
+ */
+export interface CrossFileSymbolRef {
+    /**
+     * caller | callee
+     */
+    "direction": string;
+    "symbol_ref": string;
+    "file_path": string;
+    "start_line": number;
+    "end_line": number;
+    "confidence"?: string;
+    "signature"?: string;
 }
 
 /**
@@ -252,6 +281,28 @@ export interface PatchProofStep {
 }
 
 /**
+ * ProofObligation 表示拆解后的单条安全证明义务（由 Agent 找证据，由 Go 核验代码引用并确定性裁决）。
+ */
+export interface ProofObligation {
+    /**
+     * reachability | input_control | guard_absence | flaw_trigger | business_impact
+     */
+    "id": string;
+
+    /**
+     * 人类可读命题名称
+     */
+    "label": string;
+
+    /**
+     * proven | disproven | unknown
+     */
+    "status": string;
+    "code_refs"?: string[] | null;
+    "note"?: string;
+}
+
+/**
  * RecheckTarget 保存历史复查目标的精确定位与类别，防止同文件多历史问题相互覆盖或误认领新问题。
  */
 export interface RecheckTarget {
@@ -299,6 +350,24 @@ export interface RiskBreakdown {
 }
 
 /**
+ * SecurityHubSummary 描述项目内高频公共组件/安全关键封装的确定性摘要（零 LLM 幻觉，仅喂给 Hunter 减少重复读盘，严禁喂给 Verifier）。
+ */
+export interface SecurityHubSummary {
+    "symbol_ref": string;
+    "file_path": string;
+    "start_line": number;
+    "end_line": number;
+    "file_hash": string;
+    "in_degree": number;
+
+    /**
+     * auth | sanitizer | data_exec | shared_hub
+     */
+    "category": string;
+    "excerpt"?: string;
+}
+
+/**
  * UnknownModelCallView 展示项目下尚待人工处置的 sending/unknown 模型调用及其受阻工作项/复核键。
  */
 export interface UnknownModelCallView {
@@ -324,6 +393,10 @@ export interface WorkItemBrief {
     "lines": number;
     "entry_symbol"?: string;
     "cluster_symbols"?: string[] | null;
+    "cross_file_context"?: CrossFileSymbolRef[] | null;
+    "shared_security_hubs"?: SecurityHubSummary[] | null;
+    "related_files"?: string[] | null;
+    "audit_objectives"?: string[] | null;
     "entrypoints": analyzer$0.SymbolLoc[] | null;
     "dangerous_sinks": analyzer$0.SinkHit[] | null;
     "taint_paths": analyzer$0.TaintPath[] | null;

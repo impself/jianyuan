@@ -70,14 +70,14 @@
   {{if .Manifest.FormalFindings}}
   <table>
     <thead>
-      <tr><th>实例编号</th><th>严重度</th><th>问题摘要</th><th>验证结论</th><th>处置状态</th></tr>
+      <tr><th>实例编号</th><th>严重度</th><th>问题摘要与业务影响</th><th>验证结论</th><th>处置状态</th></tr>
     </thead>
     <tbody>
       {{range .Manifest.FormalFindings}}
       <tr data-section="formal" data-occurrence-id="{{.OccurrenceID}}">
         <td><code>{{.OccurrenceID}}</code></td>
         <td>{{.Severity | upper}}</td>
-        <td><strong>{{.Title}}</strong><br><span class="muted"><code>{{.FilePath}}:{{.StartLine}}-{{.EndLine}}</code> · {{.VulnClass}}</span></td>
+        <td><strong>{{.Title}}</strong><br><span class="muted"><code>{{.FilePath}}:{{.StartLine}}-{{.EndLine}}</code> · {{.VulnClass}}</span>{{if .BusinessImpact}}<br><span><strong>业务影响：</strong>{{.BusinessImpact}}</span>{{end}}{{if .Reachability}}<br><span class="muted"><strong>可达性：</strong>{{.Reachability}}</span>{{end}}</td>
         <td>{{.EvidenceLevel}} · {{.VerificationLabel}}</td>
         <td>{{dispositionLabel .Disposition}}</td>
       </tr>

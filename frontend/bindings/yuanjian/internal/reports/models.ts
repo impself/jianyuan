@@ -138,9 +138,13 @@ export interface ReportFinding {
     "symbol_ref"?: string;
     "file_hash": string;
     "preconditions"?: string;
+    "business_context"?: string;
+    "reachability"?: string;
+    "business_impact"?: string;
     "source_expr"?: string;
     "sink_expr"?: string;
     "trace"?: string[] | null;
+    "analysis_steps"?: string[] | null;
     "exploit_idea"?: string;
     "reasoning"?: string;
     "verify_note"?: string;
@@ -184,6 +188,10 @@ export interface ReportReviewSummary {
     "supporting_refs"?: string[] | null;
     "counter_evidence"?: string[] | null;
     "missing_info"?: string[] | null;
+    "obligations"?: audit$0.ProofObligation[] | null;
+    "reachability_check"?: string;
+    "business_impact_check"?: string;
+    "analysis_process"?: string;
 }
 
 /**

@@ -16,6 +16,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"yuanjian/internal/audit"
 	"yuanjian/internal/store"
 )
 
@@ -512,6 +513,96 @@ func TestExportFailureIsolationAndZeroModelCalls(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("expected 0 model_calls, got %d", calls)
+	}
+}
+
+func TestReportIncludesBusinessImpactObligationsAndRedactsNewFields(t *testing.T) {
+	ctx := t.Context()
+	f := setupFixture(t, true)
+	occID := f.occIDs["formal_e4"]
+	secretToken := "sk-secretreporttoken987654"
+	absPath := filepath.Join(f.projDir, "src", "app.c")
+
+	// 为已有正式问题写入包含业务背景、可达性、业务影响、分析过程与证明义务的原件，并标记一个提前停止的工作项。
+	detRaw, _ := json.Marshal(detailJSON{
+		Preconditions:   "外部请求直达",
+		BusinessContext: "核心支付网关 " + absPath,
+		Reachability:    "HTTP 路由 -> handle_pay -> vuln.c:5",
+		BusinessImpact:  "攻击者可越权篡改账单并泄漏 " + secretToken,
+		SourceExpr:      "recv",
+		SinkExpr:        "strcpy",
+		Trace:           []string{"recv", "strcpy"},
+		AnalysisSteps:   []string{"定位入口 " + absPath, "确认无长度校验"},
+		Reasoning:       "完整污点链未净化",
+	})
+	detArt, err := f.db.PutArtifact(ctx, f.projID, "review", detRaw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revEvRaw, _ := json.Marshal(reviewEvidenceJSON{
+		SupportingRefs: []string{"vuln.c:5"},
+		Obligations: []audit.ProofObligation{
+			{ID: "reachability", Label: "外部入口真实可达性", Status: "proven", CodeRefs: []string{"vuln.c:4"}, Note: "已核验 " + absPath},
+			{ID: "business_impact", Label: "对业务造成具体可评估影响", Status: "proven", Note: "可泄露 " + secretToken},
+		},
+		ReachabilityCheck:   "确认外部可达",
+		BusinessImpactCheck: "造成资金与敏感信息泄露",
+		AnalysisProcess:     "核查 " + absPath + " 确认无上游校验",
+	})
+	revEvArt, err := f.db.PutArtifact(ctx, f.projID, "review", revEvRaw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE finding_occurrences SET detail_art_id = ? WHERE occurrence_id = ?`, detArt.ArtifactID, occID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE finding_reviews SET evidence_art_id = ? WHERE occurrence_id = ?`, revEvArt.ArtifactID, occID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE work_items SET skip_reason = 'stopped:max_steps_reached' WHERE task_id = ? AND state = 'completed'`, f.taskID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := PublishReport(ctx, f.db, f.taskID, "alice@corp.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(rep.Manifest.Coverage.Limitations, ";"), "提前停止") {
+		t.Fatalf("expected early-stop limitation recorded in report, got %+v", rep.Manifest.Coverage.Limitations)
+	}
+
+	redacted, _ := ApplyRedaction(rep.Manifest, DefaultRedactionPolicy())
+	for _, fmtName := range []string{FormatMarkdown, FormatHTML, FormatJSON, FormatSARIF} {
+		aud := AudienceDev
+		if fmtName == FormatHTML {
+			// 同时验证管理视图包含业务影响与可达性。
+			execBytes, err := RenderReport(redacted, FormatHTML, AudienceExec, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execText := string(execBytes)
+			if !strings.Contains(execText, "攻击者可越权篡改账单") || !strings.Contains(execText, "HTTP 路由") {
+				t.Fatalf("exec HTML missing business impact or reachability")
+			}
+		}
+		outBytes, err := RenderReport(redacted, fmtName, aud, true)
+		if err != nil {
+			t.Fatalf("render %s: %v", fmtName, err)
+		}
+		text := string(outBytes)
+		if strings.Contains(text, secretToken) || strings.Contains(text, f.projDir) {
+			t.Fatalf("%s leaked sensitive token or root path after redaction", fmtName)
+		}
+		if fmtName == FormatMarkdown || fmtName == FormatHTML {
+			for _, want := range []string{"核心支付网关", "HTTP 路由", "攻击者可越权篡改账单", "外部入口真实可达性", "确认无上游校验"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("%s missing expected analysis section %q", fmtName, want)
+				}
+			}
+		}
 	}
 }
 

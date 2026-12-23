@@ -40,6 +40,41 @@ function RoundCard({ round }: { round: BlindReviewRoundDetail }) {
         <span className="flex-1" />
         <StatusBadge meta={verdictMeta(round.verdict)} />
       </header>
+      {(round.obligations ?? []).length > 0 && (
+        <div className="mt-2">
+          <p className="text-[11px] text-fg-faint">证明义务核验</p>
+          <ul className="mt-1 space-y-1 text-fg-subtle">
+            {(round.obligations ?? []).map((ob) => (
+              <li key={ob.id} className="flex flex-wrap gap-1.5">
+                <span className="font-mono text-[10.5px] text-fg">[{ob.status}]</span>
+                <span className="font-medium text-fg">{ob.label}</span>
+                {(ob.code_refs ?? []).length > 0 && (
+                  <span className="font-mono text-[10.5px] text-fg-faint">{(ob.code_refs ?? []).join(", ")}</span>
+                )}
+                {ob.note && <span className="break-words">— {ob.note}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {round.reachability_check && (
+        <p className="mt-2 text-fg-subtle">
+          <span className="text-fg-faint">可达性复核：</span>
+          {round.reachability_check}
+        </p>
+      )}
+      {round.business_impact_check && (
+        <p className="mt-1 text-fg-subtle">
+          <span className="text-fg-faint">业务影响复核：</span>
+          {round.business_impact_check}
+        </p>
+      )}
+      {round.analysis_process && (
+        <p className="mt-1 text-fg-subtle">
+          <span className="text-fg-faint">复核分析过程：</span>
+          {round.analysis_process}
+        </p>
+      )}
       {sections.map((section) =>
         section.items !== null && section.items.length > 0 ? (
           <div key={section.title} className="mt-2">
@@ -97,6 +132,49 @@ export function FindingDrawer({ open, onOpenChange, finding, detail, loading, on
                     {loading ? "正在读取盲复核原件…" : (detail?.hunter_claim ?? "暂无陈述")}
                   </p>
                 </div>
+                {detail !== null &&
+                  ((detail.business_context ?? "") !== "" ||
+                    (detail.reachability ?? "") !== "" ||
+                    (detail.business_impact ?? "") !== "") && (
+                    <dl className="space-y-2 rounded-[12px] border border-line bg-pill/40 p-3">
+                      {detail.business_context && (
+                        <div>
+                          <dt className="text-[11px] text-fg-faint">业务背景</dt>
+                          <dd className="mt-0.5 break-words text-fg-subtle">{detail.business_context}</dd>
+                        </div>
+                      )}
+                      {detail.reachability && (
+                        <div>
+                          <dt className="text-[11px] text-fg-faint">真实可达性</dt>
+                          <dd className="mt-0.5 break-words text-fg-subtle">{detail.reachability}</dd>
+                        </div>
+                      )}
+                      {detail.business_impact && (
+                        <div>
+                          <dt className="text-[11px] text-fg-faint">具体业务影响</dt>
+                          <dd className="mt-0.5 break-words text-fg">{detail.business_impact}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                {detail !== null &&
+                  ((detail.analysis_steps ?? []).length > 0 || (detail.reasoning ?? "") !== "") && (
+                    <div className="rounded-[12px] border border-line bg-pill/40 p-3">
+                      <p className="text-[11px] text-fg-faint">漏洞分析过程</p>
+                      {(detail.analysis_steps ?? []).length > 0 && (
+                        <ol className="mt-1 list-decimal space-y-1 pl-4 text-fg-subtle">
+                          {(detail.analysis_steps ?? []).map((step, idx) => (
+                            <li key={idx} className="break-words">
+                              {step}
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                      {detail.reasoning && (
+                        <p className="mt-1.5 break-words text-fg-subtle">{detail.reasoning}</p>
+                      )}
+                    </div>
+                  )}
                 <div className="flex flex-wrap gap-2">
                   <Button size="small" onClick={() => drill("slice")}>
                     <FileCode className="size-3.5" aria-hidden="true" />

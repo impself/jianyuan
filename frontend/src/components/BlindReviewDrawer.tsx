@@ -7,6 +7,14 @@ import { StatusBadge } from "../fx/StatusBadge";
 import { dispositionMeta, evidenceMeta, validityMeta, verdictMeta } from "../lib/status";
 import { Button, fieldClass, join, monoAreaClass } from "./ui";
 
+export interface ProofObligationView {
+  id: string;
+  label: string;
+  status: string;
+  code_refs?: readonly string[] | null;
+  note?: string;
+}
+
 export interface BlindReviewRoundView {
   round: number;
   model_name: string;
@@ -15,6 +23,10 @@ export interface BlindReviewRoundView {
   supporting_refs: readonly string[] | null;
   counter_evidence: readonly string[] | null;
   missing_info: readonly string[] | null;
+  obligations?: readonly ProofObligationView[] | null;
+  reachability_check?: string;
+  business_impact_check?: string;
+  analysis_process?: string;
 }
 
 export interface PatchProofFormInput {
@@ -36,6 +48,12 @@ export interface BlindReviewWorkbenchProps {
   disposition: string;
   validity?: string;
   hunterClaim: string;
+  businessContext?: string;
+  reachability?: string;
+  businessImpact?: string;
+  trace?: readonly string[] | null;
+  analysisSteps?: readonly string[] | null;
+  reasoning?: string;
   codeSlice: string;
   reviews: readonly BlindReviewRoundView[];
   loadingDetail?: boolean;
@@ -43,6 +61,17 @@ export interface BlindReviewWorkbenchProps {
   onConfirmFinding?: (reason: string) => void;
   onExcludeFinding?: (reason: string) => void;
   onRestrictedClose?: (reason: string) => void;
+}
+
+function obligationStatusBadge(status: string): { label: string; className: string } {
+  switch (status) {
+    case "proven":
+      return { label: "已证", className: "border-ok/40 bg-ok/10 text-ok" };
+    case "disproven":
+      return { label: "证伪", className: "border-bad/40 bg-bad/10 text-bad" };
+    default:
+      return { label: "未知", className: "border-warn/40 bg-warn/10 text-warn" };
+  }
 }
 
 function canPromoteToE2(evidenceLevel: string, validity: string): boolean {
@@ -63,6 +92,12 @@ export function BlindReviewWorkbench({
   disposition,
   validity = "valid",
   hunterClaim,
+  businessContext = "",
+  reachability = "",
+  businessImpact = "",
+  trace = null,
+  analysisSteps = null,
+  reasoning = "",
   codeSlice,
   reviews,
   loadingDetail = false,
@@ -107,6 +142,46 @@ export function BlindReviewWorkbench({
           <p className="mt-2.5 rounded-[9px] bg-pill/60 px-2.5 py-2 font-mono text-[11.5px] leading-5 text-fg">
             {hunterClaim}
           </p>
+          {(businessContext !== "" || reachability !== "" || businessImpact !== "") && (
+            <dl className="mt-2 space-y-1.5 rounded-[9px] bg-pill/40 px-2.5 py-2 text-[11.5px] leading-5">
+              {businessContext !== "" && (
+                <div>
+                  <dt className="text-[10.5px] text-fg-faint">业务背景</dt>
+                  <dd className="text-fg-subtle">{businessContext}</dd>
+                </div>
+              )}
+              {reachability !== "" && (
+                <div>
+                  <dt className="text-[10.5px] text-fg-faint">真实可达性</dt>
+                  <dd className="text-fg-subtle">{reachability}</dd>
+                </div>
+              )}
+              {businessImpact !== "" && (
+                <div>
+                  <dt className="text-[10.5px] text-fg-faint">具体业务影响</dt>
+                  <dd className="text-fg">{businessImpact}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          {((trace ?? []).length > 0 || (analysisSteps ?? []).length > 0 || reasoning !== "") && (
+            <div className="mt-2 space-y-1.5 rounded-[9px] bg-pill/40 px-2.5 py-2 text-[11.5px] leading-5">
+              {(trace ?? []).length > 0 && (
+                <p className="font-mono text-[11px] text-fg-subtle">路径：{(trace ?? []).join(" → ")}</p>
+              )}
+              {(analysisSteps ?? []).length > 0 && (
+                <div>
+                  <p className="text-[10.5px] text-fg-faint">漏洞分析过程</p>
+                  <ol className="mt-0.5 list-decimal space-y-0.5 pl-4 text-fg-subtle">
+                    {(analysisSteps ?? []).map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              {reasoning !== "" && <p className="text-fg-subtle">推理：{reasoning}</p>}
+            </div>
+          )}
         </article>
 
         <article className="prism-surface rounded-[12px] border border-line p-3">
@@ -155,6 +230,39 @@ export function BlindReviewWorkbench({
                   </span>
                 )}
               </div>
+              {(round.obligations ?? []).length > 0 && (
+                <div className="mt-2 space-y-1 rounded-[9px] bg-pill/50 p-2">
+                  <p className="text-[10.5px] font-medium text-fg-faint">证明义务核验（Go 裁决）</p>
+                  <ul className="space-y-1">
+                    {(round.obligations ?? []).map((ob) => {
+                      const st = obligationStatusBadge(ob.status);
+                      return (
+                        <li key={ob.id} className="flex flex-wrap items-baseline gap-1.5 text-[11.5px]">
+                          <span className={join("rounded-full border px-1.5 py-0.2 text-[10px]", st.className)}>
+                            {st.label}
+                          </span>
+                          <span className="font-medium text-fg">{ob.label}</span>
+                          {(ob.code_refs ?? []).length > 0 && (
+                            <span className="font-mono text-[10.5px] text-fg-subtle">
+                              [{(ob.code_refs ?? []).join(", ")}]
+                            </span>
+                          )}
+                          {ob.note && <span className="text-fg-subtle">— {ob.note}</span>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+              {round.reachability_check && (
+                <p className="mt-1.5 text-[11.5px] text-fg-subtle">可达性复核：{round.reachability_check}</p>
+              )}
+              {round.business_impact_check && (
+                <p className="mt-1 text-[11.5px] text-fg-subtle">业务影响复核：{round.business_impact_check}</p>
+              )}
+              {round.analysis_process && (
+                <p className="mt-1 text-[11.5px] text-fg-subtle">复核分析过程：{round.analysis_process}</p>
+              )}
               {(round.counter_evidence ?? []).length > 0 && (
                 <p className="mt-2 text-[11.5px] text-warn">反证：{(round.counter_evidence ?? []).join("；")}</p>
               )}

@@ -69,9 +69,13 @@ type ReportFinding struct {
 	SymbolRef         string                `json:"symbol_ref,omitempty"`
 	FileHash          string                `json:"file_hash"`
 	Preconditions     string                `json:"preconditions,omitempty"`
+	BusinessContext   string                `json:"business_context,omitempty"`
+	Reachability      string                `json:"reachability,omitempty"`
+	BusinessImpact    string                `json:"business_impact,omitempty"`
 	SourceExpr        string                `json:"source_expr,omitempty"`
 	SinkExpr          string                `json:"sink_expr,omitempty"`
 	Trace             []string              `json:"trace,omitempty"`
+	AnalysisSteps     []string              `json:"analysis_steps,omitempty"`
 	ExploitIdea       string                `json:"exploit_idea,omitempty"`
 	Reasoning         string                `json:"reasoning,omitempty"`
 	VerifyNote        string                `json:"verify_note,omitempty"`
@@ -83,13 +87,17 @@ type ReportFinding struct {
 
 // ReportReviewSummary 记录盲复核轮次的冻结摘要。
 type ReportReviewSummary struct {
-	Round           int      `json:"round"`
-	ModelName       string   `json:"model_name"`
-	IsHeterogeneous bool     `json:"is_heterogeneous"`
-	Verdict         string   `json:"verdict"`
-	SupportingRefs  []string `json:"supporting_refs,omitempty"`
-	CounterEvidence []string `json:"counter_evidence,omitempty"`
-	MissingInfo     []string `json:"missing_info,omitempty"`
+	Round               int                     `json:"round"`
+	ModelName           string                  `json:"model_name"`
+	IsHeterogeneous     bool                    `json:"is_heterogeneous"`
+	Verdict             string                  `json:"verdict"`
+	SupportingRefs      []string                `json:"supporting_refs,omitempty"`
+	CounterEvidence     []string                `json:"counter_evidence,omitempty"`
+	MissingInfo         []string                `json:"missing_info,omitempty"`
+	Obligations         []audit.ProofObligation `json:"obligations,omitempty"`
+	ReachabilityCheck   string                  `json:"reachability_check,omitempty"`
+	BusinessImpactCheck string                  `json:"business_impact_check,omitempty"`
+	AnalysisProcess     string                  `json:"analysis_process,omitempty"`
 }
 
 // ReportExecSummary 记录容器执行与补丁判据的冻结摘要。
@@ -155,19 +163,27 @@ type PublishedReport struct {
 }
 
 type detailJSON struct {
-	Preconditions string   `json:"preconditions"`
-	SourceExpr    string   `json:"source_expr"`
-	SinkExpr      string   `json:"sink_expr"`
-	Trace         []string `json:"trace"`
-	ExploitIdea   string   `json:"exploit_idea"`
-	Reasoning     string   `json:"reasoning"`
-	VerifyNote    string   `json:"verify_note"`
+	Preconditions   string   `json:"preconditions"`
+	BusinessContext string   `json:"business_context"`
+	Reachability    string   `json:"reachability"`
+	BusinessImpact  string   `json:"business_impact"`
+	SourceExpr      string   `json:"source_expr"`
+	SinkExpr        string   `json:"sink_expr"`
+	Trace           []string `json:"trace"`
+	AnalysisSteps   []string `json:"analysis_steps"`
+	ExploitIdea     string   `json:"exploit_idea"`
+	Reasoning       string   `json:"reasoning"`
+	VerifyNote      string   `json:"verify_note"`
 }
 
 type reviewEvidenceJSON struct {
-	SupportingRefs []string `json:"supporting_refs"`
-	CounterEvid    []string `json:"counter_evidence"`
-	MissingInfo    []string `json:"missing_info"`
+	SupportingRefs      []string                `json:"supporting_refs"`
+	CounterEvid         []string                `json:"counter_evidence"`
+	MissingInfo         []string                `json:"missing_info"`
+	Obligations         []audit.ProofObligation `json:"obligations"`
+	ReachabilityCheck   string                  `json:"reachability_check"`
+	BusinessImpactCheck string                  `json:"business_impact_check"`
+	AnalysisProcess     string                  `json:"analysis_process"`
 }
 
 type rawOccurrenceRow struct {
@@ -312,9 +328,13 @@ func PublishReport(ctx context.Context, db *store.DB, auditTaskID, actor string)
 				var det detailJSON
 				if json.Unmarshal(rawDet, &det) == nil {
 					item.Preconditions = det.Preconditions
+					item.BusinessContext = det.BusinessContext
+					item.Reachability = det.Reachability
+					item.BusinessImpact = det.BusinessImpact
 					item.SourceExpr = det.SourceExpr
 					item.SinkExpr = det.SinkExpr
 					item.Trace = det.Trace
+					item.AnalysisSteps = det.AnalysisSteps
 					item.ExploitIdea = det.ExploitIdea
 					item.Reasoning = det.Reasoning
 					item.VerifyNote = det.VerifyNote
@@ -656,6 +676,10 @@ func loadReviews(ctx context.Context, db *store.DB, occID string) ([]ReportRevie
 					r.SupportingRefs = parsed.SupportingRefs
 					r.CounterEvidence = parsed.CounterEvid
 					r.MissingInfo = parsed.MissingInfo
+					r.Obligations = parsed.Obligations
+					r.ReachabilityCheck = parsed.ReachabilityCheck
+					r.BusinessImpactCheck = parsed.BusinessImpactCheck
+					r.AnalysisProcess = parsed.AnalysisProcess
 				}
 			}
 		}
@@ -739,6 +763,11 @@ func collectLimitations(ctx context.Context, db *store.DB, taskID, taskState, pa
 	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM work_items WHERE task_id = ? AND tier = 'C' AND state = 'skipped'`, taskID).Scan(&skippedC)
 	if skippedC > 0 {
 		add(fmt.Sprintf("已跳过 %d 个 C 档低风险工作项", skippedC))
+	}
+	var stoppedEarly int
+	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM work_items WHERE task_id = ? AND state = 'completed' AND COALESCE(skip_reason,'') LIKE 'stopped:%'`, taskID).Scan(&stoppedEarly)
+	if stoppedEarly > 0 {
+		add(fmt.Sprintf("有 %d 个工作项因步数上限或空转提前停止，未能确认已完成充分审查", stoppedEarly))
 	}
 	var unknownCalls int
 	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls m

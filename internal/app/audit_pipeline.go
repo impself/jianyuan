@@ -300,54 +300,74 @@ func (s *AuditService) runFullAuditStages(
 	hunterFn := func(hctx context.Context, inv audit.HunterInvocation) ([]audit.CandidateFinding, error) {
 		return s.spawnAuditHunter(hctx, taskID, inv, hunterModel, hunterBase)
 	}
-	verifierFn := func(vctx context.Context, pkg audit.BlindReviewPackage, round int, sessionID string) (audit.VerifierVerdict, string, error) {
-		return s.spawnAuditVerifier(vctx, taskID, projectID, pkg, round, sessionID, verifierModel, verifierBase)
+	verifierToolFn := func(vctx context.Context, pkg audit.BlindReviewPackage, round int, sessionID string, callTool audit.HunterToolExec) (audit.VerifierVerdict, string, error) {
+		return s.spawnAuditVerifier(vctx, taskID, projectID, pkg, round, sessionID, callTool, verifierModel, verifierBase)
+	}
+	runPendingBlindReviews := func() bool {
+		e1Occs, err := s.listUnreviewedE1Occurrences(ctx, taskID)
+		if err != nil {
+			partialReasons = append(partialReasons, "stage3_query:"+err.Error())
+			return true
+		}
+		if len(e1Occs) == 0 {
+			return true
+		}
+		if err := s.rt.Scheduler.SetTaskStage(ctx, taskID, "stage3"); err != nil {
+			log.Printf("app: audit task %s set stage3: %v", taskID, err)
+		}
+		for _, occID := range e1Occs {
+			if ctx.Err() != nil {
+				s.handleAuditInterrupt(taskID, entry)
+				return false
+			}
+			_, vErr := audit.RunBlindReview(ctx, s.db, audit.BlindReviewRequest{
+				OccurrenceID: occID, DataDir: s.rt.DataDir,
+				HunterModel: hunterModel.Model, VerifierModel: verifierModel.Model,
+				MaxRounds: 1, RunVerifierWithTools: verifierToolFn,
+			})
+			if vErr != nil {
+				if reason := scanflow.IsLimitReachedError(vErr); reason != "" {
+					_ = s.rt.Scheduler.Pause(context.Background(), taskID, reason)
+					return false
+				}
+				log.Printf("app: audit task %s blind review %s failed: %v", taskID, occID, vErr)
+				partialReasons = append(partialReasons, "stage3:"+vErr.Error())
+			}
+		}
+		return !s.shouldStopAfterStage(taskID, ctx, entry)
 	}
 
-	// 阶段 2：加载本项目已激活的 L4 机制记忆并交 ScanFlow 共享并发池调度 Hunter 工作项。
+	// 阶段 2–3（A 档优先分层流水线）：先完成 A 档高危狩猎并立即触发盲复核，再执行 B/C 档狩猎与剩余复核，
+	// 避免低优档位耗尽预算饿死高危候选验证。
 	l4Memories, lErr := audit.LoadActiveL4Memories(ctx, s.db, projectID, 10)
 	if lErr != nil {
 		log.Printf("app: audit task %s load active L4 memories failed: %v", taskID, lErr)
 	}
-	if err := s.rt.Scheduler.RunWorkItems(ctx, taskID, func(wctx context.Context, tid string, item scanflow.WorkItem) error {
+	runHunterItem := func(wctx context.Context, tid string, item scanflow.WorkItem) error {
 		_, runErr := audit.RunHunter(wctx, s.db, s.rt.DataDir, projectID, revisionID, tid, item, l4Memories, hunterFn)
 		return runErr
-	}); err != nil {
-		log.Printf("app: audit task %s stage2 finished with error: %v", taskID, err)
-		partialReasons = append(partialReasons, "stage2:"+err.Error())
+	}
+	if err := s.rt.Scheduler.RunWorkItemsByTiers(ctx, taskID, []string{"A"}, runHunterItem); err != nil {
+		log.Printf("app: audit task %s stage2(tier A) finished with error: %v", taskID, err)
+		partialReasons = append(partialReasons, "stage2_a:"+err.Error())
 	}
 	if s.shouldStopAfterStage(taskID, ctx, entry) {
 		return
 	}
-
-	// 阶段 3：对抗独立盲复核（对本任务全部有效 E1 实例运行全新 Verifier 会话）。
+	if !runPendingBlindReviews() {
+		return
+	}
+	if err := s.rt.Scheduler.RunWorkItemsByTiers(ctx, taskID, []string{"B", "C"}, runHunterItem); err != nil {
+		log.Printf("app: audit task %s stage2(tier B/C) finished with error: %v", taskID, err)
+		partialReasons = append(partialReasons, "stage2_bc:"+err.Error())
+	}
+	if s.shouldStopAfterStage(taskID, ctx, entry) {
+		return
+	}
 	if err := s.rt.Scheduler.SetTaskStage(ctx, taskID, "stage3"); err != nil {
 		log.Printf("app: audit task %s set stage3: %v", taskID, err)
 	}
-	e1Occs, err := s.listOccurrencesByLevel(ctx, taskID, "E1")
-	if err != nil {
-		partialReasons = append(partialReasons, "stage3_query:"+err.Error())
-	}
-	for _, occID := range e1Occs {
-		if ctx.Err() != nil {
-			s.handleAuditInterrupt(taskID, entry)
-			return
-		}
-		_, vErr := audit.RunBlindReview(ctx, s.db, audit.BlindReviewRequest{
-			OccurrenceID: occID, DataDir: s.rt.DataDir,
-			HunterModel: hunterModel.Model, VerifierModel: verifierModel.Model,
-			MaxRounds: 1, RunVerifier: verifierFn,
-		})
-		if vErr != nil {
-			if reason := scanflow.IsLimitReachedError(vErr); reason != "" {
-				_ = s.rt.Scheduler.Pause(context.Background(), taskID, reason)
-				return
-			}
-			log.Printf("app: audit task %s blind review %s failed: %v", taskID, occID, vErr)
-			partialReasons = append(partialReasons, "stage3:"+vErr.Error())
-		}
-	}
-	if s.shouldStopAfterStage(taskID, ctx, entry) {
+	if !runPendingBlindReviews() {
 		return
 	}
 
@@ -418,7 +438,7 @@ func (s *AuditService) runFullAuditStages(
 		if _, mErr := audit.ExtractMechanismMemory(ctx, s.db, s.rt.DataDir, projectID, occID); mErr != nil {
 			log.Printf("app: audit task %s extract L4 for %s: %v", taskID, occID, mErr)
 		}
-		if _, vhErr := audit.RunVariantHunting(ctx, s.db, s.rt.DataDir, projectID, revisionID, taskID, occID, hunterFn, verifierFn, hunterModel.Model, verifierModel.Model); vhErr != nil {
+		if _, vhErr := audit.RunVariantHuntingWithTools(ctx, s.db, s.rt.DataDir, projectID, revisionID, taskID, occID, hunterFn, nil, verifierToolFn, hunterModel.Model, verifierModel.Model); vhErr != nil {
 			if reason := scanflow.IsLimitReachedError(vhErr); reason != "" {
 				_ = s.rt.Scheduler.Pause(context.Background(), taskID, reason)
 				return
@@ -466,8 +486,25 @@ func (s *AuditService) handleAuditInterrupt(taskID string, entry *activeAuditRun
 	}
 }
 
-func (s *AuditService) listOccurrencesByLevel(ctx context.Context, taskID, level string) ([]string, error) {
-	return s.listOccurrencesByLevels(ctx, taskID, []string{level})
+func (s *AuditService) listUnreviewedE1Occurrences(ctx context.Context, taskID string) ([]string, error) {
+	// 选出仍停留在 E1 的有效实例（含尚未复核，或高危/分歧仅跑过 1 轮需要续跑第 2 轮的条目；RunBlindReview 内部幂等跳过已完成轮次）。
+	rows, err := s.db.ReadDB().QueryContext(ctx, `SELECT o.occurrence_id FROM finding_occurrences o
+		WHERE o.task_id = ? AND o.validity = 'valid' AND o.evidence_level = 'E1'
+		AND (
+			(SELECT COUNT(*) FROM finding_reviews r WHERE r.occurrence_id = o.occurrence_id) = 0
+			OR (
+				(SELECT COUNT(*) FROM finding_reviews r WHERE r.occurrence_id = o.occurrence_id) = 1
+				AND (
+					o.severity IN ('critical','high')
+					OR EXISTS (SELECT 1 FROM finding_reviews r WHERE r.occurrence_id = o.occurrence_id AND r.verdict != 'support')
+				)
+			)
+		)
+		ORDER BY CASE o.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, o.updated_at`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return scanStringColumn(rows)
 }
 
 func (s *AuditService) listOccurrencesByLevels(ctx context.Context, taskID string, levels []string) ([]string, error) {
@@ -665,7 +702,15 @@ func (s *AuditService) spawnAuditHunter(ctx context.Context, taskID string, inv 
 		ProjectID: inv.ProjectID, SessionID: inv.SessionID, Role: "hunter",
 		Model: model.Model, API: model.API,
 		ProxyURL: proxyURL + strings.TrimRight(base.EscapedPath(), "/"), RunToken: token,
-		SystemPrompt: `You are an autonomous read-only security auditor (Hunter). Inspect the assigned work item using the provided read-only tools. Do NOT assign evidence_level. Return ONLY one JSON object: {"candidates":[{"title":"","vuln_class":"","cwe_id":"","file_path":"","start_line":1,"end_line":1,"symbol_ref":"","source_expr":"","sink_expr":"","trace":[],"preconditions":"","exploit_idea":"","reasoning":"","severity":"high|medium|low|critical","confidence":0.8}]}.`,
+		SystemPrompt: `You are an autonomous read-only security auditor (Hunter). Inspect the assigned work item using the provided read-only tools.
+Requirements:
+1. Reuse pre-extracted brief.shared_security_hubs, brief.cross_file_context, brief.related_files, and brief.audit_objectives first to avoid redundant file reads and inspect cross-file auth/business-logic flows.
+2. Incorporate the project's business context (read_business_doc / brief.business_doc) when analyzing trust boundaries, roles, and invariants.
+3. Verify real reachability from external/attacker entrypoints using get_callers / read_code_slice; explicitly state the entry path and any guards/middleware along the way.
+4. Explain the concrete business impact if exploited (e.g. cross-tenant data leak, unauthorized fund transfer, RCE scope), not vague generic risk.
+5. Record your step-by-step analysis process in analysis_steps and reasoning.
+6. Do NOT assign evidence_level. If no real vulnerability exists, return {"candidates":[]}.
+Return ONLY one JSON object: {"candidates":[{"title":"","vuln_class":"","cwe_id":"","file_path":"","start_line":1,"end_line":1,"symbol_ref":"","source_expr":"","sink_expr":"","trace":[],"business_context":"","reachability":"","business_impact":"","analysis_steps":[],"preconditions":"","exploit_idea":"","reasoning":"","severity":"high|medium|low|critical","confidence":0.8}]}.`,
 		AllowedTools: slices.Clone(audit.HunterAllowedTools),
 	}, s.db, func(tctx context.Context, tool string, args json.RawMessage) (string, error) {
 		return inv.CallTool(tctx, tool, args)
@@ -680,7 +725,7 @@ func (s *AuditService) spawnAuditHunter(ctx context.Context, taskID string, inv 
 	briefJSON, _ := json.Marshal(inv.Brief)
 	prompt := fmt.Sprintf("Audit file %s (tier %s, entry %s). Static brief:\n%s\nL4 hints: %s",
 		inv.WorkItem.FilePath, inv.WorkItem.Tier, inv.WorkItem.EntrySymbol, string(briefJSON), strings.Join(inv.L4Memories, "; "))
-	_, promptErr := worker.Prompt(ctx, prompt, inv.MaxSteps)
+	turnRes, promptErr := worker.Prompt(ctx, prompt, inv.MaxSteps)
 	closeErr := errors.Join(worker.Close(), worker.ExitError())
 	if promptErr != nil {
 		return nil, errors.Join(promptErr, closeErr)
@@ -688,16 +733,20 @@ func (s *AuditService) spawnAuditHunter(ctx context.Context, taskID string, inv 
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return parseHunterCandidates(out.String())
+	cands, err := parseHunterCandidates(out.String())
+	if err != nil && turnRes != nil && turnRes.StopReason == "max_tokens" {
+		return nil, fmt.Errorf("app: hunter truncated at max_tokens: %w", err)
+	}
+	return cands, err
 }
 
-func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID string, pkg audit.BlindReviewPackage, round int, sessionID string, model ModelConfig, base *url.URL) (audit.VerifierVerdict, string, error) {
+func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID string, pkg audit.BlindReviewPackage, round int, sessionID string, callTool audit.HunterToolExec, model ModelConfig, base *url.URL) (audit.VerifierVerdict, string, error) {
 	token := rand.Text()
 	// 保留 TaskID 归属（用于关单查 unknown 与任务状态），并开启 LimitBySession 按独立 Verifier SessionID 计步。
 	proxyURL, err := s.rt.Proxy.RegisterRun(modelproxy.RunGuard{
 		RunToken: token, TaskID: taskID, SessionID: sessionID, LimitBySession: true,
 		Provider: model.Provider, UpstreamBase: base.Scheme + "://" + base.Host,
-		MaxSteps: 2, MaxDuration: auditVerifierTimeout,
+		MaxSteps: audit.MaxVerifierSteps + 2, MaxDuration: auditVerifierTimeout,
 	})
 	if err != nil {
 		return audit.VerifierVerdict{}, "", err
@@ -706,17 +755,30 @@ func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID
 
 	sessionFile := filepath.Join(s.rt.DataDir, "sessions", sessionID+".jsonl")
 	var out strings.Builder
+	allowedTools := slices.Clone(audit.VerifierAllowedTools)
+	toolHandler := func(tctx context.Context, tool string, args json.RawMessage) (string, error) {
+		if callTool == nil {
+			return "", errToolUnavailable
+		}
+		return callTool(tctx, tool, args)
+	}
 	worker, err := piworker.Spawn(ctx, piworker.SpawnConfig{
 		NodePath: s.rt.NodePath, RunnerPath: s.rt.RunnerPath,
 		SessionDir: filepath.Dir(sessionFile), PISessionFile: sessionFile,
 		ProjectID: projectID, SessionID: sessionID, Role: "verifier",
 		Model: model.Model, API: model.API,
 		ProxyURL: proxyURL + strings.TrimRight(base.EscapedPath(), "/"), RunToken: token,
-		SystemPrompt: `You are an adversarial blind security verifier. Try to disprove the claimed vulnerability using only the provided neutral package and code slice. Return ONLY one JSON object: {"verdict":"support|reject|insufficient","supporting_refs":[],"counter_evidence":[],"missing_info":[]}.`,
-		AllowedTools: []string{},
-	}, s.db, func(context.Context, string, json.RawMessage) (string, error) {
-		return "", errToolUnavailable
-	}, func(ev piworker.RunnerEvent) {
+		SystemPrompt: `You are an adversarial blind security verifier. Independently inspect the codebase using the provided read-only tools (get_callers, get_callees, read_code_slice, find_symbol, search_code, read_business_doc) to gather BOTH supporting evidence and counter-evidence (upstream auth/middleware/validation/unreachable paths).
+Evaluate ALL 5 proof obligations with verified file:line code_refs:
+- reachability: Is the target truly reachable from an attacker-controlled entrypoint? (Note: static call graph may miss dynamic dispatch; verify in code.)
+- input_control: Can the attacker control the security-critical input or business state?
+- guard_absence: Are upstream & local authentication, authorization, sanitization, or bounds checks truly missing or bypassable?
+- flaw_trigger: Does the sink or business-logic violation actually trigger under realistic conditions?
+- business_impact: Does triggering it cause concrete, material business/security impact under business_context?
+If evidence is insufficient or contradictory, mark the obligation "unknown" and verdict "insufficient" rather than guessing.
+Return ONLY one JSON object: {"verdict":"support|reject|insufficient","obligations":[{"id":"reachability","label":"外部入口真实可达性","status":"proven|disproven|unknown","code_refs":["path:line"],"note":""},{"id":"input_control","label":"关键输入或业务状态可控性","status":"proven|disproven|unknown","code_refs":[],"note":""},{"id":"guard_absence","label":"上下游缺失有效鉴权或防护","status":"proven|disproven|unknown","code_refs":[],"note":""},{"id":"flaw_trigger","label":"缺陷触发条件或逻辑违背成立","status":"proven|disproven|unknown","code_refs":[],"note":""},{"id":"business_impact","label":"对业务造成具体可评估影响","status":"proven|disproven|unknown","code_refs":[],"note":""}],"reachability_check":"","business_impact_check":"","analysis_process":"","supporting_refs":[],"counter_evidence":[],"missing_info":[]}.`,
+		AllowedTools: allowedTools,
+	}, s.db, toolHandler, func(ev piworker.RunnerEvent) {
 		if ev.Type == piworker.EventTextDelta {
 			out.WriteString(ev.Delta)
 		}
@@ -725,7 +787,7 @@ func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID
 		return audit.VerifierVerdict{}, "", err
 	}
 	pkgJSON, _ := json.Marshal(pkg)
-	_, promptErr := worker.Prompt(ctx, fmt.Sprintf("Blind review round %d.\n%s", round, string(pkgJSON)), 2)
+	turnRes, promptErr := worker.Prompt(ctx, fmt.Sprintf("Blind review round %d.\n%s", round, string(pkgJSON)), audit.MaxVerifierSteps)
 	closeErr := errors.Join(worker.Close(), worker.ExitError())
 	if promptErr != nil {
 		return audit.VerifierVerdict{}, "", errors.Join(promptErr, closeErr)
@@ -735,24 +797,62 @@ func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID
 	}
 	verdict, err := parseVerifierVerdict(out.String())
 	if err != nil {
+		if turnRes != nil && turnRes.StopReason == "max_tokens" {
+			return audit.VerifierVerdict{}, "", fmt.Errorf("app: verifier truncated at max_tokens: %w", err)
+		}
 		return audit.VerifierVerdict{}, "", err
 	}
 	return verdict, model.Model, nil
+}
+
+func isValidCandidate(c audit.CandidateFinding) bool {
+	return strings.TrimSpace(c.FilePath) != "" &&
+		(strings.TrimSpace(c.Title) != "" || strings.TrimSpace(c.VulnClass) != "")
 }
 
 func parseHunterCandidates(raw string) ([]audit.CandidateFinding, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, errors.New("app: hunter returned empty response")
 	}
-	for _, cand := range extractJSONCandidates(raw) {
+	candidates := extractJSONCandidates(raw)
+	// 第一轮优先匹配带 {"candidates": [...]} 契约键的顶层对象，避免正文中的无关数组抢占。
+	for _, cand := range candidates {
 		var wrapped struct {
 			Candidates []audit.CandidateFinding `json:"candidates"`
 		}
-		if err := json.Unmarshal([]byte(cand), &wrapped); err == nil && wrapped.Candidates != nil {
+		if err := json.Unmarshal([]byte(cand), &wrapped); err != nil || wrapped.Candidates == nil {
+			continue
+		}
+		if len(wrapped.Candidates) == 0 {
 			return wrapped.Candidates, nil
 		}
+		valid := make([]audit.CandidateFinding, 0, len(wrapped.Candidates))
+		for _, item := range wrapped.Candidates {
+			if isValidCandidate(item) {
+				valid = append(valid, item)
+			}
+		}
+		if len(valid) > 0 {
+			return valid, nil
+		}
+	}
+	// 第二轮兜底裸数组，但非空数组要求全部元素具备有效 file_path 及 title/vuln_class，杜绝空记录入库。
+	for _, cand := range candidates {
 		var direct []audit.CandidateFinding
-		if err := json.Unmarshal([]byte(cand), &direct); err == nil {
+		if err := json.Unmarshal([]byte(cand), &direct); err != nil {
+			continue
+		}
+		if len(direct) == 0 {
+			return direct, nil
+		}
+		allValid := true
+		for _, item := range direct {
+			if !isValidCandidate(item) {
+				allValid = false
+				break
+			}
+		}
+		if allValid {
 			return direct, nil
 		}
 	}
@@ -770,7 +870,9 @@ func parseVerifierVerdict(raw string) (audit.VerifierVerdict, error) {
 			lastErr = err
 			continue
 		}
-		if v.Verdict == "support" || v.Verdict == "reject" || v.Verdict == "insufficient" {
+		verdict := strings.ToLower(strings.TrimSpace(v.Verdict))
+		if verdict == "support" || verdict == "reject" || verdict == "insufficient" || len(v.Obligations) > 0 {
+			v.Verdict = verdict
 			return v, nil
 		}
 		lastErr = fmt.Errorf("app: invalid verifier verdict %q", v.Verdict)
@@ -781,8 +883,8 @@ func parseVerifierVerdict(raw string) (audit.VerifierVerdict, error) {
 	return audit.VerifierVerdict{}, errors.New("app: verifier response is not valid verdict JSON")
 }
 
-// extractJSONCandidates 从模型文本中依次提取整段 JSON、全部 fenced 代码块、以及末尾起各顶层 JSON 值，
-// 避免前后夹带自然语言说明或代码片段中的 `{label}` 干扰解析。
+// extractJSONCandidates 从模型文本中依次提取整段 JSON、逆序全部 fenced 代码块、以及逆序顶层 JSON 值，
+// 避免前后夹带自然语言说明、工具调用前示例或代码片段中的 `{label}` 抢占最终输出。
 func extractJSONCandidates(s string) []string {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -796,6 +898,7 @@ func extractJSONCandidates(s string) []string {
 		}
 	}
 	add(trimmed)
+	var fenced []string
 	rest := trimmed
 	for {
 		_, afterOpen, ok := strings.Cut(rest, "```")
@@ -813,17 +916,28 @@ func extractJSONCandidates(s string) []string {
 				block = block[nl+1:]
 			}
 		}
-		add(block)
+		fenced = append(fenced, block)
 	}
-	for i := 0; i < len(trimmed); i++ {
+	for i := len(fenced) - 1; i >= 0; i-- {
+		add(fenced[i])
+	}
+	var topLevel []string
+	for i := 0; i < len(trimmed); {
 		if trimmed[i] != '{' && trimmed[i] != '[' {
+			i++
 			continue
 		}
 		dec := json.NewDecoder(strings.NewReader(trimmed[i:]))
 		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == nil {
-			add(string(raw))
+		if err := dec.Decode(&raw); err == nil && dec.InputOffset() > 0 {
+			topLevel = append(topLevel, string(raw))
+			i += int(dec.InputOffset())
+			continue
 		}
+		i++
+	}
+	for i := len(topLevel) - 1; i >= 0; i-- {
+		add(topLevel[i])
 	}
 	return out
 }

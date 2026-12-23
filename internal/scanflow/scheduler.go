@@ -85,6 +85,11 @@ func (s *Scheduler) MaxConcurrency() int { return s.maxConcurrency }
 
 // RunWorkItems 按 A->B->C 与 risk_score DESC 并发执行任务下所有 queued 工作项。
 func (s *Scheduler) RunWorkItems(ctx context.Context, taskID string, exec WorkItemExecutor) error {
+	return s.RunWorkItemsByTiers(ctx, taskID, nil, exec)
+}
+
+// RunWorkItemsByTiers 仅执行指定档位（tiers 为空表示全档位）的 queued 工作项，支持 A 档优先流水线，防止低优档位耗尽预算饿死高危验证。
+func (s *Scheduler) RunWorkItemsByTiers(ctx context.Context, taskID string, tiers []string, exec WorkItemExecutor) error {
 	if exec == nil {
 		return errors.New("scanflow: executor is nil")
 	}
@@ -139,7 +144,7 @@ func (s *Scheduler) RunWorkItems(ctx context.Context, taskID string, exec WorkIt
 			<-s.sem
 			break
 		}
-		item, ok, err := s.claimNextQueued(runCtx, taskID)
+		item, ok, err := s.claimNextQueued(runCtx, taskID, tiers)
 		if err != nil {
 			<-s.sem
 			recordErr(err)
@@ -429,7 +434,7 @@ func (s *Scheduler) markTaskRunning(ctx context.Context, taskID string) error {
 	})
 }
 
-func (s *Scheduler) claimNextQueued(ctx context.Context, taskID string) (WorkItem, bool, error) {
+func (s *Scheduler) claimNextQueued(ctx context.Context, taskID string, tiers []string) (WorkItem, bool, error) {
 	var item WorkItem
 	found := false
 	now := time.Now().UTC().UnixMilli()
@@ -440,11 +445,18 @@ func (s *Scheduler) claimNextQueued(ctx context.Context, taskID string) (WorkIte
 			AND EXISTS (SELECT 1 FROM model_calls m WHERE m.session_id = work_items.session_id AND m.state IN ('sending','unknown'))`, now, taskID); err != nil {
 			return err
 		}
-		err := tx.QueryRowContext(ctx, `SELECT item_id, task_id, file_path, COALESCE(entry_symbol,''), tier, risk_score,
+		q := `SELECT item_id, task_id, file_path, COALESCE(entry_symbol,''), tier, risk_score,
 			state, COALESCE(brief_art_id,''), COALESCE(session_id,''), COALESCE(skip_reason,'')
-			FROM work_items WHERE task_id = ? AND state = 'queued' AND item_id NOT LIKE 'variant:%'
-			ORDER BY CASE tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, risk_score DESC, file_path, entry_symbol
-			LIMIT 1`, taskID).Scan(
+			FROM work_items WHERE task_id = ? AND state = 'queued' AND item_id NOT LIKE 'variant:%'`
+		args := []any{taskID}
+		if len(tiers) > 0 {
+			q += ` AND tier IN (` + strings.TrimSuffix(strings.Repeat("?,", len(tiers)), ",") + `)`
+			for _, tier := range tiers {
+				args = append(args, tier)
+			}
+		}
+		q += ` ORDER BY CASE tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, risk_score DESC, file_path, entry_symbol LIMIT 1`
+		err := tx.QueryRowContext(ctx, q, args...).Scan(
 			&item.ItemID, &item.TaskID, &item.FilePath, &item.EntrySymbol, &item.Tier,
 			&item.RiskScore, &item.State, &item.BriefArtID, &item.SessionID, &item.SkipReason,
 		)

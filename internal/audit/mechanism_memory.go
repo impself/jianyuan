@@ -107,12 +107,29 @@ func ExtractMechanismMemory(ctx context.Context, db *store.DB, dataDir, projectI
 
 // LoadActiveL4Memories 按 S4-04 要求仅读取本项目已人工批准为 active 的 L4 机制记忆原件（严禁注入未审批 candidate 或 stale）。
 func LoadActiveL4Memories(ctx context.Context, db *store.DB, projectID string, limit int) ([]string, error) {
+	return loadActiveKnowledgeSnippets(ctx, db, projectID, "L4", limit, 600)
+}
+
+// LoadActiveL3BusinessContext 读取本项目已人工批准为 active 的 L3 业务背景/规则原件，供阶段 0–3 自动融入业务上下文。
+func LoadActiveL3BusinessContext(ctx context.Context, db *store.DB, projectID string, limit int) (string, error) {
+	snippets, err := loadActiveKnowledgeSnippets(ctx, db, projectID, "L3", limit, 1200)
+	if err != nil || len(snippets) == 0 {
+		return "", err
+	}
+	joined := strings.Join(snippets, "\n\n---\n\n")
+	if runes := []rune(joined); len(runes) > 6000 {
+		joined = string(runes[:6000]) + "\n..."
+	}
+	return joined, nil
+}
+
+func loadActiveKnowledgeSnippets(ctx context.Context, db *store.DB, projectID, layer string, limit, maxPerItem int) ([]string, error) {
 	if limit <= 0 {
 		limit = 10
 	}
 	rows, err := db.ReadDB().QueryContext(ctx, `SELECT title, markdown_path FROM knowledge_entries
-		WHERE project_id = ? AND layer = 'L4' AND status = 'active'
-		ORDER BY updated_at DESC LIMIT ?`, projectID, limit)
+		WHERE project_id = ? AND layer = ? AND status = 'active'
+		ORDER BY updated_at DESC LIMIT ?`, projectID, layer, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -126,8 +143,10 @@ func LoadActiveL4Memories(ctx context.Context, db *store.DB, projectID string, l
 		entry := title
 		if raw, rErr := os.ReadFile(mdPath); rErr == nil {
 			snippet := strings.TrimSpace(string(raw))
-			if runes := []rune(snippet); len(runes) > 600 {
-				snippet = string(runes[:600]) + "..."
+			if maxPerItem > 0 {
+				if runes := []rune(snippet); len(runes) > maxPerItem {
+					snippet = string(runes[:maxPerItem]) + "..."
+				}
 			}
 			if snippet != "" {
 				entry = title + "\n" + snippet

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,42 +19,81 @@ import (
 	"yuanjian/internal/workspace"
 )
 
+const (
+	MaxVerifierSteps     = 8
+	MaxVerifierStaleRuns = 3
+)
+
+// VerifierAllowedTools 复用与 Hunter 相同的受控只读查证工具集，允许 Verifier 独立核查上游鉴权、调用链与业务规则。
+var VerifierAllowedTools = HunterAllowedTools
+
+// ProofObligation 表示拆解后的单条安全证明义务（由 Agent 找证据，由 Go 核验代码引用并确定性裁决）。
+type ProofObligation struct {
+	ID       string   `json:"id"`     // reachability | input_control | guard_absence | flaw_trigger | business_impact
+	Label    string   `json:"label"`  // 人类可读命题名称
+	Status   string   `json:"status"` // proven | disproven | unknown
+	CodeRefs []string `json:"code_refs,omitempty"`
+	Note     string   `json:"note,omitempty"`
+}
+
+// RequiredObligationTemplates 定义通用五项核心证明义务（单一事实源，供 Prompt 引导与 Go 裁决共用）。
+var RequiredObligationTemplates = []struct {
+	ID    string
+	Label string
+}{
+	{ID: "reachability", Label: "外部入口真实可达性"},
+	{ID: "input_control", Label: "关键输入或业务状态可控性"},
+	{ID: "guard_absence", Label: "上下游缺失有效鉴权或防护"},
+	{ID: "flaw_trigger", Label: "缺陷触发条件或逻辑违背成立"},
+	{ID: "business_impact", Label: "对业务造成具体可评估影响"},
+}
+
 // BlindReviewPackage 是落盘存证（finding_reviews.package_art_id）的严格中性盲复核材料包。
-// 绝不包含 Hunter 的 Reasoning、Confidence、Severity、ExploitIdea、历史处置或其他 Verifier 意见。
+// 绝不包含 Hunter 的 Reasoning、Confidence、Severity、ExploitIdea、AnalysisSteps、历史处置或其他 Verifier 意见。
 type BlindReviewPackage struct {
-	FindingID     string   `json:"finding_id"`
-	OccurrenceID  string   `json:"occurrence_id"`
-	RevisionID    string   `json:"revision_id"`
-	FilePath      string   `json:"file_path"`
-	FileHash      string   `json:"file_hash"`
-	StartLine     int      `json:"start_line"`
-	EndLine       int      `json:"end_line"`
-	SymbolRef     string   `json:"symbol_ref,omitempty"`
-	VulnClass     string   `json:"vuln_class"`
-	ClaimedPath   []string `json:"claimed_path,omitempty"`
-	Preconditions string   `json:"preconditions,omitempty"`
-	CodeSlice     string   `json:"code_slice"`
+	FindingID          string   `json:"finding_id"`
+	OccurrenceID       string   `json:"occurrence_id"`
+	RevisionID         string   `json:"revision_id"`
+	FilePath           string   `json:"file_path"`
+	FileHash           string   `json:"file_hash"`
+	StartLine          int      `json:"start_line"`
+	EndLine            int      `json:"end_line"`
+	SymbolRef          string   `json:"symbol_ref,omitempty"`
+	VulnClass          string   `json:"vuln_class"`
+	ClaimedPath        []string `json:"claimed_path,omitempty"`
+	Preconditions      string   `json:"preconditions,omitempty"`
+	BusinessContext    string   `json:"business_context,omitempty"`
+	StaticReachability string   `json:"static_reachability,omitempty"`
+	CodeSlice          string   `json:"code_slice"`
 }
 
 // VerifierVerdict 表示对抗盲复核模型返回的结构化证伪结论。
 type VerifierVerdict struct {
-	Verdict        string   `json:"verdict"` // support | reject | insufficient
-	SupportingRefs []string `json:"supporting_refs,omitempty"`
-	CounterEvid    []string `json:"counter_evidence,omitempty"`
-	MissingInfo    []string `json:"missing_info,omitempty"`
+	Verdict             string            `json:"verdict"` // support | reject | insufficient
+	SupportingRefs      []string          `json:"supporting_refs,omitempty"`
+	CounterEvid         []string          `json:"counter_evidence,omitempty"`
+	MissingInfo         []string          `json:"missing_info,omitempty"`
+	Obligations         []ProofObligation `json:"obligations,omitempty"`
+	ReachabilityCheck   string            `json:"reachability_check,omitempty"`
+	BusinessImpactCheck string            `json:"business_impact_check,omitempty"`
+	AnalysisProcess     string            `json:"analysis_process,omitempty"`
 }
 
 // VerifierFunc 执行独立对抗盲复核并返回结论与实际模型名。
 type VerifierFunc func(ctx context.Context, pkg BlindReviewPackage, round int, sessionID string) (VerifierVerdict, string, error)
 
+// VerifierToolFunc 执行带受控只读查证工具的独立对抗盲复核。
+type VerifierToolFunc func(ctx context.Context, pkg BlindReviewPackage, round int, sessionID string, callTool HunterToolExec) (VerifierVerdict, string, error)
+
 // BlindReviewRequest 配置一次对抗独立盲复核流程。
 type BlindReviewRequest struct {
-	OccurrenceID  string
-	DataDir       string
-	HunterModel   string
-	VerifierModel string
-	MaxRounds     int // 默认 1；高危或分歧时最多 2
-	RunVerifier   VerifierFunc
+	OccurrenceID         string
+	DataDir              string
+	HunterModel          string
+	VerifierModel        string
+	MaxRounds            int // 默认 1；高危或分歧时最多 2
+	RunVerifier          VerifierFunc
+	RunVerifierWithTools VerifierToolFunc
 }
 
 // BlindReviewOutcome 返回全部轮次复核记录 ID、最终证据等级与是否待人工裁决。
@@ -69,15 +110,15 @@ type BlindReviewOutcome struct {
 // BuildBlindPackage 构造并持久化严格中性的 BlindReviewPackage 原件（零 Hunter 倾向推理）。
 func BuildBlindPackage(ctx context.Context, db *store.DB, occurrenceID string) (BlindReviewPackage, string, string, string, error) {
 	var (
-		findingID, revID, projectID, filePath, fileHash, vulnClass, detailArtID, severity string
-		startLine, endLine                                                                int
-		symRef                                                                            sql.NullString
+		findingID, taskID, revID, projectID, filePath, fileHash, vulnClass, detailArtID, severity string
+		startLine, endLine                                                                        int
+		symRef                                                                                    sql.NullString
 	)
-	err := db.ReadDB().QueryRowContext(ctx, `SELECT o.finding_id, o.revision_id, f.project_id, o.file_path, o.file_hash,
+	err := db.ReadDB().QueryRowContext(ctx, `SELECT o.finding_id, o.task_id, o.revision_id, f.project_id, o.file_path, o.file_hash,
 		o.start_line, o.end_line, o.symbol_ref, f.vuln_class, o.detail_art_id, o.severity
 		FROM finding_occurrences o JOIN findings f ON f.finding_id = o.finding_id
 		WHERE o.occurrence_id = ?`, occurrenceID).Scan(
-		&findingID, &revID, &projectID, &filePath, &fileHash, &startLine, &endLine, &symRef, &vulnClass, &detailArtID, &severity,
+		&findingID, &taskID, &revID, &projectID, &filePath, &fileHash, &startLine, &endLine, &symRef, &vulnClass, &detailArtID, &severity,
 	)
 	if err != nil {
 		return BlindReviewPackage{}, "", "", "", err
@@ -102,21 +143,25 @@ func BuildBlindPackage(ctx context.Context, db *store.DB, occurrenceID string) (
 	if err != nil {
 		return BlindReviewPackage{}, "", "", "", err
 	}
-	// 上下各扩 5 行中性上下文供 Verifier 自行寻找边界校验/鉴权反证。
-	sliceText := sliceLines(string(data), max(startLine-5, 1), endLine+5)
+	// 上下各扩 15 行中性上下文，并结合只读工具支持 Verifier 跨函数排查鉴权/边界反证。
+	sliceText := sliceLines(string(data), max(startLine-15, 1), endLine+15)
+	bizDoc := loadNeutralTaskBusinessDoc(ctx, db, taskID, projectID)
+	staticReach := loadStaticReachabilityHint(ctx, db, revID, filePath, symRef.String)
 	pkg := BlindReviewPackage{
-		FindingID:     findingID,
-		OccurrenceID:  occurrenceID,
-		RevisionID:    revID,
-		FilePath:      filePath,
-		FileHash:      fileHash,
-		StartLine:     startLine,
-		EndLine:       endLine,
-		SymbolRef:     symRef.String,
-		VulnClass:     vulnClass,
-		ClaimedPath:   det.Trace,
-		Preconditions: det.Preconditions,
-		CodeSlice:     sliceText,
+		FindingID:          findingID,
+		OccurrenceID:       occurrenceID,
+		RevisionID:         revID,
+		FilePath:           filePath,
+		FileHash:           fileHash,
+		StartLine:          startLine,
+		EndLine:            endLine,
+		SymbolRef:          symRef.String,
+		VulnClass:          vulnClass,
+		ClaimedPath:        det.Trace,
+		Preconditions:      det.Preconditions,
+		BusinessContext:    bizDoc,
+		StaticReachability: staticReach,
+		CodeSlice:          sliceText,
 	}
 	pkgRaw, err := json.Marshal(pkg)
 	if err != nil {
@@ -131,34 +176,47 @@ func BuildBlindPackage(ctx context.Context, db *store.DB, occurrenceID string) (
 
 // BlindReviewRoundDetail 是供前端 BlindReviewDrawer 展示的真实复核轮次记录。
 type BlindReviewRoundDetail struct {
-	Round           int      `json:"round"`
-	ModelName       string   `json:"model_name"`
-	IsHeterogeneous bool     `json:"is_heterogeneous"`
-	Verdict         string   `json:"verdict"`
-	SupportingRefs  []string `json:"supporting_refs"`
-	CounterEvidence []string `json:"counter_evidence"`
-	MissingInfo     []string `json:"missing_info"`
+	Round               int               `json:"round"`
+	ModelName           string            `json:"model_name"`
+	IsHeterogeneous     bool              `json:"is_heterogeneous"`
+	Verdict             string            `json:"verdict"`
+	SupportingRefs      []string          `json:"supporting_refs"`
+	CounterEvidence     []string          `json:"counter_evidence"`
+	MissingInfo         []string          `json:"missing_info"`
+	Obligations         []ProofObligation `json:"obligations"`
+	ReachabilityCheck   string            `json:"reachability_check,omitempty"`
+	BusinessImpactCheck string            `json:"business_impact_check,omitempty"`
+	AnalysisProcess     string            `json:"analysis_process,omitempty"`
 }
 
-// BlindReviewDetail 汇聚真实源码切片、Hunter 中性陈述、多轮盲复核原件与容器补丁判据日志。
+// BlindReviewDetail 汇聚真实源码切片、业务背景、可达性、业务影响、Hunter 分析过程、多轮盲复核原件与容器补丁判据日志。
 type BlindReviewDetail struct {
-	OccurrenceID   string                   `json:"occurrence_id"`
-	Title          string                   `json:"title"`
-	VulnClass      string                   `json:"vuln_class"`
-	FilePath       string                   `json:"file_path"`
-	StartLine      int                      `json:"start_line"`
-	EndLine        int                      `json:"end_line"`
-	EvidenceLevel  string                   `json:"evidence_level"`
-	Disposition    string                   `json:"disposition"`
-	Validity       string                   `json:"validity"`
-	ChangeKind     string                   `json:"change_kind"`
-	HunterClaim    string                   `json:"hunter_claim"`
-	CodeSlice      string                   `json:"code_slice"`
-	Reviews        []BlindReviewRoundDetail `json:"reviews"`
-	PatchProofLogs []string                 `json:"patch_proof_logs"`
+	OccurrenceID    string                   `json:"occurrence_id"`
+	Title           string                   `json:"title"`
+	VulnClass       string                   `json:"vuln_class"`
+	FilePath        string                   `json:"file_path"`
+	StartLine       int                      `json:"start_line"`
+	EndLine         int                      `json:"end_line"`
+	EvidenceLevel   string                   `json:"evidence_level"`
+	Disposition     string                   `json:"disposition"`
+	Validity        string                   `json:"validity"`
+	ChangeKind      string                   `json:"change_kind"`
+	HunterClaim     string                   `json:"hunter_claim"`
+	BusinessContext string                   `json:"business_context,omitempty"`
+	Reachability    string                   `json:"reachability,omitempty"`
+	BusinessImpact  string                   `json:"business_impact,omitempty"`
+	Preconditions   string                   `json:"preconditions,omitempty"`
+	SourceExpr      string                   `json:"source_expr,omitempty"`
+	SinkExpr        string                   `json:"sink_expr,omitempty"`
+	Trace           []string                 `json:"trace"`
+	AnalysisSteps   []string                 `json:"analysis_steps"`
+	Reasoning       string                   `json:"reasoning,omitempty"`
+	CodeSlice       string                   `json:"code_slice"`
+	Reviews         []BlindReviewRoundDetail `json:"reviews"`
+	PatchProofLogs  []string                 `json:"patch_proof_logs"`
 }
 
-// GetBlindReviewDetail 读取真实源码、复核记录与容器日志，杜绝前端渲染空材料。
+// GetBlindReviewDetail 读取真实源码、业务与可达分析、复核记录与容器日志，杜绝前端渲染空材料。
 func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurrenceID string) (*BlindReviewDetail, error) {
 	var (
 		ownerID, title, vulnClass, filePath, fileHash, disp, validity, changeKind, evLevel, detailArtID string
@@ -180,18 +238,32 @@ func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurren
 		OccurrenceID: occurrenceID, Title: title, VulnClass: vulnClass,
 		FilePath: filePath, StartLine: startLine, EndLine: endLine,
 		EvidenceLevel: evLevel, Disposition: disp, Validity: validity, ChangeKind: changeKind,
+		Trace: []string{}, AnalysisSteps: []string{},
 		Reviews: []BlindReviewRoundDetail{}, PatchProofLogs: []string{},
 	}
 	if rawDet, _, dErr := db.ReadArtifact(ctx, detailArtID); dErr == nil {
 		var det occurrenceDetail
 		if json.Unmarshal(rawDet, &det) == nil {
 			detail.HunterClaim = fmt.Sprintf("%s (%s:%d-%d) %s", det.VulnClass, det.FilePath, det.StartLine, det.EndLine, det.Preconditions)
+			detail.BusinessContext = det.BusinessContext
+			detail.Reachability = det.Reachability
+			detail.BusinessImpact = det.BusinessImpact
+			detail.Preconditions = det.Preconditions
+			detail.SourceExpr = det.SourceExpr
+			detail.SinkExpr = det.SinkExpr
+			if det.Trace != nil {
+				detail.Trace = det.Trace
+			}
+			if det.AnalysisSteps != nil {
+				detail.AnalysisSteps = det.AnalysisSteps
+			}
+			detail.Reasoning = det.Reasoning
 		}
 	}
 	if project, pErr := db.GetProject(ctx, projectID); pErr == nil {
 		if scope, sErr := workspace.ScopeOf(project); sErr == nil {
 			if data, rErr := workspace.ReadAllowedFile(scope.WithRevisionFiles(map[string]string{filePath: fileHash}), filePath, 2<<20); rErr == nil {
-				detail.CodeSlice = sliceLines(string(data), max(startLine-5, 1), endLine+5)
+				detail.CodeSlice = sliceLines(string(data), max(startLine-15, 1), endLine+15)
 			}
 		}
 	}
@@ -210,6 +282,7 @@ func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurren
 		}
 		rv.IsHeterogeneous = hetero != 0
 		rv.SupportingRefs, rv.CounterEvidence, rv.MissingInfo = []string{}, []string{}, []string{}
+		rv.Obligations = []ProofObligation{}
 		if evRaw, _, eErr := db.ReadArtifact(ctx, evArtID); eErr == nil {
 			var parsed VerifierVerdict
 			if json.Unmarshal(evRaw, &parsed) == nil {
@@ -222,6 +295,12 @@ func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurren
 				if parsed.MissingInfo != nil {
 					rv.MissingInfo = parsed.MissingInfo
 				}
+				if parsed.Obligations != nil {
+					rv.Obligations = parsed.Obligations
+				}
+				rv.ReachabilityCheck = parsed.ReachabilityCheck
+				rv.BusinessImpactCheck = parsed.BusinessImpactCheck
+				rv.AnalysisProcess = parsed.AnalysisProcess
 			}
 		}
 		detail.Reviews = append(detail.Reviews, rv)
@@ -262,7 +341,7 @@ func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurren
 // RunBlindReview 执行阶段 3 对抗独立盲复核：每轮全新 verifier 会话、不可覆盖写入 finding_reviews；
 // 中断续跑时会复用已有轮次与原 package_art_id，仅补跑缺失轮次；两轮分歧保持 pending 待人工裁决。
 func RunBlindReview(ctx context.Context, db *store.DB, req BlindReviewRequest) (*BlindReviewOutcome, error) {
-	if req.RunVerifier == nil {
+	if req.RunVerifier == nil && req.RunVerifierWithTools == nil {
 		return nil, errors.New("audit: verifier runner is nil")
 	}
 	maxRounds := req.MaxRounds
@@ -350,6 +429,29 @@ func RunBlindReview(ctx context.Context, db *store.DB, req BlindReviewRequest) (
 		maxRounds = 2
 	}
 
+	// 预先加载当前 revision 的范围与文件清单，用于 Verifier 只读工具护栏与证明义务代码引用核验。
+	var (
+		lockedScope workspace.Scope
+		manifest    []workspace.FileManifest
+		manifestMap map[string]string
+		hasScope    bool
+	)
+	if proj, pErr := db.GetProject(ctx, projectID); pErr == nil {
+		if sc, sErr := workspace.ScopeOf(proj); sErr == nil {
+			if rev, rErr := db.GetRevision(ctx, pkg.RevisionID); rErr == nil {
+				if mf, mErr := workspace.ReadManifest(ctx, db, rev); mErr == nil {
+					manifest = mf
+					manifestMap = make(map[string]string, len(mf))
+					for _, f := range mf {
+						manifestMap[f.Path] = f.SHA256
+					}
+					lockedScope = sc.WithRevisionFiles(manifestMap)
+					hasScope = true
+				}
+			}
+		}
+	}
+
 	outcome := &BlindReviewOutcome{
 		OccurrenceID:  req.OccurrenceID,
 		EvidenceLevel: curLevel,
@@ -385,11 +487,29 @@ func RunBlindReview(ctx context.Context, db *store.DB, req BlindReviewRequest) (
 			return nil, err
 		}
 
-		v, modelName, err := req.RunVerifier(ctx, pkg, round, sessID)
+		var (
+			v         VerifierVerdict
+			modelName string
+		)
+		if req.RunVerifierWithTools != nil {
+			var callTool HunterToolExec
+			if hasScope {
+				vGuard := newReadOnlyToolGuard(db, lockedScope, pkg.RevisionID, manifest, pkg.BusinessContext, MaxVerifierSteps, MaxVerifierStaleRuns)
+				callTool = vGuard.call
+			} else {
+				callTool = func(context.Context, string, json.RawMessage) (string, error) {
+					return "", errors.New("audit: verifier workspace scope unavailable")
+				}
+			}
+			v, modelName, err = req.RunVerifierWithTools(ctx, pkg, round, sessID, callTool)
+		} else {
+			v, modelName, err = req.RunVerifier(ctx, pkg, round, sessID)
+		}
 		if err != nil {
 			return nil, err
 		}
-		verdict := normalizeVerdict(v.Verdict)
+		verdict := reconcileVerifierVerdict(&v, lockedScope, manifestMap, hasScope)
+		v.Verdict = verdict
 		if modelName == "" {
 			modelName = req.VerifierModel
 		}
@@ -573,4 +693,212 @@ func normalizeVerdict(raw string) string {
 	default:
 		return "insufficient"
 	}
+}
+
+func normalizeObligationStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "proven", "disproven", "unknown":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "unknown"
+	}
+}
+
+// reconcileVerifierVerdict 对证明义务执行代码引用核验并由 Go 确定性裁决最终 verdict：
+// 1) 当模型未返回 obligations（如兼容旧桩/极简模型）时保留 normalizeVerdict；
+// 2) 当返回 obligations 时，逐条校验 code_refs（伪造文件/越界行号的 proven 命题自动降级为 unknown）；
+// 3) 任一命题 disproven -> reject；全部必检命题 proven -> support；否则 -> insufficient 并汇总缺项。
+func reconcileVerifierVerdict(v *VerifierVerdict, scope workspace.Scope, manifestMap map[string]string, hasScope bool) string {
+	if len(v.Obligations) == 0 {
+		return normalizeVerdict(v.Verdict)
+	}
+	byID := make(map[string]ProofObligation, len(v.Obligations))
+	order := make([]string, 0, len(v.Obligations)+len(RequiredObligationTemplates))
+	lineCounts := map[string]int{}
+
+	for _, ob := range v.Obligations {
+		id := strings.ToLower(strings.TrimSpace(ob.ID))
+		if id == "" {
+			continue
+		}
+		ob.ID = id
+		ob.Status = normalizeObligationStatus(ob.Status)
+		if ob.Label == "" {
+			ob.Label = obligationLabel(id)
+		}
+		// 核验每一条附带的代码引用，防止 Verifier 编造行号通过 proven 命题。
+		if hasScope && len(ob.CodeRefs) > 0 {
+			var validRefs, invalidRefs []string
+			for _, ref := range ob.CodeRefs {
+				if verifyCodeRef(scope, manifestMap, lineCounts, ref) {
+					validRefs = append(validRefs, ref)
+				} else {
+					invalidRefs = append(invalidRefs, ref)
+				}
+			}
+			if len(invalidRefs) > 0 {
+				v.MissingInfo = appendUnique(v.MissingInfo, fmt.Sprintf("证明义务[%s]包含无效代码引用: %s", ob.Label, strings.Join(invalidRefs, ", ")))
+				if ob.Status == "proven" && len(validRefs) == 0 {
+					ob.Status = "unknown"
+					ob.Note = strings.TrimSpace(ob.Note + "（Go核验：引用代码不存在或越界，已降级为 unknown）")
+				}
+			}
+			ob.CodeRefs = validRefs
+		}
+		if _, exists := byID[id]; !exists {
+			order = append(order, id)
+		}
+		byID[id] = ob
+	}
+	// 补齐缺失的必检核心证明义务（默认 unknown），避免模型漏审可达性或业务影响就草率 support。
+	for _, tmpl := range RequiredObligationTemplates {
+		if _, ok := byID[tmpl.ID]; !ok {
+			byID[tmpl.ID] = ProofObligation{
+				ID:     tmpl.ID,
+				Label:  tmpl.Label,
+				Status: "unknown",
+				Note:   "复核未覆盖该必检命题",
+			}
+			order = append(order, tmpl.ID)
+		}
+	}
+
+	normalized := make([]ProofObligation, 0, len(order))
+	hasDisproven := false
+	hasUnknown := false
+	for _, id := range order {
+		ob := byID[id]
+		normalized = append(normalized, ob)
+		switch ob.Status {
+		case "disproven":
+			hasDisproven = true
+			desc := ob.Label
+			if ob.Note != "" {
+				desc += "：" + ob.Note
+			}
+			if len(ob.CodeRefs) > 0 {
+				desc += " (" + strings.Join(ob.CodeRefs, ", ") + ")"
+			}
+			v.CounterEvid = appendUnique(v.CounterEvid, desc)
+		case "proven":
+			for _, ref := range ob.CodeRefs {
+				v.SupportingRefs = appendUnique(v.SupportingRefs, ref)
+			}
+		default:
+			hasUnknown = true
+			desc := ob.Label + "尚未证明"
+			if ob.Note != "" {
+				desc += "：" + ob.Note
+			}
+			v.MissingInfo = appendUnique(v.MissingInfo, desc)
+		}
+	}
+	v.Obligations = normalized
+	if hasDisproven {
+		return "reject"
+	}
+	if hasUnknown {
+		return "insufficient"
+	}
+	return "support"
+}
+
+func obligationLabel(id string) string {
+	for _, tmpl := range RequiredObligationTemplates {
+		if tmpl.ID == id {
+			return tmpl.Label
+		}
+	}
+	return id
+}
+
+func appendUnique(list []string, item string) []string {
+	item = strings.TrimSpace(item)
+	if item == "" || slices.Contains(list, item) {
+		return list
+	}
+	return append(list, item)
+}
+
+// verifyCodeRef 核验形如 "path/to/file.py:12" 或 "path/to/file.py:12-20" 的代码引用是否在当前 revision 清单和合法行范围内。
+func verifyCodeRef(scope workspace.Scope, manifestMap map[string]string, lineCounts map[string]int, ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return false
+	}
+	// 允许末尾附带简短说明，如 "app.py:12 (recv)"，仅截取首段空白前的路径:行号。
+	if sp := strings.IndexAny(s, " \t("); sp > 0 {
+		s = s[:sp]
+	}
+	colon := strings.LastIndex(s, ":")
+	if colon <= 0 {
+		rel := normPath(s)
+		_, ok := manifestMap[rel]
+		return ok
+	}
+	rel := normPath(s[:colon])
+	if _, ok := manifestMap[rel]; !ok {
+		return false
+	}
+	linePart := strings.TrimSpace(s[colon+1:])
+	startStr, endStr, hasRange := strings.Cut(linePart, "-")
+	startLine, err := strconv.Atoi(strings.TrimSpace(startStr))
+	if err != nil || startLine < 1 {
+		return false
+	}
+	endLine := startLine
+	if hasRange {
+		e, err := strconv.Atoi(strings.TrimSpace(endStr))
+		if err != nil || e < startLine {
+			return false
+		}
+		endLine = e
+	}
+	total, cached := lineCounts[rel]
+	if !cached {
+		data, rErr := workspace.ReadAllowedFile(scope, rel, 2<<20)
+		if rErr != nil {
+			return false
+		}
+		total = len(strings.Split(string(data), "\n"))
+		lineCounts[rel] = total
+	}
+	return endLine <= total
+}
+
+func loadNeutralTaskBusinessDoc(ctx context.Context, db *store.DB, taskID, projectID string) string {
+	var cfgRaw string
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err == nil && strings.TrimSpace(cfgRaw) != "" {
+		var cfg struct {
+			BusinessDocArtID string `json:"business_doc_art_id"`
+		}
+		if json.Unmarshal([]byte(cfgRaw), &cfg) == nil && cfg.BusinessDocArtID != "" {
+			if raw, _, rErr := db.ReadArtifact(ctx, cfg.BusinessDocArtID); rErr == nil {
+				return strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	l3, _ := LoadActiveL3BusinessContext(ctx, db, projectID, 6)
+	return strings.TrimSpace(l3)
+}
+
+func loadStaticReachabilityHint(ctx context.Context, db *store.DB, revisionID, filePath, symRef string) string {
+	if strings.TrimSpace(symRef) != "" {
+		var reach string
+		var attackerReach, entryDist int
+		if err := db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(reachability,''), attacker_reachable, entry_distance
+			FROM symbols WHERE revision_id = ? AND path = ? AND symbol_ref = ? LIMIT 1`,
+			revisionID, normPath(filePath), symRef).Scan(&reach, &attackerReach, &entryDist); err == nil {
+			if reach == "entry" || entryDist == 0 {
+				return fmt.Sprintf("静态入口点(reachability=%s, entry_distance=%d)；仍需核查路由/鉴权/调用前置条件", reach, entryDist)
+			}
+			if attackerReach != 0 {
+				return fmt.Sprintf("静态攻击者可达(reachability=%s, entry_distance=%d)；请沿调用链核查鉴权与边界条件", reach, entryDist)
+			}
+			if reach != "" {
+				return fmt.Sprintf("静态可达性=%s(entry_distance=%d)（注：静态调用图对动态派发/反射/函数指针存在能力边界，请结合源码工具实证）", reach, entryDist)
+			}
+		}
+	}
+	return "静态可达性未知（请使用 get_callers / read_code_slice 独立核实入口与调用链）"
 }

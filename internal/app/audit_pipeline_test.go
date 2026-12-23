@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -411,6 +413,26 @@ func TestParseModelJSONWithSurroundingProse(t *testing.T) {
 	if _, err := parseVerifierVerdict("no verdict"); err == nil {
 		t.Fatalf("expected invalid verifier text rejected")
 	}
+
+	// 回归：前缀混杂无关对象数组或示例块时，不得将其误收为空漏洞或抢占末尾真实结果。
+	noisyHunter := "Notes: [{\"k\":1},{\"k\":2},{\"k\":3},{\"k\":4}]\n" +
+		"```json\n{\"candidates\":[{\"title\":\"example\",\"vuln_class\":\"xss\",\"file_path\":\"old.py\",\"start_line\":1,\"end_line\":1}]}\n```\n" +
+		"Final:\n```json\n{\"candidates\":[{\"title\":\"OS command injection\",\"vuln_class\":\"command_injection\",\"file_path\":\"module_01.c\",\"start_line\":54,\"end_line\":54}]}\n```"
+	got, err := parseHunterCandidates(noisyHunter)
+	if err != nil || len(got) != 1 || got[0].FilePath != "module_01.c" {
+		t.Fatalf("expected final valid candidate from module_01.c, got %+v err=%v", got, err)
+	}
+	if _, err := parseHunterCandidates("[{" + `"foo":1},{"foo":2}]`); err == nil {
+		t.Fatalf("expected non-candidate object array rejected")
+	}
+	if empty, err := parseHunterCandidates(`{"candidates":[]}`); err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty candidates accepted, got %+v err=%v", empty, err)
+	}
+	noisyVerifier := "Example {\"verdict\":\"reject\"} -> final decision: {\"verdict\":\"support\",\"supporting_refs\":[\"module_01.c:54\"]}"
+	gotV, err := parseVerifierVerdict(noisyVerifier)
+	if err != nil || gotV.Verdict != "support" {
+		t.Fatalf("expected trailing support verdict, got %+v err=%v", gotV, err)
+	}
 }
 
 func TestAuditClosePausesRunningTaskAndStage4CoversE3(t *testing.T) {
@@ -528,6 +550,177 @@ func TestAuditClosePausesRunningTaskAndStage4CoversE3(t *testing.T) {
 	}
 	if ck != "unchecked" || val != "needs_recheck" {
 		t.Fatalf("expected RefreshRevision to mark changed occurrence unchecked/needs_recheck, got %s/%s", ck, val)
+	}
+}
+
+// TestTierAPriorityPipelineAndVerifierToolUse 验证：
+// 1) A 档高危狩猎完成后立即执行阶段 3 盲复核（严格早于 B 档低风险文件狩猎），防止低优档位耗尽预算饿死高危验证；
+// 2) Verifier 在真实 pi-runner 中可调用只读工具（read_code_slice）并输出 5 项证明义务，由 Go 确定性裁决晋升 E2。
+func TestTierAPriorityPipelineAndVerifierToolUse(t *testing.T) {
+	ctx := t.Context()
+	nodePath, runnerPath := locateRunnerForTest(t)
+	dataDir := t.TempDir()
+	rootDir := t.TempDir()
+	// A 档文件：外部入口 + 未净化污点（subprocess shell=True）。
+	tierAPy := `import subprocess
+from flask import request
+
+def handle_exec():
+    cmd = request.args.get("cmd")
+    return subprocess.run(cmd, shell=True)
+`
+	// B 档文件：无未净化污点，仅普通入口函数（AttackerReachable -> B 档）。
+	tierBPy := `from flask import request
+
+def health():
+    return request.args.get("ok") or "ok"
+`
+	if err := os.WriteFile(filepath.Join(rootDir, "tier_a.py"), []byte(tierAPy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "tier_b.py"), []byte(tierBPy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	vault, err := secrets.OpenVault(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("mock", "sk-test-local-only"); err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := modelproxy.New(db, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close(ctx) })
+
+	var (
+		orderMu            sync.Mutex
+		events             []string
+		verifierSawTools   atomic.Bool
+		verifierDidToolReq atomic.Bool
+	)
+	record := func(ev string) {
+		orderMu.Lock()
+		events = append(events, ev)
+		orderMu.Unlock()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		system := ""
+		if len(body.Messages) > 0 {
+			system = fmt.Sprint(body.Messages[0].Content)
+		}
+		fullMsg := fmt.Sprint(body.Messages)
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		if strings.Contains(system, "blind security verifier") {
+			for _, tl := range body.Tools {
+				if tl.Function.Name == "read_code_slice" {
+					verifierSawTools.Store(true)
+				}
+			}
+			// 第一步先调用一次 read_code_slice 核实源码，收到 tool 结果后再输出完整证明义务 JSON。
+			hasToolResult := false
+			for _, m := range body.Messages {
+				if m.Role == "tool" {
+					hasToolResult = true
+				}
+			}
+			if !hasToolResult {
+				verifierDidToolReq.Store(true)
+				record("verify_tier_a")
+				argsJSON, _ := json.Marshal(`{"path":"tier_a.py","start_line":1,"end_line":6}`)
+				fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_v1\",\"type\":\"function\",\"function\":{\"name\":\"read_code_slice\",\"arguments\":%s}}]},\"finish_reason\":null}]}\n\n", argsJSON)
+				fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			reply := `{"verdict":"support","obligations":[{"id":"reachability","label":"外部入口真实可达性","status":"proven","code_refs":["tier_a.py:4"],"note":"Flask入口"},{"id":"input_control","label":"关键输入或业务状态可控性","status":"proven","code_refs":["tier_a.py:5"],"note":"query参数直传"},{"id":"guard_absence","label":"上下游缺失有效鉴权或防护","status":"proven","code_refs":["tier_a.py:4-6"],"note":"无校验"},{"id":"flaw_trigger","label":"缺陷触发条件或逻辑违背成立","status":"proven","code_refs":["tier_a.py:6"],"note":"shell=True"},{"id":"business_impact","label":"对业务造成具体可评估影响","status":"proven","code_refs":["tier_a.py:6"],"note":"远程命令执行"}],"reachability_check":"经 handle_exec 外部可达","business_impact_check":"任意系统命令执行","analysis_process":"已用 read_code_slice 核查 tier_a.py:1-6 确认无净化"}`
+			quoted, _ := json.Marshal(reply)
+			fmt.Fprintf(w, "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%s},\"finish_reason\":null}]}\n\n", quoted)
+			fmt.Fprint(w, "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+
+		reply := `{"candidates":[]}`
+		if strings.Contains(system, "Hunter") {
+			switch {
+			case strings.Contains(fullMsg, "Audit file tier_a.py"):
+				record("hunt_tier_a")
+				reply = `{"candidates":[{"title":"Remote command execution","vuln_class":"cmd_injection","file_path":"tier_a.py","start_line":5,"end_line":6,"symbol_ref":"tier_a.py::handle_exec","reachability":"经 handle_exec 入口可达","business_impact":"远程执行任意命令","analysis_steps":["读取 handle_exec","确认 shell=True 无过滤"],"severity":"medium"}]}`
+			case strings.Contains(fullMsg, "Audit file tier_b.py"):
+				record("hunt_tier_b")
+			}
+		}
+		quoted, _ := json.Marshal(reply)
+		fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%s},\"finish_reason\":null}]}\n\n", quoted)
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	proj := &store.Project{RootPath: rootDir, Name: "tier-a-first", AllowedPaths: []string{"."}, DeniedPaths: []string{".git"}}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateProject(ctx, tx, proj) }); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := workspace.CreateRevision(ctx, db, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := scanflow.New(db, proxy, 2)
+	auditSvc := NewAuditService(db, nil, AuditRuntime{
+		Scheduler: sched, Proxy: proxy, Vault: vault,
+		DataDir: dataDir, NodePath: nodePath, RunnerPath: runnerPath,
+	})
+	t.Cleanup(auditSvc.Close)
+	model := ModelConfig{Provider: "mock", BaseURL: srv.URL, Model: "mock-m", API: piworker.APIOpenAI}
+
+	st, err := auditSvc.StartFullAudit(ctx, AuditPipelineRequest{
+		Plan:  audit.AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: audit.SceneFull},
+		Model: model,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitAuditDone(t, db, st.TaskID, 60*time.Second)
+	if done.State != "completed" {
+		t.Fatalf("expected completed task, got %+v", done)
+	}
+	if !verifierSawTools.Load() || !verifierDidToolReq.Load() {
+		t.Fatalf("expected verifier to receive and call read_code_slice tool, saw=%v called=%v", verifierSawTools.Load(), verifierDidToolReq.Load())
+	}
+	orderMu.Lock()
+	gotEvents := slices.Clone(events)
+	orderMu.Unlock()
+	idxHuntA := slices.Index(gotEvents, "hunt_tier_a")
+	idxVerifyA := slices.Index(gotEvents, "verify_tier_a")
+	idxHuntB := slices.Index(gotEvents, "hunt_tier_b")
+	if idxHuntA < 0 || idxVerifyA < 0 || idxHuntB < 0 || !(idxHuntA < idxVerifyA && idxVerifyA < idxHuntB) {
+		t.Fatalf("expected Tier A hunt -> Tier A blind review -> Tier B hunt order, got events=%v", gotEvents)
+	}
+	var level string
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT evidence_level FROM finding_occurrences WHERE task_id = ? LIMIT 1`, st.TaskID).Scan(&level); err != nil || level != "E2" {
+		t.Fatalf("expected Tier A finding promoted to E2 after obligations check, got %q err=%v", level, err)
 	}
 }
 

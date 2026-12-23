@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -40,21 +41,25 @@ var HunterAllowedTools = []string{
 
 // CandidateFinding 是 Hunter 上报的结构化候选漏洞（严禁模型自填 evidence_level）。
 type CandidateFinding struct {
-	Title         string   `json:"title"`
-	VulnClass     string   `json:"vuln_class"`
-	CWEID         string   `json:"cwe_id,omitempty"`
-	FilePath      string   `json:"file_path"`
-	StartLine     int      `json:"start_line"`
-	EndLine       int      `json:"end_line"`
-	SymbolRef     string   `json:"symbol_ref,omitempty"`
-	SourceExpr    string   `json:"source_expr,omitempty"`
-	SinkExpr      string   `json:"sink_expr,omitempty"`
-	Trace         []string `json:"trace,omitempty"`
-	Preconditions string   `json:"preconditions,omitempty"`
-	ExploitIdea   string   `json:"exploit_idea,omitempty"`
-	Reasoning     string   `json:"reasoning,omitempty"`
-	Severity      string   `json:"severity,omitempty"`
-	Confidence    float64  `json:"confidence,omitempty"`
+	Title           string   `json:"title"`
+	VulnClass       string   `json:"vuln_class"`
+	CWEID           string   `json:"cwe_id,omitempty"`
+	FilePath        string   `json:"file_path"`
+	StartLine       int      `json:"start_line"`
+	EndLine         int      `json:"end_line"`
+	SymbolRef       string   `json:"symbol_ref,omitempty"`
+	SourceExpr      string   `json:"source_expr,omitempty"`
+	SinkExpr        string   `json:"sink_expr,omitempty"`
+	Trace           []string `json:"trace,omitempty"`
+	BusinessContext string   `json:"business_context,omitempty"`
+	Reachability    string   `json:"reachability,omitempty"`
+	BusinessImpact  string   `json:"business_impact,omitempty"`
+	AnalysisSteps   []string `json:"analysis_steps,omitempty"`
+	Preconditions   string   `json:"preconditions,omitempty"`
+	ExploitIdea     string   `json:"exploit_idea,omitempty"`
+	Reasoning       string   `json:"reasoning,omitempty"`
+	Severity        string   `json:"severity,omitempty"`
+	Confidence      float64  `json:"confidence,omitempty"`
 }
 
 // HunterToolExec 允许模型代理回调受控只读工具，并受 15 步/4 步空转护栏约束。
@@ -158,12 +163,7 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		return nil, err
 	}
 
-	guard := &hunterToolGuard{
-		db: db, scope: scope.WithRevisionFiles(manifestMap),
-		revisionID: revisionID, manifest: manifest, businessDoc: brief.BusinessDoc,
-		seenEvidence: map[string]bool{},
-		maxSteps:     MaxHunterSteps, maxStale: MaxHunterStaleRuns,
-	}
+	guard := newReadOnlyToolGuard(db, scope.WithRevisionFiles(manifestMap), revisionID, manifest, brief.BusinessDoc, MaxHunterSteps, MaxHunterStaleRuns)
 	candidates, err := runner(ctx, HunterInvocation{
 		SessionID: sessID, ProjectID: projectID, RevisionID: revisionID,
 		WorkItem: item, Brief: brief, L4Memories: l4Memories,
@@ -174,11 +174,20 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		return nil, err
 	}
 
+	stepsUsed, stopReason := guard.snapshot()
 	res := &HunterResult{
 		SessionID:   sessID,
 		EvidenceMap: map[string]string{},
-		StopReason:  guard.stopReason,
-		StepsUsed:   guard.steps,
+		StopReason:  stopReason,
+		StepsUsed:   stepsUsed,
+	}
+	// 严格区分“完成分析目标”与“因步数/空转提前停止”：截断原因必须持久化到工作项，杜绝假完成。
+	if stopReason != "" {
+		_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+			_, uErr := tx.ExecContext(ctx, `UPDATE work_items SET skip_reason = ?, updated_at = ? WHERE item_id = ?`,
+				"stopped:"+stopReason, time.Now().UTC().UnixMilli(), item.ItemID)
+			return uErr
+		})
 	}
 	// 先对整批候选做分层全局匹配（精确行 -> 同符号重叠 -> 唯一近距），禁止近距候选抢占精确目标。
 	assignedRecheck := assignRecheckTargets(candidates, brief)
@@ -258,37 +267,79 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 	return res, nil
 }
 
+type lineRange struct{ start, end int }
+
 type hunterToolGuard struct {
 	db           *store.DB
 	scope        workspace.Scope
 	revisionID   string
 	manifest     []workspace.FileManifest
 	businessDoc  string
+	mu           sync.Mutex // piworker 并发分发同回合多条 tool call，保护步数与去重状态。
 	steps        int
 	staleStreak  int
 	maxSteps     int
 	maxStale     int
 	stopReason   string
 	seenEvidence map[string]bool
+	readRanges   map[string][]lineRange
+}
+
+func newReadOnlyToolGuard(db *store.DB, scope workspace.Scope, revisionID string, manifest []workspace.FileManifest, businessDoc string, maxSteps, maxStale int) *hunterToolGuard {
+	return &hunterToolGuard{
+		db: db, scope: scope, revisionID: revisionID, manifest: manifest, businessDoc: businessDoc,
+		seenEvidence: map[string]bool{}, readRanges: map[string][]lineRange{},
+		maxSteps: maxSteps, maxStale: maxStale,
+	}
+}
+
+func (g *hunterToolGuard) snapshot() (int, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.steps, g.stopReason
+}
+
+func (g *hunterToolGuard) recordSliceProgress(path string, start, end int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, r := range g.readRanges[path] {
+		if start >= r.start && end <= r.end {
+			return false
+		}
+	}
+	g.readRanges[path] = append(g.readRanges[path], lineRange{start: start, end: end})
+	return true
 }
 
 func (g *hunterToolGuard) call(ctx context.Context, tool string, args json.RawMessage) (string, error) {
 	if !slices.Contains(HunterAllowedTools, tool) {
 		return "", fmt.Errorf("audit: tool %q not allowed for hunter", tool)
 	}
+	g.mu.Lock()
 	if g.steps >= g.maxSteps {
 		g.stopReason = "max_steps_reached"
+		g.mu.Unlock()
 		return "", errors.New("audit: hunter max tool steps reached")
 	}
 	if g.staleStreak >= g.maxStale {
 		g.stopReason = "stale_no_new_evidence"
+		g.mu.Unlock()
 		return "", errors.New("audit: hunter stopped after consecutive steps without new evidence")
 	}
 	g.steps++
+	g.mu.Unlock()
 
 	out, evKey, err := g.dispatch(ctx, tool, args)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if err != nil {
 		g.staleStreak++
+		if g.staleStreak >= g.maxStale {
+			g.stopReason = "stale_no_new_evidence"
+		} else if g.steps >= g.maxSteps {
+			g.stopReason = "max_steps_reached"
+		}
 		return "", err
 	}
 	if evKey != "" && !g.seenEvidence[evKey] {
@@ -320,8 +371,19 @@ func (g *hunterToolGuard) dispatch(ctx context.Context, tool string, args json.R
 		if err != nil {
 			return "", "", err
 		}
-		sliced := sliceLines(string(data), in.StartLine, in.EndLine)
-		return sliced, fmt.Sprintf("slice:%s:%d-%d", normPath(in.Path), in.StartLine, in.EndLine), nil
+		lines := strings.Split(string(data), "\n")
+		start := max(in.StartLine, 1)
+		end := in.EndLine
+		if end < start || end > len(lines) {
+			end = len(lines)
+		}
+		sliced := sliceLines(string(data), start, end)
+		np := normPath(in.Path)
+		evKey := ""
+		if g.recordSliceProgress(np, start, end) {
+			evKey = fmt.Sprintf("slice:%s:%d-%d", np, start, end)
+		}
+		return sliced, evKey, nil
 	case "get_callers", "get_callees":
 		var in struct {
 			SymbolRef string `json:"symbol_ref"`
@@ -343,7 +405,11 @@ func (g *hunterToolGuard) dispatch(ctx context.Context, tool string, args json.R
 			return "", "", err
 		}
 		raw, _ := json.Marshal(edges)
-		return string(raw), fmt.Sprintf("graph:%s:%s:%d", tool, in.SymbolRef, in.MaxDepth), nil
+		evKey := ""
+		if len(edges) > 0 {
+			evKey = fmt.Sprintf("graph:%s:%s:%d", tool, in.SymbolRef, in.MaxDepth)
+		}
+		return string(raw), evKey, nil
 	case "find_symbol":
 		var in struct {
 			Query string `json:"query"`
@@ -357,7 +423,11 @@ func (g *hunterToolGuard) dispatch(ctx context.Context, tool string, args json.R
 			return "", "", err
 		}
 		raw, _ := json.Marshal(syms)
-		return string(raw), "sym:" + in.Query, nil
+		evKey := ""
+		if len(syms) > 0 {
+			evKey = "sym:" + in.Query
+		}
+		return string(raw), evKey, nil
 	case "search_code":
 		var in struct {
 			Query string `json:"query"`
@@ -386,7 +456,11 @@ func (g *hunterToolGuard) dispatch(ctx context.Context, tool string, args json.R
 				}
 			}
 		}
-		return strings.Join(hits, "\n"), "search:" + q, nil
+		evKey := ""
+		if len(hits) > 0 {
+			evKey = "search:" + q
+		}
+		return strings.Join(hits, "\n"), evKey, nil
 	case "read_business_doc":
 		if strings.TrimSpace(g.businessDoc) == "" {
 			return "（未挂载业务规则文档）", "", nil
@@ -421,9 +495,27 @@ func verifyCandidateSource(ctx context.Context, db *store.DB, scope workspace.Sc
 		var cnt int
 		err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM symbols WHERE revision_id = ? AND path = ? AND symbol_ref = ?`,
 			revisionID, rel, c.SymbolRef).Scan(&cnt)
-		if err != nil || cnt == 0 {
-			return "E0", actualHash, "symbol_not_found:" + c.SymbolRef
+		if err == nil && cnt > 0 {
+			return "E1", actualHash, "verified_e1"
 		}
+		// 仅允许同一文件内唯一的嵌套作用域后缀补齐（如 f.py::handler -> f.py::init.handler），杜绝模糊匹配。
+		if suffix, ok := strings.CutPrefix(strings.TrimSpace(c.SymbolRef), rel+"::"); ok && suffix != "" && !strings.Contains(suffix, "::") {
+			rows, qErr := db.ReadDB().QueryContext(ctx, `SELECT symbol_ref FROM symbols WHERE revision_id = ? AND path = ?`, revisionID, rel)
+			if qErr == nil {
+				matches := 0
+				for rows.Next() {
+					var sym string
+					if rows.Scan(&sym) == nil && strings.HasPrefix(sym, rel+"::") && strings.HasSuffix(sym, "."+suffix) {
+						matches++
+					}
+				}
+				_ = rows.Close()
+				if matches == 1 {
+					return "E1", actualHash, "verified_e1_nested_scope"
+				}
+			}
+		}
+		return "E0", actualHash, "symbol_not_found:" + c.SymbolRef
 	}
 	return "E1", actualHash, "verified_e1"
 }

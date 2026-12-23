@@ -19,18 +19,27 @@
 - **处置状态**：{{dispositionLabel .Disposition}} · **变化**：{{.ChangeKind}} · **有效性**：{{.Validity}}
 - **位置**：`{{.FilePath}}:{{.StartLine}}-{{.EndLine}}`{{if .SymbolRef}}（`{{.SymbolRef}}`）{{end}}
 - **文件摘要**：`{{.FileHash}}`
-{{if .Preconditions}}- **业务前提**：{{.Preconditions}}
+{{if .BusinessContext}}- **业务背景**：{{.BusinessContext}}
+{{end}}{{if .Reachability}}- **真实可达性**：{{.Reachability}}
+{{end}}{{if .BusinessImpact}}- **具体业务影响**：{{.BusinessImpact}}
+{{end}}{{if .Preconditions}}- **业务前提**：{{.Preconditions}}
 {{end}}{{if .SourceExpr}}- **污点源**：`{{.SourceExpr}}`
 {{end}}{{if .SinkExpr}}- **危险汇聚点**：`{{.SinkExpr}}`
 {{end}}{{if .Trace}}- **调用路径**：{{join .Trace " → "}}
+{{end}}{{if .AnalysisSteps}}
+**漏洞分析过程**：
+{{range .AnalysisSteps}}- {{.}}
+{{end}}{{end}}{{if .Reasoning}}- **分析推理**：{{.Reasoning}}
 {{end}}{{if .CodeSnippet}}
 ```
 {{.CodeSnippet}}
 ```
 {{end}}{{if .Reviews}}
-**独立盲复核记录**：
-{{range .Reviews}}- 第 {{.Round}} 轮（`{{.ModelName}}`{{if .IsHeterogeneous}}，异构{{end}}）：`{{.Verdict}}`{{if .CounterEvidence}} · 反证：{{join .CounterEvidence "；"}}{{end}}
-{{end}}{{end}}{{if .Executions}}
+**独立盲复核与证明义务核验**：
+{{range .Reviews}}- 第 {{.Round}} 轮（`{{.ModelName}}`{{if .IsHeterogeneous}}，异构{{end}}）：`{{.Verdict}}`{{if .ReachabilityCheck}} · 可达性复核：{{.ReachabilityCheck}}{{end}}{{if .BusinessImpactCheck}} · 业务影响复核：{{.BusinessImpactCheck}}{{end}}{{if .CounterEvidence}} · 反证：{{join .CounterEvidence "；"}}{{end}}
+{{if .AnalysisProcess}}  - 复核分析过程：{{.AnalysisProcess}}
+{{end}}{{range .Obligations}}  - 证明义务[{{.Label}}]：`{{.Status}}`{{if .CodeRefs}}（{{join .CodeRefs ", "}}）{{end}}{{if .Note}} — {{.Note}}{{end}}
+{{end}}{{end}}{{end}}{{if .Executions}}
 **容器验证与补丁判据**：
 {{range .Executions}}- `[{{.Kind}}]` status=`{{.Status}}`{{if .BuildArtHash}} build=`{{.BuildArtHash}}`{{end}}{{if .Reason}} reason={{.Reason}}{{end}}
 {{end}}{{end}}{{end}}{{else}}

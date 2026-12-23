@@ -965,7 +965,11 @@ export function AuditView() {
                           </td>
                           <td className="num px-3 py-2">{item.risk_score.toFixed(2)}</td>
                           <td className="px-3 py-2">
-                            {item.skip_reason ? (
+                            {item.skip_reason?.startsWith("stopped:") ? (
+                              <span className="text-[11px] text-warn" title={item.skip_reason}>
+                                提前停止（{item.skip_reason.slice("stopped:".length)}）
+                              </span>
+                            ) : item.skip_reason ? (
                               <span className="text-[11px] text-fg-faint">{item.skip_reason}</span>
                             ) : (
                               <StatusBadge meta={workItemStateMeta(item.state)} />
@@ -1080,6 +1084,12 @@ export function AuditView() {
                   blindDetail?.hunter_claim ??
                   `${selectedFinding.vuln_class} (${selectedFinding.file_path}:${selectedFinding.start_line}-${selectedFinding.end_line})`
                 }
+                businessContext={blindDetail?.business_context ?? ""}
+                reachability={blindDetail?.reachability ?? ""}
+                businessImpact={blindDetail?.business_impact ?? ""}
+                trace={blindDetail?.trace ?? null}
+                analysisSteps={blindDetail?.analysis_steps ?? null}
+                reasoning={blindDetail?.reasoning ?? ""}
                 codeSlice={blindDetail?.code_slice ?? ""}
                 reviews={blindDetail?.reviews ?? []}
                 loadingDetail={loadingDetail}

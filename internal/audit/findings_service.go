@@ -431,17 +431,21 @@ func SummarizeCoverage(ctx context.Context, db *store.DB, projectID, taskID, rev
 		fileGaps = append(fileGaps, fmt.Sprintf("%d 个文件存在未完成或跳过切片", totalFiles-doneFiles))
 	}
 
-	var totalItems, doneItems, skippedItems int
+	var totalItems, doneItems, skippedItems, stoppedEarlyItems int
 	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN state = 'completed' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN state = 'skipped' THEN 1 ELSE 0 END), 0)
-		FROM work_items WHERE task_id = ?`, taskID).Scan(&totalItems, &doneItems, &skippedItems)
+		COALESCE(SUM(CASE WHEN state = 'skipped' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN state = 'completed' AND COALESCE(skip_reason,'') LIKE 'stopped:%' THEN 1 ELSE 0 END), 0)
+		FROM work_items WHERE task_id = ?`, taskID).Scan(&totalItems, &doneItems, &skippedItems, &stoppedEarlyItems)
 	itemGaps := []string{}
 	if skippedItems > 0 {
 		itemGaps = append(itemGaps, fmt.Sprintf("%d 个工作项被跳过", skippedItems))
 	}
 	if totalItems > doneItems+skippedItems {
 		itemGaps = append(itemGaps, fmt.Sprintf("%d 个工作项未完成", totalItems-doneItems-skippedItems))
+	}
+	if stoppedEarlyItems > 0 {
+		itemGaps = append(itemGaps, fmt.Sprintf("%d 个工作项因步数或空转提前停止（非充分完成）", stoppedEarlyItems))
 	}
 
 	var cfg struct {

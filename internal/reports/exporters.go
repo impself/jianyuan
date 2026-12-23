@@ -286,16 +286,7 @@ func renderSARIF(m ReportManifest, audience string, redacted bool) ([]byte, erro
 					},
 				},
 			}},
-			Properties: map[string]string{
-				"occurrence_id":      f.OccurrenceID,
-				"finding_id":         f.FindingID,
-				"severity":           f.Severity,
-				"evidence_level":     f.EvidenceLevel,
-				"verification_label": f.VerificationLabel,
-				"disposition":        f.Disposition,
-				"file_hash":          f.FileHash,
-				"revision_id":        m.RevisionID,
-			},
+			Properties: sarifResultProperties(f, m.RevisionID),
 		})
 	}
 	doc := sarifDoc{
@@ -327,6 +318,26 @@ func renderSARIF(m ReportManifest, audience string, redacted bool) ([]byte, erro
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+func sarifResultProperties(f ReportFinding, revisionID string) map[string]string {
+	props := map[string]string{
+		"occurrence_id":      f.OccurrenceID,
+		"finding_id":         f.FindingID,
+		"severity":           f.Severity,
+		"evidence_level":     f.EvidenceLevel,
+		"verification_label": f.VerificationLabel,
+		"disposition":        f.Disposition,
+		"file_hash":          f.FileHash,
+		"revision_id":        revisionID,
+	}
+	if f.Reachability != "" {
+		props["reachability"] = f.Reachability
+	}
+	if f.BusinessImpact != "" {
+		props["business_impact"] = f.BusinessImpact
+	}
+	return props
 }
 
 func renderMarkdown(m ReportManifest) ([]byte, error) {

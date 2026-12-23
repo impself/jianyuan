@@ -11,20 +11,27 @@ import (
 	"strings"
 	"time"
 
+	"yuanjian/internal/analyzer"
 	"yuanjian/internal/scanflow"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
 )
 
 // MaxVariantRounds 是阶段 5 变体狩猎循环的硬上限（最多 3 轮）。
-const MaxVariantRounds = 3
+// MaxVariantCandidatesPerRound 是单种子单轮变体候选文件 Top-K 硬上限，防止高频 Sink 诱发近似全量重审膨胀。
+const (
+	MaxVariantRounds             = 3
+	MaxVariantCandidatesPerRound = 10
+)
 
 // VariantHuntResult 汇总变体循环执行轮次与新增变体实例（全部已回流独立盲复核）。
 type VariantHuntResult struct {
-	RoundsExecuted int
-	NewOccurrences []string
-	ReviewedIDs    []string
-	StopReason     string // max_rounds_reached | no_new_variants | no_candidates
+	RoundsExecuted      int
+	NewOccurrences      []string
+	ReviewedIDs         []string
+	CandidatesMatched   int
+	CandidatesTruncated int
+	StopReason          string // max_rounds_reached | no_new_variants | no_candidates
 }
 
 // RunVariantHunting 基于已证实漏洞的指纹/关键词全仓搜索相似候选点，派发 Variant Hunter，
@@ -37,7 +44,20 @@ func RunVariantHunting(
 	verifier VerifierFunc,
 	hunterModel, verifierModel string,
 ) (*VariantHuntResult, error) {
-	if hunter == nil || verifier == nil {
+	return RunVariantHuntingWithTools(ctx, db, dataDir, projectID, revisionID, taskID, seedOccID, hunter, verifier, nil, hunterModel, verifierModel)
+}
+
+// RunVariantHuntingWithTools 支持变体复核使用带受控只读查证工具的 Verifier。
+func RunVariantHuntingWithTools(
+	ctx context.Context,
+	db *store.DB,
+	dataDir, projectID, revisionID, taskID, seedOccID string,
+	hunter HunterFunc,
+	verifier VerifierFunc,
+	verifierWithTools VerifierToolFunc,
+	hunterModel, verifierModel string,
+) (*VariantHuntResult, error) {
+	if hunter == nil || (verifier == nil && verifierWithTools == nil) {
 		return nil, errors.New("audit: variant hunter and verifier are required")
 	}
 	var vulnClass, detailArtID, seedPath string
@@ -98,11 +118,21 @@ func RunVariantHunting(
 		_ = rows.Close()
 	}
 
-	keywords := buildVariantKeywords(vulnClass, det.SinkExpr, det.SourceExpr)
+	callTokens := buildVariantCallTokens(det.SinkExpr, det.SourceExpr)
+	sinkKind := inferVariantSinkKind(vulnClass, det.SinkExpr)
+	// 复用阶段 0 确定性 AST/Sink 缓存（命中缓存时零重算），避免退化为全仓盲搜。
+	bundle, _ := analyzer.AnalyzeRevision(ctx, db, projectID, revisionID, analyzer.AnalyzeOpts{EnableSemgrep: false})
+
 	res := &VariantHuntResult{}
 	for round := 1; round <= MaxVariantRounds; round++ {
 		res.RoundsExecuted = round
-		candidates := scanVariantCandidateFiles(locked, manifest, keywords)
+		candidates, totalMatched := selectVariantCandidateFiles(ctx, db, revisionID, bundle, locked, manifest, callTokens, sinkKind, MaxVariantCandidatesPerRound)
+		if round == 1 {
+			res.CandidatesMatched = totalMatched
+			if totalMatched > len(candidates) {
+				res.CandidatesTruncated = totalMatched - len(candidates)
+			}
+		}
 		if len(candidates) == 0 {
 			res.StopReason = "no_candidates"
 			break
@@ -157,7 +187,7 @@ func RunVariantHunting(
 					br, err := RunBlindReview(ctx, db, BlindReviewRequest{
 						OccurrenceID: occID, DataDir: dataDir,
 						HunterModel: hunterModel, VerifierModel: verifierModel,
-						MaxRounds: 1, RunVerifier: verifier,
+						MaxRounds: 1, RunVerifier: verifier, RunVerifierWithTools: verifierWithTools,
 					})
 					if err != nil {
 						return res, err
@@ -356,6 +386,162 @@ func isNoisyVariantToken(tok string) bool {
 	default:
 		return false
 	}
+}
+
+func buildVariantCallTokens(sink, source string) []string {
+	var out []string
+	add := func(tok string) {
+		k := strings.ToLower(strings.TrimSpace(tok))
+		if len(k) < 3 || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	for _, raw := range []string{sink, source} {
+		for _, tok := range extractCallTokens(raw) {
+			add(tok)
+		}
+	}
+	return out
+}
+
+func inferVariantSinkKind(vulnClass, sinkExpr string) string {
+	joined := strings.ToLower(strings.TrimSpace(vulnClass + " " + sinkExpr))
+	switch {
+	case strings.Contains(joined, "overflow") || strings.Contains(joined, "buffer") ||
+		strings.Contains(joined, "strcpy") || strings.Contains(joined, "memcpy") || strings.Contains(joined, "sprintf"):
+		return "buffer_copy"
+	case strings.Contains(joined, "cmd") || strings.Contains(joined, "command") ||
+		strings.Contains(joined, "subprocess") || strings.Contains(joined, "os.system") || strings.Contains(joined, "popen"):
+		return "cmd_exec"
+	case strings.Contains(joined, "sql"):
+		return "sql_concat"
+	case strings.Contains(joined, "deserial") || strings.Contains(joined, "pickle") || strings.Contains(joined, "yaml.load"):
+		return "deserialization"
+	case strings.Contains(joined, "path") || strings.Contains(joined, "traversal"):
+		return "path_traversal"
+	case strings.Contains(joined, "format_string") || strings.Contains(joined, "printf"):
+		return "format_string"
+	case strings.Contains(joined, "uaf") || strings.Contains(joined, "double_free") || strings.Contains(joined, "use_after_free"):
+		return "memory_free"
+	case strings.Contains(joined, "ssti") || strings.Contains(joined, "template"):
+		return "template_inj"
+	case strings.Contains(joined, "ssrf") || strings.Contains(joined, "requests."):
+		return "ssrf"
+	default:
+		return ""
+	}
+}
+
+type scoredVariantCandidate struct {
+	path  string
+	score int
+}
+
+// selectVariantCandidateFiles 优先通过阶段 0 AST DangerousSinks 与 symbol_edges 精准召回变体候选，
+// 按「AST 同调用/同 Sink 类 > 调用图边 > 攻击者可达性 > 调用标识符兜底」打分，并严格截断为 Top-K 防膨胀。
+func selectVariantCandidateFiles(
+	ctx context.Context,
+	db *store.DB,
+	revisionID string,
+	bundle *analyzer.StaticAnalysisBundle,
+	scope workspace.Scope,
+	manifest []workspace.FileManifest,
+	callTokens []string,
+	sinkKind string,
+	topK int,
+) ([]string, int) {
+	if topK <= 0 {
+		topK = MaxVariantCandidatesPerRound
+	}
+	scores := map[string]int{}
+	allowedSet := make(map[string]bool, len(manifest))
+	for _, f := range manifest {
+		allowedSet[normPath(f.Path)] = true
+	}
+
+	// 1) AST 精准 Sink 命中 + 攻击者可达性加权（来自阶段 0 确定性画像）。
+	if bundle != nil {
+		for _, fp := range bundle.Files {
+			p := normPath(fp.Path)
+			if !allowedSet[p] {
+				continue
+			}
+			astHit := 0
+			for _, s := range fp.DangerousSinks {
+				calleeLower := strings.ToLower(s.Callee)
+				matchedTok := false
+				for _, tok := range callTokens {
+					if calleeLower == tok || strings.HasSuffix(calleeLower, "."+tok) || strings.Contains(calleeLower, tok) {
+						matchedTok = true
+						break
+					}
+				}
+				if matchedTok {
+					astHit = max(astHit, 60)
+				} else if sinkKind != "" && s.Kind == sinkKind {
+					astHit = max(astHit, 35)
+				}
+			}
+			if astHit > 0 {
+				reachBonus := 0
+				if fp.AttackerReachable {
+					reachBonus = 20 - min(max(fp.MinEntryDistance, 0)*2, 10)
+				}
+				scores[p] += astHit + reachBonus
+			}
+		}
+	}
+
+	// 2) 调用图 symbol_edges 精准匹配同名被调符号（覆盖自定义安全封装/业务核心函数）。
+	if db != nil && len(callTokens) > 0 {
+		if rows, err := db.ReadDB().QueryContext(ctx, `SELECT DISTINCT caller_path, callee_ref FROM symbol_edges WHERE revision_id = ?`, revisionID); err == nil {
+			for rows.Next() {
+				var callerPath, calleeRef string
+				if rows.Scan(&callerPath, &calleeRef) == nil {
+					cp := normPath(callerPath)
+					if !allowedSet[cp] {
+						continue
+					}
+					lowerRef := strings.ToLower(calleeRef)
+					for _, tok := range callTokens {
+						if strings.HasSuffix(lowerRef, "::"+tok) || strings.HasSuffix(lowerRef, "."+tok) || lowerRef == tok {
+							scores[cp] += 45
+							break
+						}
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
+	// 3) 仅当 AST 与调用图均无命中时，使用稳定调用标识符做受控词法兜底（严禁把自然语言 vulnClass 当代码词搜全仓）。
+	if len(scores) == 0 && len(callTokens) > 0 {
+		for _, fp := range scanVariantCandidateFiles(scope, manifest, callTokens) {
+			scores[normPath(fp)] = 15
+		}
+	}
+
+	ranked := make([]scoredVariantCandidate, 0, len(scores))
+	for p, sc := range scores {
+		ranked = append(ranked, scoredVariantCandidate{path: p, score: sc})
+	}
+	slices.SortFunc(ranked, func(a, b scoredVariantCandidate) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	total := len(ranked)
+	if len(ranked) > topK {
+		ranked = ranked[:topK]
+	}
+	out := make([]string, 0, len(ranked))
+	for _, r := range ranked {
+		out = append(out, r.path)
+	}
+	return out, total
 }
 
 func scanVariantCandidateFiles(scope workspace.Scope, manifest []workspace.FileManifest, keywords []string) []string {

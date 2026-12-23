@@ -86,7 +86,7 @@ func pythonDefinitions(root *sitter.Node, source []byte) func(*sitter.Node) defi
 				}
 				switch lastPart(name) {
 				case "route", "get", "post", "put", "patch", "delete", "options", "head", "websocket", "api_route":
-					if routers[receiver] {
+					if routers[receiver] || isEnclosingFunctionParam(node, receiver, source) {
 						kind, entry = "route", true
 					}
 				case "api_view", "action", "require_http_methods", "require_GET", "require_POST", "require_safe":
@@ -126,6 +126,38 @@ func pythonDefinitions(root *sitter.Node, source []byte) func(*sitter.Node) defi
 		slices.Reverse(scope)
 		return definition{strings.Join(append(scope, name), "."), kind, entry, deprecated}
 	}
+}
+
+func isEnclosingFunctionParam(node *sitter.Node, name string, source []byte) bool {
+	if name == "" {
+		return false
+	}
+	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
+		if parent.Kind() != "function_definition" {
+			continue
+		}
+		params := parent.ChildByFieldName("parameters")
+		if params == nil {
+			continue
+		}
+		for i := range params.NamedChildCount() {
+			p := params.NamedChild(i)
+			switch p.Kind() {
+			case "identifier":
+				if nodeText(p, source) == name {
+					return true
+				}
+			case "typed_parameter", "default_parameter", "typed_default_parameter":
+				if id := p.ChildByFieldName("name"); id != nil && nodeText(id, source) == name {
+					return true
+				}
+				if p.NamedChildCount() > 0 && nodeText(p.NamedChild(0), source) == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func lastPart(name string) string {

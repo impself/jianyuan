@@ -57,9 +57,11 @@ var cSinkKinds = map[string]string{
 	"sprintf": "buffer_copy", "vsprintf": "buffer_copy", "gets": "buffer_copy",
 	"memcpy": "buffer_copy", "memmove": "buffer_copy", "realloc": "buffer_copy",
 	"scanf": "buffer_copy", "sscanf": "buffer_copy",
-	"system": "cmd_exec", "popen": "cmd_exec",
+	"system": "cmd_exec", "popen": "cmd_exec", "_system": "cmd_exec", "_popen": "cmd_exec",
 	"execl": "cmd_exec", "execlp": "cmd_exec", "execle": "cmd_exec",
 	"execv": "cmd_exec", "execvp": "cmd_exec", "execve": "cmd_exec",
+	"_execl": "cmd_exec", "_execlp": "cmd_exec", "_execle": "cmd_exec",
+	"_execv": "cmd_exec", "_execvp": "cmd_exec", "_execve": "cmd_exec",
 	"printf": "format_string", "fprintf": "format_string", "syslog": "format_string",
 	"free": "memory_free",
 }
@@ -117,7 +119,36 @@ func scanSinksAndSignals(filePath, language string, root *sitter.Node, source []
 	return sinks, signals
 }
 
+func collectCMacroAliases(root *sitter.Node, source []byte) map[string]string {
+	aliases := map[string]string{}
+	walk(root, func(node *sitter.Node) bool {
+		if node.Kind() != "preproc_def" {
+			return true
+		}
+		name := strings.TrimSpace(nodeText(node.ChildByFieldName("name"), source))
+		val := strings.TrimSpace(nodeText(node.ChildByFieldName("value"), source))
+		if name != "" && val != "" && !strings.ContainsAny(val, " \t()") {
+			aliases[name] = val
+		}
+		return false
+	})
+	return aliases
+}
+
+func resolveCMacroAlias(callee string, aliases map[string]string) string {
+	cur := callee
+	for range 4 {
+		next, ok := aliases[cur]
+		if !ok || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
 func scanCSinks(filePath string, root *sitter.Node, source []byte) []SinkHit {
+	aliases := collectCMacroAliases(root, source)
 	var hits []SinkHit
 	funcStack := []string{}
 	walk(root, func(node *sitter.Node) bool {
@@ -125,12 +156,12 @@ func scanCSinks(filePath string, root *sitter.Node, source []byte) []SinkHit {
 			name := declaratorName(node.ChildByFieldName("declarator"), source)
 			ref := filePath + "::" + name
 			funcStack = append(funcStack, ref)
-			walkCSinkBody(node.ChildByFieldName("body"), ref, source, &hits)
+			walkCSinkBody(node.ChildByFieldName("body"), ref, source, aliases, &hits)
 			funcStack = funcStack[:len(funcStack)-1]
 			return false
 		}
 		if len(funcStack) == 0 && node.Kind() == "call_expression" {
-			if hit, ok := classifyCSink(node, filePath, source); ok {
+			if hit, ok := classifyCSink(node, filePath, source, aliases); ok {
 				hits = append(hits, hit)
 			}
 		}
@@ -139,7 +170,7 @@ func scanCSinks(filePath string, root *sitter.Node, source []byte) []SinkHit {
 	return hits
 }
 
-func walkCSinkBody(body *sitter.Node, funcRef string, source []byte, hits *[]SinkHit) {
+func walkCSinkBody(body *sitter.Node, funcRef string, source []byte, aliases map[string]string, hits *[]SinkHit) {
 	if body == nil {
 		return
 	}
@@ -154,7 +185,7 @@ func walkCSinkBody(body *sitter.Node, funcRef string, source []byte, hits *[]Sin
 			return true
 		}
 		if node.Kind() == "call_expression" {
-			if hit, ok := classifyCSink(node, funcRef, source); ok {
+			if hit, ok := classifyCSink(node, funcRef, source, aliases); ok {
 				*hits = append(*hits, hit)
 			}
 		}
@@ -162,10 +193,10 @@ func walkCSinkBody(body *sitter.Node, funcRef string, source []byte, hits *[]Sin
 	})
 }
 
-func classifyCSink(call *sitter.Node, funcRef string, source []byte) (SinkHit, bool) {
+func classifyCSink(call *sitter.Node, funcRef string, source []byte, aliases map[string]string) (SinkHit, bool) {
 	fnNode := call.ChildByFieldName("function")
 	raw := nodeText(fnNode, source)
-	callee := shortCCallee(raw)
+	callee := shortCCallee(resolveCMacroAlias(shortCCallee(raw), aliases))
 	kind, ok := cSinkKinds[callee]
 	if !ok {
 		return SinkHit{}, false
@@ -265,7 +296,7 @@ func classifyPythonSink(call *sitter.Node, funcRef string, source []byte) (SinkH
 	case pyCmdSinks[callee]:
 		return SinkHit{FuncSymbol: funcRef, Line: line, Callee: callee, Kind: "cmd_exec"}, true
 	case pySubprocessSinks[callee]:
-		if pyKeywordIsTrue(args, "shell", source) {
+		if pyKeywordIsTrue(args, "shell", source) || pyArgsInvokeShell(args, source) {
 			return SinkHit{FuncSymbol: funcRef, Line: line, Callee: callee, Kind: "cmd_exec"}, true
 		}
 		return SinkHit{}, false
@@ -300,6 +331,27 @@ func classifyPythonSink(call *sitter.Node, funcRef string, source []byte) (SinkH
 	default:
 		return SinkHit{}, false
 	}
+}
+
+func pyArgsInvokeShell(args *sitter.Node, source []byte) bool {
+	if args == nil || args.NamedChildCount() == 0 {
+		return false
+	}
+	first := args.NamedChild(0)
+	if first.Kind() != "list" && first.Kind() != "tuple" {
+		return false
+	}
+	hasShell, hasCmdFlag := false, false
+	for i := range first.NamedChildCount() {
+		tok := strings.ToLower(strings.Trim(strings.TrimSpace(nodeText(first.NamedChild(i), source)), `"'`))
+		switch tok {
+		case "sh", "/bin/sh", "bash", "/bin/bash", "dash", "cmd", "cmd.exe":
+			hasShell = true
+		case "-c", "/c":
+			hasCmdFlag = true
+		}
+	}
+	return hasShell && hasCmdFlag
 }
 
 func pyKeywordIsTrue(args *sitter.Node, name string, source []byte) bool {

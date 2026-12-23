@@ -132,6 +132,9 @@ func (st *redactorState) redactFinding(f *ReportFinding) {
 	f.FilePath = st.redactPath(f.FilePath)
 	f.SymbolRef = st.redactString(f.SymbolRef)
 	f.Preconditions = st.redactString(f.Preconditions)
+	f.BusinessContext = st.redactString(f.BusinessContext)
+	f.Reachability = st.redactString(f.Reachability)
+	f.BusinessImpact = st.redactString(f.BusinessImpact)
 	f.SourceExpr = st.redactString(f.SourceExpr)
 	f.SinkExpr = st.redactString(f.SinkExpr)
 	f.ExploitIdea = st.redactString(f.ExploitIdea)
@@ -141,6 +144,9 @@ func (st *redactorState) redactFinding(f *ReportFinding) {
 
 	for i := range f.Trace {
 		f.Trace[i] = st.redactString(f.Trace[i])
+	}
+	for i := range f.AnalysisSteps {
+		f.AnalysisSteps[i] = st.redactString(f.AnalysisSteps[i])
 	}
 	if st.shouldMaskSnippet(f.FilePath) {
 		if f.CodeSnippet != "" {
@@ -161,6 +167,15 @@ func (st *redactorState) redactFinding(f *ReportFinding) {
 		for j := range r.MissingInfo {
 			r.MissingInfo[j] = st.redactString(r.MissingInfo[j])
 		}
+		for j := range r.Obligations {
+			r.Obligations[j].Note = st.redactString(r.Obligations[j].Note)
+			for k := range r.Obligations[j].CodeRefs {
+				r.Obligations[j].CodeRefs[k] = st.redactString(r.Obligations[j].CodeRefs[k])
+			}
+		}
+		r.ReachabilityCheck = st.redactString(r.ReachabilityCheck)
+		r.BusinessImpactCheck = st.redactString(r.BusinessImpactCheck)
+		r.AnalysisProcess = st.redactString(r.AnalysisProcess)
 	}
 	for i := range f.Executions {
 		f.Executions[i].Reason = st.redactString(f.Executions[i].Reason)
@@ -308,12 +323,21 @@ func cloneManifest(src ReportManifest) ReportManifest {
 func cloneFinding(f ReportFinding) ReportFinding {
 	cp := f
 	cp.Trace = slices.Clone(f.Trace)
+	cp.AnalysisSteps = slices.Clone(f.AnalysisSteps)
 	if len(f.Reviews) > 0 {
 		cp.Reviews = make([]ReportReviewSummary, len(f.Reviews))
 		for i, r := range f.Reviews {
 			r.SupportingRefs = slices.Clone(r.SupportingRefs)
 			r.CounterEvidence = slices.Clone(r.CounterEvidence)
 			r.MissingInfo = slices.Clone(r.MissingInfo)
+			if len(r.Obligations) > 0 {
+				obs := make([]audit.ProofObligation, len(r.Obligations))
+				for j, ob := range r.Obligations {
+					ob.CodeRefs = slices.Clone(ob.CodeRefs)
+					obs[j] = ob
+				}
+				r.Obligations = obs
+			}
 			cp.Reviews[i] = r
 		}
 	}

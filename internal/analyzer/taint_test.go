@@ -278,6 +278,63 @@ func TestAnalyzeRevisionCacheIsolatesIdenticalContentAcrossPaths(t *testing.T) {
 	}
 }
 
+func TestCMacroAliasAndFlaskParamRouteAndSubprocessShell(t *testing.T) {
+	ctx := t.Context()
+	cSrc := []byte(`
+#define EXECL _execl
+void run_cmd(char *data) {
+    EXECL("/bin/sh", "/bin/sh", "-c", data, 0);
+}
+`)
+	cEntry, err := analyzeFileStage0(ctx, "macro.c", "c", cSrc, map[string]bool{"macro.c::run_cmd": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundExec := false
+	for _, s := range cEntry.sinks {
+		if s.Kind == "cmd_exec" && s.Callee == "_execl" {
+			foundExec = true
+		}
+	}
+	if !foundExec {
+		t.Fatalf("expected macro EXECL->_execl detected as cmd_exec sink, got %+v", cEntry.sinks)
+	}
+
+	pySrc := []byte(`
+import subprocess
+def init(app):
+    @app.route('/api/item', methods=['POST'])
+    def handler_post():
+        return subprocess.run(["sh", "-c", "echo hi"], capture_output=True)
+`)
+	syms, err := ExtractFileSymbols(ctx, "handler.py", pySrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRoute := false
+	for _, sym := range syms {
+		if sym.SymbolRef == "handler.py::init.handler_post" && sym.Kind == "route" && sym.IsEntry {
+			foundRoute = true
+		}
+	}
+	if !foundRoute {
+		t.Fatalf("expected @app.route inside def init(app) recognized as route entrypoint")
+	}
+	pyEntry, err := analyzeFileStage0(ctx, "handler.py", "python", pySrc, map[string]bool{"handler.py::init.handler_post": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSub := false
+	for _, s := range pyEntry.sinks {
+		if s.Kind == "cmd_exec" && s.Callee == "subprocess.run" {
+			foundSub = true
+		}
+	}
+	if !foundSub {
+		t.Fatalf("expected subprocess.run(['sh','-c',...]) detected as cmd_exec sink, got %+v", pyEntry.sinks)
+	}
+}
+
 func hasTaint(paths []TaintPath, sinkKind string, sanitized bool) bool {
 	for _, p := range paths {
 		if p.SinkKind == sinkKind && p.Sanitized == sanitized {

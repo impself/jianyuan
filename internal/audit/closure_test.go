@@ -609,3 +609,82 @@ func applyAllWorktreeHunks(t *testing.T, ctx context.Context, mgr *gitws.Manager
 		t.Fatal(err)
 	}
 }
+
+func TestVariantHuntingASTFilteringTopKCapAndReachabilityPriority(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	files := map[string]string{
+		// 仅注释里出现自然语言 vulnClass "buffer_overflow"，无任何危险 Sink，绝不得被变体检索误召回。
+		"doc_note.c": `// documentation note about buffer_overflow avoidance
+int noop(int x) { return x + 1; }
+`,
+		// 外部入口可达文件（带 main），应优先排在 Top-K 前列。
+		"z_entry.c": `#include <string.h>
+int main(int argc, char **argv) { char b[8]; strcpy(b, argv[0]); return 0; }
+`,
+	}
+	for i := range 14 {
+		name := fmt.Sprintf("m%02d.c", i)
+		files[name] = fmt.Sprintf("#include <string.h>\nvoid copy_%02d(char *s) { char b[8]; strcpy(b, s); }\n", i)
+	}
+	db, proj, rev := seedAuditProject(t, files)
+
+	start, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull,
+	}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seedItem WorkItemView
+	for _, it := range start.WorkItems {
+		if it.FilePath == "m00.c" {
+			seedItem = it
+		}
+	}
+	hRes, err := RunHunter(ctx, db, dataDir, proj.ProjectID, rev.RevisionID, start.TaskID,
+		scanflow.WorkItem{ItemID: seedItem.ItemID, TaskID: start.TaskID, FilePath: seedItem.FilePath, BriefArtID: seedItem.BriefArtID},
+		nil,
+		func(context.Context, HunterInvocation) ([]CandidateFinding, error) {
+			return []CandidateFinding{{
+				Title: "strcpy overflow", VulnClass: "buffer_overflow",
+				FilePath: "m00.c", StartLine: 2, EndLine: 2, SymbolRef: "m00.c::copy_00",
+				SourceExpr: "param:s", SinkExpr: "strcpy", Severity: "high",
+			}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedOcc := hRes.OccurrenceIDs[0]
+	if err := RecordHumanBlindDecision(ctx, db, proj.ProjectID, seedOcc, "alice", "support", "e2"); err != nil {
+		t.Fatal(err)
+	}
+
+	var visited []string
+	varRes, err := RunVariantHunting(ctx, db, dataDir, proj.ProjectID, rev.RevisionID, start.TaskID, seedOcc,
+		func(_ context.Context, inv HunterInvocation) ([]CandidateFinding, error) {
+			visited = append(visited, inv.WorkItem.FilePath)
+			return nil, nil
+		},
+		func(context.Context, BlindReviewPackage, int, string) (VerifierVerdict, string, error) {
+			return VerifierVerdict{Verdict: "support"}, "m-v", nil
+		},
+		"m-h", "m-v",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visited) != MaxVariantCandidatesPerRound {
+		t.Fatalf("expected Top-K cap=%d candidates visited, got %d (%v)", MaxVariantCandidatesPerRound, len(visited), visited)
+	}
+	if varRes.CandidatesMatched != 15 || varRes.CandidatesTruncated != 5 {
+		t.Fatalf("expected 15 AST-matched and 5 truncated, got matched=%d truncated=%d", varRes.CandidatesMatched, varRes.CandidatesTruncated)
+	}
+	if visited[0] != "z_entry.c" {
+		t.Fatalf("expected attacker-reachable z_entry.c prioritized first in Top-K, got visited[0]=%q", visited[0])
+	}
+	for _, fp := range visited {
+		if fp == "doc_note.c" {
+			t.Fatalf("comment-only file doc_note.c must not be recalled by natural-language vulnClass")
+		}
+	}
+}

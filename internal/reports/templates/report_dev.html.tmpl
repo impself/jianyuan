@@ -110,18 +110,37 @@
         <dt>实例编号</dt><dd><code>{{.OccurrenceID}}</code>（档案 <code>{{.FindingID}}</code>）</dd>
         <dt>源码位置</dt><dd><code>{{.FilePath}}:{{.StartLine}}-{{.EndLine}}</code>{{if .SymbolRef}} · <code>{{.SymbolRef}}</code>{{end}}</dd>
         <dt>文件摘要</dt><dd><code>{{.FileHash}}</code></dd>
+        {{if .BusinessContext}}<dt>业务背景</dt><dd>{{.BusinessContext}}</dd>{{end}}
+        {{if .Reachability}}<dt>真实可达性</dt><dd>{{.Reachability}}</dd>{{end}}
+        {{if .BusinessImpact}}<dt>业务影响</dt><dd>{{.BusinessImpact}}</dd>{{end}}
         {{if .Preconditions}}<dt>业务前提</dt><dd>{{.Preconditions}}</dd>{{end}}
         {{if .SourceExpr}}<dt>污点源</dt><dd><code>{{.SourceExpr}}</code></dd>{{end}}
         {{if .SinkExpr}}<dt>汇聚点</dt><dd><code>{{.SinkExpr}}</code></dd>{{end}}
         {{if .Trace}}<dt>调用路径</dt><dd>{{join .Trace " → "}}</dd>{{end}}
+        {{if .Reasoning}}<dt>分析推理</dt><dd>{{.Reasoning}}</dd>{{end}}
       </dl>
+      {{if .AnalysisSteps}}
+      <div style="margin-top:8px;">
+        <strong>漏洞分析过程：</strong>
+        <ul>
+          {{range .AnalysisSteps}}<li>{{.}}</li>{{end}}
+        </ul>
+      </div>
+      {{end}}
       {{if .CodeSnippet}}<pre>{{.CodeSnippet}}</pre>{{end}}
       {{if .Reviews}}
       <div style="margin-top:8px;">
-        <strong>独立盲复核记录：</strong>
+        <strong>独立盲复核与证明义务：</strong>
         <ul>
           {{range .Reviews}}
-          <li>第 {{.Round}} 轮（<code>{{.ModelName}}</code>{{if .IsHeterogeneous}}，异构{{end}}）：<strong>{{.Verdict}}</strong>{{if .CounterEvidence}} · 反证：{{join .CounterEvidence "；"}}{{end}}</li>
+          <li>第 {{.Round}} 轮（<code>{{.ModelName}}</code>{{if .IsHeterogeneous}}，异构{{end}}）：<strong>{{.Verdict}}</strong>{{if .ReachabilityCheck}} · 可达性：{{.ReachabilityCheck}}{{end}}{{if .BusinessImpactCheck}} · 业务影响：{{.BusinessImpactCheck}}{{end}}{{if .CounterEvidence}} · 反证：{{join .CounterEvidence "；"}}{{end}}
+            {{if .AnalysisProcess}}<div class="muted">复核过程：{{.AnalysisProcess}}</div>{{end}}
+            {{if .Obligations}}
+            <ul>
+              {{range .Obligations}}<li><code>{{.Status}}</code> <strong>{{.Label}}</strong>{{if .CodeRefs}}（<code>{{join .CodeRefs ", "}}</code>）{{end}}{{if .Note}}：{{.Note}}{{end}}</li>{{end}}
+            </ul>
+            {{end}}
+          </li>
           {{end}}
         </ul>
       </div>

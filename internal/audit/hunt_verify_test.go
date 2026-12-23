@@ -5,12 +5,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"yuanjian/internal/analyzer"
+	"yuanjian/internal/knowledge"
 	"yuanjian/internal/scanflow"
+	"yuanjian/internal/workspace"
 )
 
 func TestHunterVerificationGuardsAndBlindIsolationSentinel(t *testing.T) {
@@ -478,5 +482,255 @@ func TestCheckPendingReviewSessionUnknownFailsClosed(t *testing.T) {
 	}
 	if err := checkPendingReviewSessionUnknown(ctx, db, st.TaskID, "occ-1"); err == nil {
 		t.Fatalf("expected fail-closed error when task config_json is corrupt")
+	}
+}
+
+func TestVerifierToolsProofObligationsL3ContextAndEarlyStopHonesty(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	db, proj, rev := seedAuditProject(t, map[string]string{
+		"auth.py": `def verify_admin(user):
+    return user.role == "admin"
+`,
+		"orders.py": `from flask import request
+from auth import verify_admin
+
+def delete_order():
+    oid = request.args.get("id")
+    # missing verify_admin check
+    return execute_delete(oid)
+
+def execute_delete(oid):
+    return oid
+`,
+	})
+	// 注入一条本项目已激活的 L3 业务知识，验证阶段 0-1 自动合并并在盲复核中提供中性业务背景。
+	if _, err := knowledge.SaveEntry(ctx, db, filepath.Join(dataDir, "knowledge", proj.ProjectID), &proj.ProjectID, &knowledge.Document{
+		ID: "l3_orders_auth", Layer: "L3", Scope: "project", Title: "订单删除权限边界",
+		Body: "仅 admin 角色允许调用 orders.py::delete_order 删除任意租户订单。",
+	}, "active"); err != nil {
+		t.Fatal(err)
+	}
+
+	start, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull,
+	}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var orderItem WorkItemView
+	for _, it := range start.WorkItems {
+		if it.FilePath == "orders.py" {
+			orderItem = it
+		}
+	}
+	if orderItem.ItemID == "" || orderItem.Brief == nil || !strings.Contains(orderItem.Brief.BusinessDoc, "订单删除权限边界") {
+		t.Fatalf("expected active L3 business context auto-merged into WorkItemBrief, got %+v", orderItem.Brief)
+	}
+
+	const sentinel = "HUNTER_PRIVATE_REASONING_SENTINEL"
+	wi := scanflow.WorkItem{
+		ItemID: orderItem.ItemID, TaskID: start.TaskID, FilePath: orderItem.FilePath,
+		Tier: orderItem.Tier, RiskScore: orderItem.RiskScore, BriefArtID: orderItem.BriefArtID,
+	}
+	hRes, err := RunHunter(ctx, db, dataDir, proj.ProjectID, rev.RevisionID, start.TaskID, wi, nil,
+		func(hctx context.Context, inv HunterInvocation) ([]CandidateFinding, error) {
+			// 连续 4 次空搜索不得重置空转计数器，必须触发 stale_no_new_evidence 并落盘到 work_items.skip_reason。
+			for i := range 4 {
+				_, _ = inv.CallTool(hctx, "search_code", json.RawMessage(`{"query":"never_exists_token_`+string(rune('a'+i))+`"}`))
+			}
+			return []CandidateFinding{{
+				Title:           "未授权删除任意订单",
+				VulnClass:       "broken_access_control",
+				FilePath:        "orders.py",
+				StartLine:       4,
+				EndLine:         7,
+				SymbolRef:       "orders.py::delete_order",
+				Trace:           []string{"request.args.get", "delete_order", "execute_delete"},
+				BusinessContext: "仅 admin 角色可删除订单",
+				Reachability:    "经 Flask 路由直接调用 delete_order，无前置中间件拦截",
+				BusinessImpact:  "普通登录用户可越权删除任意租户历史订单，造成不可逆业务数据丢失",
+				AnalysisSteps:   []string{"1. 定位入口 delete_order", "2. 追踪 oid 到 execute_delete", "3. 核对未调用 auth.verify_admin"},
+				Preconditions:   "攻击者可访问 delete_order 接口",
+				Reasoning:       sentinel,
+				Severity:        "medium",
+			}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hRes.StopReason != "stale_no_new_evidence" {
+		t.Fatalf("expected empty search_code queries to trigger stale_no_new_evidence, got %q", hRes.StopReason)
+	}
+	// 标为 completed 后，SummarizeCoverage 必须诚实揭露提前停止项，不粉饰为充分完成。
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE work_items SET state = 'completed' WHERE item_id = ?`, orderItem.ItemID)
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cov, err := SummarizeCoverage(ctx, db, proj.ProjectID, start.TaskID, rev.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundStopGap := false
+	for _, d := range cov.Dimensions {
+		if d.Name == "A/B/C 工作项" && strings.Contains(strings.Join(d.GapReasons, ";"), "提前停止") {
+			foundStopGap = true
+		}
+	}
+	if !foundStopGap {
+		t.Fatalf("expected early-stop gap reported in coverage summary, got %+v", cov.Dimensions)
+	}
+
+	occID := hRes.OccurrenceIDs[0]
+	// 1) 第 1 轮 Verifier 用只读工具跨文件读取 auth.py 与 L3 业务文档；故意在 reachability 编造越界行号 orders.py:999 并自填 support，
+	// Go 必须将其降级为 unknown 并将最终裁决强制判为 insufficient（并触发第 2 轮）。
+	// 2) 第 2 轮全部 5 项证明义务有效代码引用 proven -> Go 裁决为 support，但因两轮分歧(insufficient vs support)保持待人工裁决。
+	var toolReadAuth, toolReadBiz bool
+	br, err := RunBlindReview(ctx, db, BlindReviewRequest{
+		OccurrenceID: occID, DataDir: dataDir, HunterModel: "m1", VerifierModel: "m2", MaxRounds: 1,
+		RunVerifierWithTools: func(vctx context.Context, pkg BlindReviewPackage, round int, _ string, callTool HunterToolExec) (VerifierVerdict, string, error) {
+			if !strings.Contains(pkg.BusinessContext, "订单删除权限边界") {
+				t.Fatalf("expected neutral L3 business_context in BlindReviewPackage, got %q", pkg.BusinessContext)
+			}
+			if strings.Contains(pkg.BusinessContext, sentinel) || strings.Contains(pkg.CodeSlice, sentinel) {
+				t.Fatalf("hunter sentinel leaked into BlindReviewPackage")
+			}
+			if round == 1 {
+				outAuth, err := callTool(vctx, "read_code_slice", json.RawMessage(`{"path":"auth.py","start_line":1,"end_line":2}`))
+				if err == nil && strings.Contains(outAuth, "verify_admin") {
+					toolReadAuth = true
+				}
+				outBiz, err := callTool(vctx, "read_business_doc", json.RawMessage(`{}`))
+				if err == nil && strings.Contains(outBiz, "订单删除权限边界") {
+					toolReadBiz = true
+				}
+				return VerifierVerdict{
+					Verdict: "support",
+					Obligations: []ProofObligation{
+						{ID: "reachability", Status: "proven", CodeRefs: []string{"orders.py:999"}, Note: "越界伪造行号"},
+						{ID: "input_control", Status: "proven", CodeRefs: []string{"orders.py:5"}},
+						{ID: "guard_absence", Status: "proven", CodeRefs: []string{"auth.py:1-2"}},
+						{ID: "flaw_trigger", Status: "proven", CodeRefs: []string{"orders.py:7"}},
+						{ID: "business_impact", Status: "proven", CodeRefs: []string{"orders.py:4-7"}},
+					},
+				}, "m2", nil
+			}
+			return VerifierVerdict{
+				Verdict:             "support",
+				ReachabilityCheck:   "外部请求直接到达 orders.py:4 delete_order",
+				BusinessImpactCheck: "可越权删除任意租户订单",
+				AnalysisProcess:     "调用 read_code_slice 核对 auth.py:1-2，确认 delete_order 未执行 verify_admin",
+				Obligations: []ProofObligation{
+					{ID: "reachability", Status: "proven", CodeRefs: []string{"orders.py:4"}},
+					{ID: "input_control", Status: "proven", CodeRefs: []string{"orders.py:5"}},
+					{ID: "guard_absence", Status: "proven", CodeRefs: []string{"auth.py:1-2", "orders.py:6"}},
+					{ID: "flaw_trigger", Status: "proven", CodeRefs: []string{"orders.py:7"}},
+					{ID: "business_impact", Status: "proven", CodeRefs: []string{"orders.py:4-7"}, Note: "违反订单权限边界"},
+				},
+			}, "m2", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !toolReadAuth || !toolReadBiz {
+		t.Fatalf("expected verifier to invoke read_code_slice & read_business_doc, auth=%v biz=%v", toolReadAuth, toolReadBiz)
+	}
+	if len(br.Verdicts) != 2 || br.Verdicts[0] != "insufficient" || br.Verdicts[1] != "support" || !br.NeedsHuman {
+		t.Fatalf("expected round1=insufficient(forged line rejected), round2=support, needsHuman=true; got %+v", br)
+	}
+
+	// 验证 BlindReviewDetail 完整透出业务背景、可达性、业务影响、分析过程与逐轮证明义务。
+	detail, err := GetBlindReviewDetail(ctx, db, proj.ProjectID, occID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.BusinessContext == "" || detail.Reachability == "" || detail.BusinessImpact == "" || len(detail.AnalysisSteps) != 3 {
+		t.Fatalf("expected full business/reachability/impact/steps in BlindReviewDetail, got %+v", detail)
+	}
+	if len(detail.Reviews) != 2 || len(detail.Reviews[1].Obligations) != 5 || detail.Reviews[1].AnalysisProcess == "" {
+		t.Fatalf("expected obligations and analysis_process in BlindReviewDetail reviews, got %+v", detail.Reviews)
+	}
+}
+
+func TestHunterToolGuardConcurrentCalls(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{
+		"a.py": "def f():\n    return 1\n\ndef g():\n    return 2\n",
+	})
+	start, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull,
+	}, analyzer.AnalyzeOpts{EnableSemgrep: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi := scanflow.WorkItem{
+		ItemID: start.WorkItems[0].ItemID, TaskID: start.TaskID, FilePath: start.WorkItems[0].FilePath,
+		Tier: start.WorkItems[0].Tier, RiskScore: start.WorkItems[0].RiskScore, BriefArtID: start.WorkItems[0].BriefArtID,
+	}
+	res, err := RunHunter(ctx, db, t.TempDir(), proj.ProjectID, rev.RevisionID, start.TaskID, wi, nil,
+		func(hctx context.Context, inv HunterInvocation) ([]CandidateFinding, error) {
+			var wg sync.WaitGroup
+			for i := range 12 {
+				wg.Go(func() {
+					switch i % 3 {
+					case 0:
+						_, _ = inv.CallTool(hctx, "read_code_slice", json.RawMessage(`{"path":"a.py","start_line":1,"end_line":3}`))
+					case 1:
+						_, _ = inv.CallTool(hctx, "read_code_slice", json.RawMessage(`{"path":"a.py","start_line":4,"end_line":5}`))
+					default:
+						_, _ = inv.CallTool(hctx, "find_symbol", json.RawMessage(`{"query":"f","limit":5}`))
+					}
+				})
+			}
+			wg.Wait()
+			return nil, nil
+		})
+	if err != nil {
+		t.Fatalf("concurrent RunHunter failed: %v", err)
+	}
+	if res.StepsUsed == 0 || res.StepsUsed > MaxHunterSteps {
+		t.Fatalf("unexpected concurrent StepsUsed=%d (max=%d)", res.StepsUsed, MaxHunterSteps)
+	}
+}
+
+func TestVerifyCandidateSourceUniqueNestedScope(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{
+		"routes.py": "def init(app):\n    @app.route('/x')\n    def handler_post():\n        return 'ok'\n",
+		"dup.py":    "def a():\n    def shared():\n        return 1\n\ndef b():\n    def shared():\n        return 2\n",
+	})
+	if _, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull,
+	}, analyzer.AnalyzeOpts{EnableSemgrep: false}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := workspace.ScopeOf(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := workspace.ReadManifest(ctx, db, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestMap := map[string]string{}
+	for _, f := range manifest {
+		manifestMap[f.Path] = f.SHA256
+	}
+	lockedScope := scope.WithRevisionFiles(manifestMap)
+
+	lv, _, note := verifyCandidateSource(ctx, db, lockedScope, rev.RevisionID, manifestMap, CandidateFinding{
+		FilePath: "routes.py", StartLine: 3, EndLine: 4, SymbolRef: "routes.py::handler_post",
+	})
+	if lv != "E1" || note != "verified_e1_nested_scope" {
+		t.Fatalf("expected unique nested scope promoted to E1, got %s (%s)", lv, note)
+	}
+	lv, _, note = verifyCandidateSource(ctx, db, lockedScope, rev.RevisionID, manifestMap, CandidateFinding{
+		FilePath: "dup.py", StartLine: 2, EndLine: 3, SymbolRef: "dup.py::shared",
+	})
+	if lv != "E0" || !strings.HasPrefix(note, "symbol_not_found:") {
+		t.Fatalf("expected ambiguous nested scope rejected to E0, got %s (%s)", lv, note)
 	}
 }

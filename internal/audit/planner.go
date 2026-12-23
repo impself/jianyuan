@@ -86,24 +86,28 @@ type RecheckTarget struct {
 
 // WorkItemBrief 是写入 artifacts(kind='brief') 的阶段 0 静态简报 JSON。
 type WorkItemBrief struct {
-	FilePath         string                 `json:"file_path"`
-	FileHash         string                 `json:"file_hash"`
-	Language         string                 `json:"language"`
-	Lines            int                    `json:"lines"`
-	EntrySymbol      string                 `json:"entry_symbol,omitempty"`
-	ClusterSymbols   []string               `json:"cluster_symbols,omitempty"`
-	Entrypoints      []analyzer.SymbolLoc   `json:"entrypoints"`
-	DangerousSinks   []analyzer.SinkHit     `json:"dangerous_sinks"`
-	TaintPaths       []analyzer.TaintPath   `json:"taint_paths"`
-	SemgrepHits      []sandbox.StaticSignal `json:"semgrep_hits"`
-	RegexHits        []sandbox.StaticSignal `json:"regex_hits"`
-	BusinessDoc      string                 `json:"business_doc,omitempty"`
-	Risk             RiskBreakdown          `json:"risk"`
-	Tier             string                 `json:"tier"`
-	RecheckFindingID string                 `json:"recheck_finding_id,omitempty"`
-	RecheckTargets   []RecheckTarget        `json:"recheck_targets,omitempty"`
-	SplitFromLarge   bool                   `json:"split_from_large,omitempty"`
-	SplitFallbackMsg string                 `json:"split_fallback_msg,omitempty"`
+	FilePath           string                 `json:"file_path"`
+	FileHash           string                 `json:"file_hash"`
+	Language           string                 `json:"language"`
+	Lines              int                    `json:"lines"`
+	EntrySymbol        string                 `json:"entry_symbol,omitempty"`
+	ClusterSymbols     []string               `json:"cluster_symbols,omitempty"`
+	CrossFileContext   []CrossFileSymbolRef   `json:"cross_file_context,omitempty"`
+	SharedSecurityHubs []SecurityHubSummary   `json:"shared_security_hubs,omitempty"`
+	RelatedFiles       []string               `json:"related_files,omitempty"`
+	AuditObjectives    []string               `json:"audit_objectives,omitempty"`
+	Entrypoints        []analyzer.SymbolLoc   `json:"entrypoints"`
+	DangerousSinks     []analyzer.SinkHit     `json:"dangerous_sinks"`
+	TaintPaths         []analyzer.TaintPath   `json:"taint_paths"`
+	SemgrepHits        []sandbox.StaticSignal `json:"semgrep_hits"`
+	RegexHits          []sandbox.StaticSignal `json:"regex_hits"`
+	BusinessDoc        string                 `json:"business_doc,omitempty"`
+	Risk               RiskBreakdown          `json:"risk"`
+	Tier               string                 `json:"tier"`
+	RecheckFindingID   string                 `json:"recheck_finding_id,omitempty"`
+	RecheckTargets     []RecheckTarget        `json:"recheck_targets,omitempty"`
+	SplitFromLarge     bool                   `json:"split_from_large,omitempty"`
+	SplitFallbackMsg   string                 `json:"split_fallback_msg,omitempty"`
 }
 
 // WorkItemPlan 是阶段 1 输出的切片计划项。
@@ -222,8 +226,13 @@ func PreviewAudit(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 	if len(targetFiles) == 0 {
 		return nil, ErrEmptyAuditScope
 	}
-	bizPrefixes := extractBusinessPrefixes(req.BusinessPaths, req.BusinessDoc)
-	items := buildWorkItems(ctx, db, bundle, targetFiles, recheckTargets, bizPrefixes, req.BusinessDoc, scene, req.SkipTierC)
+	effectiveBizDoc := mergeBusinessContext(req.BusinessDoc, func() string {
+		l3, _ := LoadActiveL3BusinessContext(ctx, db, req.ProjectID, 6)
+		return l3
+	}())
+	bizPrefixes := extractBusinessPrefixes(req.BusinessPaths, effectiveBizDoc)
+	graphCache := loadRevisionGraphCache(ctx, db, project, revID, bundle.Files)
+	items := buildWorkItems(ctx, db, bundle, graphCache, targetFiles, recheckTargets, bizPrefixes, effectiveBizDoc, scene, req.SkipTierC)
 	if len(items) == 0 {
 		return nil, ErrEmptyAuditScope
 	}
@@ -254,6 +263,19 @@ func StartStage01(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 		briefArtIDs[i] = art.ArtifactID
 	}
 
+	effectiveBizDoc := ""
+	if len(preview.Items) > 0 {
+		effectiveBizDoc = strings.TrimSpace(preview.Items[0].Brief.BusinessDoc)
+	}
+	bizDocArtID := ""
+	if effectiveBizDoc != "" {
+		art, err := db.PutArtifact(ctx, req.ProjectID, "brief", []byte(effectiveBizDoc), false)
+		if err != nil {
+			return nil, err
+		}
+		bizDocArtID = art.ArtifactID
+	}
+
 	cfgBytes, err := json.Marshal(map[string]any{
 		"scene":                     preview.Scene,
 		"target_paths":              req.TargetPaths,
@@ -262,7 +284,8 @@ func StartStage01(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 		"head_mismatch":             preview.HeadMismatch,
 		"finding_ids":               req.FindingIDs,
 		"business_paths":            req.BusinessPaths,
-		"has_biz_doc":               strings.TrimSpace(req.BusinessDoc) != "",
+		"has_biz_doc":               effectiveBizDoc != "",
+		"business_doc_art_id":       bizDocArtID,
 		"semgrep_skip":              preview.SemgrepSkippedReason,
 	})
 	if err != nil {
@@ -337,7 +360,7 @@ func BuildWorkItems(bundle *analyzer.StaticAnalysisBundle, businessPaths []strin
 	if err != nil {
 		return nil, err
 	}
-	return buildWorkItems(context.Background(), nil, bundle, bundle.Files, nil, extractBusinessPrefixes(businessPaths, businessDoc), businessDoc, s, skipTierC), nil
+	return buildWorkItems(context.Background(), nil, bundle, nil, bundle.Files, nil, extractBusinessPrefixes(businessPaths, businessDoc), businessDoc, s, skipTierC), nil
 }
 
 // ListAuditTasks 返回指定项目的安全审计任务列表。
@@ -578,11 +601,23 @@ func detectGitChangedFiles(ctx context.Context, rootPath, baseRef, headRef strin
 	return files, nil
 }
 
-func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAnalysisBundle, files []analyzer.FileProfile, recheckTargets map[string][]RecheckTarget, bizPrefixes []string, bizDoc, scene string, skipTierC bool) []WorkItemPlan {
+func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAnalysisBundle, graphCache *revisionGraphCache, files []analyzer.FileProfile, recheckTargets map[string][]RecheckTarget, bizPrefixes []string, bizDoc, scene string, skipTierC bool) []WorkItemPlan {
+	objectives := extractAuditObjectives(bizDoc)
+	bizFiles := map[string]bool{}
+	for _, f := range files {
+		if matchesAnyPrefix(f.Path, bizPrefixes) {
+			bizFiles[normPath(f.Path)] = true
+		}
+	}
+	var sharedHubs []SecurityHubSummary
+	if graphCache != nil {
+		sharedHubs = graphCache.securityHubs
+	}
+
 	var out []WorkItemPlan
 	for _, f := range files {
 		bizWeight := 0.0
-		if matchesAnyPrefix(f.Path, bizPrefixes) {
+		if bizFiles[normPath(f.Path)] {
 			bizWeight = 1.0
 		}
 		targets := recheckTargets[f.Path]
@@ -602,10 +637,20 @@ func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAn
 			if isLarge && len(f.Entrypoints) == 0 {
 				fallback = "large_file_without_entrypoints"
 			}
+			var crossRefs []CrossFileSymbolRef
+			var related []string
+			if graphCache != nil {
+				crossRefs = graphCache.crossFileContextFor(f.Path, nil)
+				if scene == SceneBusiness || bizWeight > 0 {
+					related = graphCache.businessRelatedFiles(f.Path, bizFiles, crossRefs)
+				}
+			}
 			out = append(out, WorkItemPlan{
 				FilePath: f.Path, Tier: tier, RiskScore: risk.Total, Risk: risk, SkipReason: skip,
 				Brief: WorkItemBrief{
 					FilePath: f.Path, FileHash: f.FileHash, Language: f.Language, Lines: f.Lines,
+					CrossFileContext: crossRefs, SharedSecurityHubs: sharedHubs,
+					RelatedFiles: related, AuditObjectives: objectives,
 					Entrypoints: f.Entrypoints, DangerousSinks: f.DangerousSinks, TaintPaths: f.TaintPaths,
 					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
 					Risk: risk, Tier: tier, RecheckFindingID: firstRecheckID, RecheckTargets: targets, SplitFallbackMsg: fallback,
@@ -614,7 +659,7 @@ func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAn
 			continue
 		}
 
-		// 大文件按入口函数 + 同文件直接调用子函数簇二次切片，保证所有入口均被覆盖。
+		// 大文件按入口函数 + 同文件直接调用子函数簇二次切片，保证所有入口均被覆盖，并附带跨文件 1 跳上下文。
 		for _, ep := range f.Entrypoints {
 			cluster := loadLocalCalleeCluster(ctx, db, bundle.RevisionID, f.Path, ep.SymbolRef)
 			subTaints := filterTaintsForCluster(f.TaintPaths, cluster)
@@ -633,11 +678,21 @@ func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAn
 				}
 			})
 			slices.Sort(clusterNames)
+			var crossRefs []CrossFileSymbolRef
+			var related []string
+			if graphCache != nil {
+				crossRefs = graphCache.crossFileContextFor(f.Path, cluster)
+				if scene == SceneBusiness || bizWeight > 0 {
+					related = graphCache.businessRelatedFiles(f.Path, bizFiles, crossRefs)
+				}
+			}
 			out = append(out, WorkItemPlan{
 				FilePath: f.Path, EntrySymbol: ep.SymbolRef, Tier: tier, RiskScore: subRisk.Total, Risk: subRisk, SkipReason: skip,
 				Brief: WorkItemBrief{
 					FilePath: f.Path, FileHash: f.FileHash, Language: f.Language, Lines: f.Lines,
 					EntrySymbol: ep.SymbolRef, ClusterSymbols: clusterNames,
+					CrossFileContext: crossRefs, SharedSecurityHubs: sharedHubs,
+					RelatedFiles: related, AuditObjectives: objectives,
 					Entrypoints: []analyzer.SymbolLoc{ep}, DangerousSinks: subSinks, TaintPaths: subTaints,
 					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
 					Risk: subRisk, Tier: tier, RecheckFindingID: firstRecheckID, RecheckTargets: targets, SplitFromLarge: true,
@@ -751,15 +806,30 @@ func filterSinksForCluster(in []analyzer.SinkHit, cluster map[string]bool) []ana
 	return out
 }
 
-var businessPathRE = regexp.MustCompile(`[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?`)
+var businessPathRE = regexp.MustCompile(`[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?|\b[A-Za-z][A-Za-z0-9_.-]+/`)
+
+func mergeBusinessContext(explicitDoc, l3Doc string) string {
+	exp := strings.TrimSpace(explicitDoc)
+	l3 := strings.TrimSpace(l3Doc)
+	switch {
+	case exp != "" && l3 != "":
+		return exp + "\n\n[项目已激活 L3 业务知识]\n" + l3
+	case exp != "":
+		return exp
+	default:
+		return l3
+	}
+}
 
 func extractBusinessPrefixes(explicit []string, doc string) []string {
 	out := cleanPrefixes(explicit)
 	for _, match := range businessPathRE.FindAllString(doc, -1) {
 		norm := strings.ReplaceAll(strings.TrimPrefix(match, "./"), "\\", "/")
-		if norm != "" && !strings.HasPrefix(norm, "http") && !slices.Contains(out, norm) {
-			out = append(out, norm)
+		lower := strings.ToLower(norm)
+		if norm == "" || strings.HasPrefix(lower, "http") || lower == "ftp/" || slices.Contains(out, norm) {
+			continue
 		}
+		out = append(out, norm)
 	}
 	return out
 }
