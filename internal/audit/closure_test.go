@@ -18,6 +18,7 @@ import (
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/scanflow"
 	"yuanjian/internal/store"
+	"yuanjian/internal/workspace"
 )
 
 func TestMechanismMemoryVariantLoopCapAndClosureLifecycle(t *testing.T) {
@@ -390,6 +391,157 @@ func TestFindLatestVerifiedPatchArtIDNo50Limit(t *testing.T) {
 	got := FindLatestVerifiedPatchArtID(ctx, db, proj.ProjectID, rev.RevisionID, occID)
 	if got != oldArt {
 		t.Fatalf("expected FindLatestVerifiedPatchArtID to find %s beyond 50 newer artifacts, got %q", oldArt, got)
+	}
+	batch := FindLatestVerifiedPatchArtIDs(ctx, db, proj.ProjectID, map[string]string{occID: rev.RevisionID, "missing-occ": rev.RevisionID})
+	if batch[occID] != oldArt || batch["missing-occ"] != "" {
+		t.Fatalf("unexpected FindLatestVerifiedPatchArtIDs result: %+v", batch)
+	}
+}
+
+func TestDecideDispositionOptimisticLockPreventsDoubleApproval(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{"a.c": "int main(void) { return 0; }\n"})
+	st, err := StartStage01(ctx, db, AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi := st.WorkItems[0]
+	hr, err := RunHunter(ctx, db, t.TempDir(), proj.ProjectID, rev.RevisionID, st.TaskID,
+		scanflow.WorkItem{ItemID: wi.ItemID, TaskID: st.TaskID, FilePath: wi.FilePath, BriefArtID: wi.BriefArtID},
+		nil,
+		func(context.Context, HunterInvocation) ([]CandidateFinding, error) {
+			return []CandidateFinding{{Title: "x", VulnClass: "logic", FilePath: "a.c", StartLine: 1, EndLine: 1}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	occID := hr.OccurrenceIDs[0]
+	if err := RecordHumanBlindDecision(ctx, db, proj.ProjectID, occID, "alice", "support", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			errs <- DecideDisposition(ctx, db, DispositionRequest{
+				ProjectID: proj.ProjectID, OccurrenceID: occID, Target: "confirmed", Actor: "alice", Reason: "ok",
+			})
+		}()
+	}
+	okCount, errCount := 0, 0
+	for range 2 {
+		if <-errs == nil {
+			okCount++
+		} else {
+			errCount++
+		}
+	}
+	if okCount != 1 || errCount != 1 {
+		t.Fatalf("expected exactly one winner on concurrent disposition change, ok=%d err=%d", okCount, errCount)
+	}
+	var approvals int
+	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE occurrence_id = ? AND action = 'finding_decide' AND decision = 'approved' AND json_extract(basis_json, '$.to') = 'confirmed'`, occID).Scan(&approvals)
+	if approvals != 1 {
+		t.Fatalf("expected exactly 1 approval row for confirmed transition, got %d", approvals)
+	}
+}
+
+func TestMarkUncheckedOnRevisionProtectsClosureWithoutBreakingRepair(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev1 := seedAuditProject(t, map[string]string{
+		"vuln.c":      "int f(void) { return 1; }\n",
+		"unchanged.c": "int g(void) { return 2; }\n",
+	})
+	st, err := StartStage01(ctx, db, AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev1.RevisionID, Scene: SceneFull}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemByPath := map[string]WorkItemView{}
+	for _, it := range st.WorkItems {
+		itemByPath[it.FilePath] = it
+	}
+	hr, err := RunHunter(ctx, db, t.TempDir(), proj.ProjectID, rev1.RevisionID, st.TaskID,
+		scanflow.WorkItem{ItemID: itemByPath["vuln.c"].ItemID, TaskID: st.TaskID, FilePath: "vuln.c", BriefArtID: itemByPath["vuln.c"].BriefArtID},
+		nil,
+		func(context.Context, HunterInvocation) ([]CandidateFinding, error) {
+			return []CandidateFinding{
+				{Title: "pending bug", VulnClass: "logic", FilePath: "vuln.c", StartLine: 1, EndLine: 1},
+				{Title: "confirmed bug", VulnClass: "logic", FilePath: "vuln.c", StartLine: 1, EndLine: 1},
+				{Title: "fixing bug", VulnClass: "logic", FilePath: "vuln.c", StartLine: 1, EndLine: 1},
+			}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	occPending, occConfirmed, occFixing := hr.OccurrenceIDs[0], hr.OccurrenceIDs[1], hr.OccurrenceIDs[2]
+	hrStable, err := RunHunter(ctx, db, t.TempDir(), proj.ProjectID, rev1.RevisionID, st.TaskID,
+		scanflow.WorkItem{ItemID: itemByPath["unchanged.c"].ItemID, TaskID: st.TaskID, FilePath: "unchanged.c", BriefArtID: itemByPath["unchanged.c"].BriefArtID},
+		nil,
+		func(context.Context, HunterInvocation) ([]CandidateFinding, error) {
+			return []CandidateFinding{{Title: "stable bug", VulnClass: "logic", FilePath: "unchanged.c", StartLine: 1, EndLine: 1}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	occStable := hrStable.OccurrenceIDs[0]
+
+	if err := RecordHumanBlindDecision(ctx, db, proj.ProjectID, occConfirmed, "alice", "support", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DecideDisposition(ctx, db, DispositionRequest{ProjectID: proj.ProjectID, OccurrenceID: occConfirmed, Target: "confirmed", Actor: "alice", Reason: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE finding_occurrences SET disposition = 'fixing' WHERE occurrence_id = ?`, occFixing)
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 修改 vuln.c 并创建 rev2（unchanged.c 保持不变）。
+	if err := os.WriteFile(filepath.Join(proj.RootPath, "vuln.c"), []byte("int f(void) { return 99; }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rev2, err := workspace.CreateRevision(ctx, db, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, err := MarkUncheckedOnRevision(ctx, db, proj.ProjectID, rev2.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marked != 2 {
+		t.Fatalf("expected 2 occurrences marked unchecked (pending + confirmed), got %d", marked)
+	}
+
+	readState := func(id string) (string, string) {
+		var ck, val string
+		if err := db.ReadDB().QueryRowContext(ctx, `SELECT change_kind, validity FROM finding_occurrences WHERE occurrence_id = ?`, id).Scan(&ck, &val); err != nil {
+			t.Fatal(err)
+		}
+		return ck, val
+	}
+	if ck, val := readState(occPending); ck != "unchecked" || val != "needs_recheck" {
+		t.Fatalf("occPending got (%s,%s), want (unchecked,needs_recheck)", ck, val)
+	}
+	if ck, val := readState(occConfirmed); ck != "unchecked" || val != "needs_recheck" {
+		t.Fatalf("occConfirmed got (%s,%s), want (unchecked,needs_recheck)", ck, val)
+	}
+	if ck, val := readState(occFixing); ck != "new" || val != "valid" {
+		t.Fatalf("occFixing should remain untouched while fixing, got (%s,%s)", ck, val)
+	}
+	if ck, val := readState(occStable); ck != "new" || val != "valid" {
+		t.Fatalf("occStable on unchanged file should remain untouched, got (%s,%s)", ck, val)
+	}
+	if err := DecideDisposition(ctx, db, DispositionRequest{ProjectID: proj.ProjectID, OccurrenceID: occPending, Target: "excluded", Actor: "alice", Reason: "try close"}); err == nil || !strings.Contains(err.Error(), "unchecked") {
+		t.Fatalf("expected closing unchecked occurrence rejected, got %v", err)
+	}
+	cov, err := SummarizeCoverage(ctx, db, proj.ProjectID, st.TaskID, rev1.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 4 条问题中 2 条变为 unchecked -> 变更维度 2/4。
+	if cov.Dimensions[3].Name != "变更" || cov.Dimensions[3].Numerator != 2 || cov.Dimensions[3].Denominator != 4 {
+		t.Fatalf("expected change coverage 2/4 after marking 2 unchecked, got %+v", cov.Dimensions[3])
 	}
 }
 

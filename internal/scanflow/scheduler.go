@@ -353,8 +353,14 @@ func (s *Scheduler) RecoverOnStartup(ctx context.Context) (*RecoveryReport, erro
 			AND EXISTS (SELECT 1 FROM model_calls m WHERE m.session_id = work_items.session_id AND m.state IN ('sending','unknown'))`, now); err != nil {
 			return err
 		}
+		// 阶段 5 变体项（item_id 以 "variant:" 开头，无 brief_art_id）绝不得回滚入阶段 2 队列；
+		// 仅标为 failed(interrupted_stage5_variant)，待阶段 5 恢复时由 ensureVariantWorkItem 核查无未知调用后安全续跑。
+		if _, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'failed', skip_reason = 'interrupted_stage5_variant', updated_at = ?
+			WHERE state = 'running' AND item_id LIKE 'variant:%'`, now); err != nil {
+			return err
+		}
 		resItems, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'queued', updated_at = ?
-			WHERE state = 'running'`, now)
+			WHERE state = 'running' AND item_id NOT LIKE 'variant:%'`, now)
 		if err != nil {
 			return err
 		}
@@ -400,6 +406,11 @@ func (s *Scheduler) RecoverOnStartup(ctx context.Context) (*RecoveryReport, erro
 	return report, nil
 }
 
+// MarkTaskRunning 同步将 queued/paused/partial 任务置为 running 并清空 ended_at 与 pause_reason（幂等支持重复置 running）。
+func (s *Scheduler) MarkTaskRunning(ctx context.Context, taskID string) error {
+	return s.markTaskRunning(ctx, taskID)
+}
+
 func (s *Scheduler) markTaskRunning(ctx context.Context, taskID string) error {
 	now := time.Now().UTC().UnixMilli()
 	return s.db.WriteTx(ctx, func(tx *sql.Tx) error {
@@ -407,10 +418,10 @@ func (s *Scheduler) markTaskRunning(ctx context.Context, taskID string) error {
 		if err := tx.QueryRowContext(ctx, `SELECT state FROM tasks WHERE task_id = ?`, taskID).Scan(&cur); err != nil {
 			return err
 		}
-		if isTerminalState(cur) {
+		if isTerminalState(cur) && cur != "partial" {
 			return fmt.Errorf("scanflow: task %s already terminal (%s)", taskID, cur)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'running', pause_reason = NULL, current_stage = 'stage2', updated_at = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'running', pause_reason = NULL, ended_at = NULL, current_stage = 'stage2', updated_at = ?
 			WHERE task_id = ?`, now, taskID); err != nil {
 			return err
 		}
@@ -431,7 +442,7 @@ func (s *Scheduler) claimNextQueued(ctx context.Context, taskID string) (WorkIte
 		}
 		err := tx.QueryRowContext(ctx, `SELECT item_id, task_id, file_path, COALESCE(entry_symbol,''), tier, risk_score,
 			state, COALESCE(brief_art_id,''), COALESCE(session_id,''), COALESCE(skip_reason,'')
-			FROM work_items WHERE task_id = ? AND state = 'queued'
+			FROM work_items WHERE task_id = ? AND state = 'queued' AND item_id NOT LIKE 'variant:%'
 			ORDER BY CASE tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, risk_score DESC, file_path, entry_symbol
 			LIMIT 1`, taskID).Scan(
 			&item.ItemID, &item.TaskID, &item.FilePath, &item.EntrySymbol, &item.Tier,

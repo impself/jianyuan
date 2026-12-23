@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"yuanjian/internal/analyzer"
 	"yuanjian/internal/audit"
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
@@ -143,20 +144,6 @@ if __name__ == "__main__":
 	t.Cleanup(auditSvc.Close)
 	model := ModelConfig{Provider: "mock", BaseURL: srv.URL, Model: "mock-m", API: piworker.APIOpenAI}
 
-	// 禁通配符：StartFullAudit 与 ResumeAudit 均必须拒绝 "*" 键。
-	if _, err := auditSvc.StartFullAudit(ctx, AuditPipelineRequest{
-		Plan:            audit.AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: audit.SceneFull},
-		Model:           model,
-		RunPatchProof:   true,
-		PoCImage:        "python:3.12-slim",
-		PatchProofSpecs: map[string]audit.PatchProofSpec{"*": {Image: "python:3.12-slim"}},
-	}); err == nil || !strings.Contains(err.Error(), "wildcard") {
-		t.Fatalf("expected StartFullAudit to reject wildcard '*', got %v", err)
-	}
-	if err := auditSvc.ResumeAudit(ctx, "dummy", model, nil, true, "python:3.12-slim", map[string]audit.PatchProofSpec{"*": {}}); err == nil || !strings.Contains(err.Error(), "wildcard") {
-		t.Fatalf("expected ResumeAudit to reject wildcard '*', got %v", err)
-	}
-
 	// 用例 1（前半段）：勾选 RunPatchProof=true 但缺验证材料 -> 必须记录 blocked 且任务终态为 partial（绝不假 completed）。
 	st1, err := auditSvc.StartFullAudit(ctx, AuditPipelineRequest{
 		Plan:          audit.AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: audit.SceneFull},
@@ -203,12 +190,7 @@ def echo_text(value: str) -> str:
     proc = subprocess.run(["printf", "%s", value], shell=False, capture_output=True, text=True, check=True)
     return proc.stdout
 `
-	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, uErr := tx.ExecContext(ctx, `UPDATE tasks SET state = 'paused' WHERE task_id = ?`, st1.TaskID)
-		return uErr
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// 直接对 partial 态任务调用 ResumeAudit 补精确材料（无需人工改为 paused，验证真实桌面补跑路径）。
 	if err := auditSvc.ResumeAudit(ctx, st1.TaskID, model, nil, true, "python:3.12-slim", map[string]audit.PatchProofSpec{
 		occA: {
 			OccurrenceID:      occA,
@@ -315,12 +297,7 @@ def echo_text(value: str) -> str:
 	if isoOccA == "" || isoOccB == "" {
 		t.Fatalf("expected two independent E2 occurrences (a.py & b.py), got A=%q B=%q", isoOccA, isoOccB)
 	}
-	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, uErr := tx.ExecContext(ctx, `UPDATE tasks SET state = 'paused' WHERE task_id = ?`, stIso.TaskID)
-		return uErr
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// 直接对 partial 态任务调用 ResumeAudit 补 isoOccA 的材料，验证 isoOccB 保持 E2 且任务仍为 partial。
 	pocA := strings.ReplaceAll(pocScript, "from cmd_helper import echo_text", "from a import echo_a")
 	pocA = strings.ReplaceAll(pocA, "echo_text(", "echo_a(")
 	patchedA := strings.ReplaceAll(patched, "echo_text", "echo_a")
@@ -375,6 +352,182 @@ func applyAllHunksForTest(t *testing.T, ctx context.Context, mgr *gitws.Manager,
 		Files: files, SelectedIDs: ids, ExpectedSelectionHash: selHash, ReleaseLease: true,
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAuditPipelineRejectsWildcardPatchProofSpecs(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	vault, err := secrets.OpenVault(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("mock", "sk-local-only"); err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := modelproxy.New(db, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close(ctx) })
+	sched := scanflow.New(db, proxy, 1)
+	svc := NewAuditService(db, nil, AuditRuntime{
+		Scheduler: sched, Proxy: proxy, Vault: vault,
+		DataDir: dataDir, NodePath: "node", RunnerPath: "runner.js",
+	})
+	model := ModelConfig{Provider: "mock", BaseURL: "http://127.0.0.1:1", Model: "m", API: piworker.APIOpenAI}
+	if _, err := svc.StartFullAudit(ctx, AuditPipelineRequest{
+		Plan:            audit.AuditPlanRequest{ProjectID: "p", RevisionID: "r", Scene: audit.SceneFull},
+		Model:           model,
+		RunPatchProof:   true,
+		PatchProofSpecs: map[string]audit.PatchProofSpec{"*": {Image: "python:3.12-slim"}},
+	}); err == nil || !strings.Contains(err.Error(), "wildcard") {
+		t.Fatalf("expected StartFullAudit to reject wildcard '*', got %v", err)
+	}
+	if err := svc.ResumeAudit(ctx, "dummy", model, nil, true, "python:3.12-slim", map[string]audit.PatchProofSpec{"*": {}}); err == nil || !strings.Contains(err.Error(), "wildcard") {
+		t.Fatalf("expected ResumeAudit to reject wildcard '*', got %v", err)
+	}
+}
+
+func TestParseModelJSONWithSurroundingProse(t *testing.T) {
+	rawHunter := "Checked `printf %s {label}` in cmd_variant.py.\n```json\n{\"candidates\":[{\"title\":\"v\",\"vuln_class\":\"command_injection\",\"file_path\":\"cmd_variant.py\",\"start_line\":3,\"end_line\":4}]}\n```\nDone."
+	cands, err := parseHunterCandidates(rawHunter)
+	if err != nil || len(cands) != 1 || cands[0].FilePath != "cmd_variant.py" {
+		t.Fatalf("expected 1 candidate extracted from prose+fenced JSON, got %+v err=%v", cands, err)
+	}
+	if _, err := parseHunterCandidates("no json here {not valid}"); err == nil {
+		t.Fatalf("expected invalid hunter text rejected")
+	}
+	rawVerifier := "After reviewing `{value}`:\n{\"verdict\":\"support\",\"supporting_refs\":[\"cmd_variant.py:4\"]}\nEnd."
+	v, err := parseVerifierVerdict(rawVerifier)
+	if err != nil || v.Verdict != "support" {
+		t.Fatalf("expected support verdict extracted from surrounding prose, got %+v err=%v", v, err)
+	}
+	if _, err := parseVerifierVerdict("no verdict"); err == nil {
+		t.Fatalf("expected invalid verifier text rejected")
+	}
+}
+
+func TestAuditClosePausesRunningTaskAndStage4CoversE3(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	rootDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootDir, "a.py"), []byte("def f(): return 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	vault, err := secrets.OpenVault(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := modelproxy.New(db, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close(ctx) })
+	sched := scanflow.New(db, proxy, 1)
+	svc := NewAuditService(db, nil, AuditRuntime{
+		Scheduler: sched, Proxy: proxy, Vault: vault,
+		DataDir: dataDir, NodePath: "node", RunnerPath: "runner.js",
+	})
+	proj := &store.Project{RootPath: rootDir, Name: "close-pause", AllowedPaths: []string{"."}, DeniedPaths: []string{".git"}}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateProject(ctx, tx, proj) }); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := workspace.CreateRevision(ctx, db, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := audit.StartStage01(ctx, db, audit.AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: audit.SceneFull,
+	}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.MarkTaskRunning(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	// 验证 Close() 将在途任务置为 paused(app_closed) 而非 cancelled。
+	runCtx, cancel := context.WithCancel(context.Background())
+	entry := &activeAuditRun{cancel: cancel}
+	svc.mu.Lock()
+	svc.active[st.TaskID] = entry
+	svc.mu.Unlock()
+	svc.wg.Go(func() {
+		<-runCtx.Done()
+		svc.handleAuditInterrupt(st.TaskID, entry)
+	})
+	svc.Close()
+	taskAfter, err := db.GetTask(ctx, st.TaskID)
+	if err != nil || taskAfter.State != "paused" || taskAfter.PauseReason == nil || *taskAfter.PauseReason != "app_closed" {
+		t.Fatalf("expected Close() to pause task with app_closed, got %+v err=%v", taskAfter, err)
+	}
+
+	// 验证 run_patch_proof 持久化读取与 listOccurrencesByLevels 包含 E3。
+	if err := svc.saveTaskConfigFields(ctx, st.TaskID, map[string]any{"run_patch_proof": true, "poc_image": "python:3.12-slim"}); err != nil {
+		t.Fatal(err)
+	}
+	rp, img := svc.readTaskRunOptions(ctx, st.TaskID)
+	if !rp || img != "python:3.12-slim" {
+		t.Fatalf("expected persisted run_patch_proof=true and image, got %v %q", rp, img)
+	}
+	hr, err := audit.RunHunter(ctx, db, dataDir, proj.ProjectID, rev.RevisionID, st.TaskID,
+		scanflow.WorkItem{ItemID: st.WorkItems[0].ItemID, TaskID: st.TaskID, FilePath: "a.py", BriefArtID: st.WorkItems[0].BriefArtID},
+		nil,
+		func(context.Context, audit.HunterInvocation) ([]audit.CandidateFinding, error) {
+			return []audit.CandidateFinding{{Title: "e3", VulnClass: "logic", FilePath: "a.py", StartLine: 1, EndLine: 1}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE finding_occurrences SET evidence_level = 'E3' WHERE occurrence_id = ?`, hr.OccurrenceIDs[0])
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e23, err := svc.listOccurrencesByLevels(ctx, st.TaskID, []string{"E2", "E3"})
+	if err != nil || len(e23) != 1 || e23[0] != hr.OccurrenceIDs[0] {
+		t.Fatalf("expected E3 occurrence included in stage 4 query, got %v err=%v", e23, err)
+	}
+
+	// 验证异构 verifier_model 配置持久化读取。
+	wantVerifier := ModelConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "gpt-4o", API: piworker.APIOpenAI}
+	if err := svc.saveTaskConfigFields(ctx, st.TaskID, map[string]any{"verifier_model": wantVerifier}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.readTaskVerifierModel(ctx, st.TaskID); got == nil || *got != wantVerifier {
+		t.Fatalf("expected persisted verifier_model %+v, got %+v", wantVerifier, got)
+	}
+
+	// 验证 RefreshRevision 正式入口会自动将文件已变动的 pending/confirmed 问题标为 unchecked。
+	if err := os.WriteFile(filepath.Join(rootDir, "a.py"), []byte("def f(): return 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE finding_occurrences SET disposition = 'pending' WHERE occurrence_id = ?`, hr.OccurrenceIDs[0])
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewProjectService(db).RefreshRevision(ctx, proj.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	var ck, val string
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT change_kind, validity FROM finding_occurrences WHERE occurrence_id = ?`, hr.OccurrenceIDs[0]).Scan(&ck, &val); err != nil {
+		t.Fatal(err)
+	}
+	if ck != "unchecked" || val != "needs_recheck" {
+		t.Fatalf("expected RefreshRevision to mark changed occurrence unchecked/needs_recheck, got %s/%s", ck, val)
 	}
 }
 

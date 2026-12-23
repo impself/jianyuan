@@ -9,14 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"yuanjian/internal/coding"
 	"yuanjian/internal/gitws"
-	"yuanjian/internal/knowledge"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
 )
@@ -228,9 +226,7 @@ func (s *EditService) ApplySelectedHunks(ctx context.Context, input ApplyHunksIn
 		return nil, err
 	}
 	if result != nil && result.Revision != nil {
-		if _, invErr := knowledge.InvalidateOnRevision(ctx, s.db, input.ProjectID, result.Revision.RevisionID); invErr != nil {
-			log.Printf("app: invalidate stale knowledge after apply revision %s: %v", result.Revision.RevisionID, invErr)
-		}
+		syncAfterNewRevision(ctx, s.db, input.ProjectID, result.Revision.RevisionID)
 	}
 	return result, nil
 }

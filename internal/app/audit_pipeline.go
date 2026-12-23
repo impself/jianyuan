@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/url"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -90,16 +91,28 @@ func (s *AuditService) StartFullAudit(ctx context.Context, req AuditPipelineRequ
 	if err != nil {
 		return nil, err
 	}
+	startFields := map[string]any{
+		"run_patch_proof": req.RunPatchProof,
+		"poc_image":       req.PoCImage,
+	}
+	if req.VerifierModel != nil {
+		startFields["verifier_model"] = *req.VerifierModel
+	}
+	if err := s.saveTaskConfigFields(ctx, startRes.TaskID, startFields); err != nil {
+		return nil, err
+	}
 	if len(req.PatchProofSpecs) > 0 {
 		if err := s.saveTaskPatchProofSpecs(ctx, startRes.TaskID, req.PatchProofSpecs); err != nil {
 			return nil, err
 		}
 	}
-	s.launchAuditStages(startRes.TaskID, req.Plan.ProjectID, startRes.RevisionID, req.Model, hunterBase, verifierModel, verifierBase, req.RunPatchProof, req.PoCImage, req.PatchProofSpecs)
+	if err := s.launchAuditStages(ctx, startRes.TaskID, req.Plan.ProjectID, startRes.RevisionID, req.Model, hunterBase, verifierModel, verifierBase, req.RunPatchProof, req.PoCImage, req.PatchProofSpecs); err != nil {
+		return nil, err
+	}
 	return startRes, nil
 }
 
-// ResumeAudit 续跑 paused 或 queued 状态的六阶段审计任务（跳过已完成工作项、已完成轮次与已完成种子，并恢复持久化阶段 4 验证材料）。
+// ResumeAudit 续跑 paused、queued 或 partial 状态的六阶段审计任务（跳过已完成工作项、已完成轮次与已完成种子，并恢复/合并持久化阶段 4 验证材料）。
 func (s *AuditService) ResumeAudit(ctx context.Context, taskID string, model ModelConfig, verifierModel *ModelConfig, runPatchProof bool, pocImage string, patchProofSpecs map[string]audit.PatchProofSpec) error {
 	if s.rt.Scheduler == nil {
 		return errors.New("app: scanflow scheduler is unavailable")
@@ -114,20 +127,41 @@ func (s *AuditService) ResumeAudit(ctx context.Context, taskID string, model Mod
 	if task.SessionID != nil {
 		return errors.New("app: chat task cannot be resumed as formal audit pipeline")
 	}
-	if task.State != "paused" && task.State != "queued" {
+	if task.State != "paused" && task.State != "queued" && task.State != "partial" {
 		return fmt.Errorf("app: audit task %s in state %s cannot resume", taskID, task.State)
 	}
 	hunterBase, err := s.validateModel(model)
 	if err != nil {
 		return err
 	}
+	savedVerifier := s.readTaskVerifierModel(ctx, taskID)
+	effectiveVerifier := verifierModel
+	if effectiveVerifier == nil {
+		effectiveVerifier = savedVerifier
+	}
 	vModel, vBase := model, hunterBase
-	if verifierModel != nil {
-		vBase, err = s.validateModel(*verifierModel)
+	if effectiveVerifier != nil {
+		vBase, err = s.validateModel(*effectiveVerifier)
 		if err != nil {
 			return err
 		}
-		vModel = *verifierModel
+		vModel = *effectiveVerifier
+	}
+	if verifierModel != nil {
+		if err := s.saveTaskConfigFields(ctx, taskID, map[string]any{"verifier_model": *verifierModel}); err != nil {
+			return err
+		}
+	}
+	savedRunProof, savedImage := s.readTaskRunOptions(ctx, taskID)
+	effectiveRunProof := runPatchProof || savedRunProof
+	effectiveImage := cmp.Or(strings.TrimSpace(pocImage), savedImage)
+	if runPatchProof != savedRunProof || (pocImage != "" && pocImage != savedImage) {
+		if err := s.saveTaskConfigFields(ctx, taskID, map[string]any{
+			"run_patch_proof": effectiveRunProof,
+			"poc_image":       effectiveImage,
+		}); err != nil {
+			return err
+		}
 	}
 	mergedSpecs := s.readTaskPatchProofSpecs(ctx, taskID)
 	if len(patchProofSpecs) > 0 {
@@ -141,8 +175,7 @@ func (s *AuditService) ResumeAudit(ctx context.Context, taskID string, model Mod
 			return err
 		}
 	}
-	s.launchAuditStages(taskID, task.ProjectID, task.RevisionID, model, hunterBase, vModel, vBase, runPatchProof, pocImage, mergedSpecs)
-	return nil
+	return s.launchAuditStages(ctx, taskID, task.ProjectID, task.RevisionID, model, hunterBase, vModel, vBase, effectiveRunProof, effectiveImage, mergedSpecs)
 }
 
 // PauseAudit 请求优雅暂停正在运行的六阶段审计任务并保留全部已完成检查点。
@@ -175,42 +208,75 @@ func (s *AuditService) CancelAudit(ctx context.Context, taskID string) error {
 	return s.rt.Scheduler.Cancel(ctx, taskID)
 }
 
-// Close 在桌面应用退出时取消全部在途审计编排并等待后台 goroutine 退出。
+// Close 在桌面应用退出时优雅暂停（而非取消）全部在途审计编排并等待后台 goroutine 退出，确保重启后可续跑。
 //
 //wails:ignore
 func (s *AuditService) Close() {
 	s.mu.Lock()
 	s.closed = true
-	for _, run := range s.active {
+	ids := make([]string, 0, len(s.active))
+	for id, run := range s.active {
+		run.paused = true
+		run.reason = "app_closed"
 		run.cancel()
+		ids = append(ids, id)
 	}
 	s.mu.Unlock()
+	if s.rt.Scheduler != nil {
+		for _, id := range ids {
+			if err := s.rt.Scheduler.Pause(context.Background(), id, "app_closed"); err != nil {
+				log.Printf("app: pause audit task %s on close failed: %v", id, err)
+			}
+		}
+	}
 	s.wg.Wait()
 }
 
 func (s *AuditService) launchAuditStages(
+	ctx context.Context,
 	taskID, projectID, revisionID string,
 	hunterModel ModelConfig, hunterBase *url.URL,
 	verifierModel ModelConfig, verifierBase *url.URL,
 	runPatchProof bool, pocImage string,
 	patchSpecs map[string]audit.PatchProofSpec,
-) {
+) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return
+		return errors.New("app: audit service is closed")
 	}
 	if _, exists := s.active[taskID]; exists {
 		s.mu.Unlock()
-		return
+		return fmt.Errorf("app: audit task %s is already running", taskID)
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	entry := &activeAuditRun{cancel: cancel}
 	s.active[taskID] = entry
 	s.mu.Unlock()
 
+	// 在返回给前端或调用方之前同步置为 running，消除 ResumeAudit 后立刻读到旧 partial/paused 状态的时序竞态。
+	if err := s.rt.Scheduler.MarkTaskRunning(ctx, taskID); err != nil {
+		cancel()
+		s.mu.Lock()
+		delete(s.active, taskID)
+		s.mu.Unlock()
+		return err
+	}
+
 	s.wg.Go(func() {
 		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("app: PANIC in audit task %s: %v\n%s", taskID, rec, debug.Stack())
+				if fErr := s.db.WriteTx(context.Background(), func(tx *sql.Tx) error {
+					_, uErr := tx.ExecContext(context.Background(),
+						`UPDATE tasks SET state = 'failed', pause_reason = 'internal_panic', updated_at = ?, ended_at = ?
+						 WHERE task_id = ? AND state NOT IN ('completed','cancelled','failed')`,
+						time.Now().UTC().UnixMilli(), time.Now().UTC().UnixMilli(), taskID)
+					return uErr
+				}); fErr != nil {
+					log.Printf("app: mark panicked audit task %s failed: %v", taskID, fErr)
+				}
+			}
 			cancel()
 			s.mu.Lock()
 			delete(s.active, taskID)
@@ -218,6 +284,7 @@ func (s *AuditService) launchAuditStages(
 		}()
 		s.runFullAuditStages(runCtx, entry, taskID, projectID, revisionID, hunterModel, hunterBase, verifierModel, verifierBase, runPatchProof, pocImage, patchSpecs)
 	})
+	return nil
 }
 
 func (s *AuditService) runFullAuditStages(
@@ -237,9 +304,13 @@ func (s *AuditService) runFullAuditStages(
 		return s.spawnAuditVerifier(vctx, taskID, projectID, pkg, round, sessionID, verifierModel, verifierBase)
 	}
 
-	// 阶段 2：ScanFlow 共享并发池（默认 8）调度 Hunter 工作项。
+	// 阶段 2：加载本项目已激活的 L4 机制记忆并交 ScanFlow 共享并发池调度 Hunter 工作项。
+	l4Memories, lErr := audit.LoadActiveL4Memories(ctx, s.db, projectID, 10)
+	if lErr != nil {
+		log.Printf("app: audit task %s load active L4 memories failed: %v", taskID, lErr)
+	}
 	if err := s.rt.Scheduler.RunWorkItems(ctx, taskID, func(wctx context.Context, tid string, item scanflow.WorkItem) error {
-		_, runErr := audit.RunHunter(wctx, s.db, s.rt.DataDir, projectID, revisionID, tid, item, nil, hunterFn)
+		_, runErr := audit.RunHunter(wctx, s.db, s.rt.DataDir, projectID, revisionID, tid, item, l4Memories, hunterFn)
 		return runErr
 	}); err != nil {
 		log.Printf("app: audit task %s stage2 finished with error: %v", taskID, err)
@@ -280,17 +351,17 @@ func (s *AuditService) runFullAuditStages(
 		return
 	}
 
-	// 阶段 4：无论容器是否可用，均须为每一条有效 E2 实例执行或显式记录 blocked/缺材料原因（禁止跳过冒充 completed）。
+	// 阶段 4：无论容器是否可用，均须为每一条有效 E2 与 E3（复现后中断/补丁未过）实例执行或显式记录 blocked/缺材料原因（禁止跳过冒充 completed）。
 	if runPatchProof {
 		if err := s.rt.Scheduler.SetTaskStage(ctx, taskID, "stage4"); err != nil {
 			log.Printf("app: audit task %s set stage4: %v", taskID, err)
 		}
-		e2Occs, qErr := s.listOccurrencesByLevel(ctx, taskID, "E2")
+		e23Occs, qErr := s.listOccurrencesByLevels(ctx, taskID, []string{"E2", "E3"})
 		if qErr != nil {
 			partialReasons = append(partialReasons, "stage4_query:"+qErr.Error())
 		} else {
 			runtimeReady := s.runner != nil && sandbox.DetectRuntime(ctx, "").Backend != sandbox.BackendNone
-			for _, occID := range e2Occs {
+			for _, occID := range e23Occs {
 				if ctx.Err() != nil {
 					s.handleAuditInterrupt(taskID, entry)
 					return
@@ -385,15 +456,32 @@ func (s *AuditService) handleAuditInterrupt(taskID string, entry *activeAuditRun
 	paused, reason := entry.paused, entry.reason
 	s.mu.Unlock()
 	if paused {
-		_ = s.rt.Scheduler.Pause(context.Background(), taskID, reason)
+		if err := s.rt.Scheduler.Pause(context.Background(), taskID, reason); err != nil {
+			log.Printf("app: CRITICAL pause audit task %s failed: %v", taskID, err)
+		}
 		return
 	}
-	_ = s.rt.Scheduler.Cancel(context.Background(), taskID)
+	if err := s.rt.Scheduler.Cancel(context.Background(), taskID); err != nil {
+		log.Printf("app: CRITICAL cancel audit task %s failed: %v", taskID, err)
+	}
 }
 
 func (s *AuditService) listOccurrencesByLevel(ctx context.Context, taskID, level string) ([]string, error) {
+	return s.listOccurrencesByLevels(ctx, taskID, []string{level})
+}
+
+func (s *AuditService) listOccurrencesByLevels(ctx context.Context, taskID string, levels []string) ([]string, error) {
+	if len(levels) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(levels)), ",")
+	args := make([]any, 0, 1+len(levels))
+	args = append(args, taskID)
+	for _, lv := range levels {
+		args = append(args, lv)
+	}
 	rows, err := s.db.ReadDB().QueryContext(ctx, `SELECT occurrence_id FROM finding_occurrences
-		WHERE task_id = ? AND evidence_level = ? AND validity = 'valid' ORDER BY updated_at`, taskID, level)
+		WHERE task_id = ? AND validity = 'valid' AND evidence_level IN (`+placeholders+`) ORDER BY updated_at`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +535,40 @@ func (s *AuditService) readTaskPatchProofSpecs(ctx context.Context, taskID strin
 	return cfg.Specs
 }
 
+func (s *AuditService) readTaskVerifierModel(ctx context.Context, taskID string) *ModelConfig {
+	var cfgRaw string
+	if err := s.db.ReadDB().QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err != nil {
+		return nil
+	}
+	var cfg struct {
+		VerifierModel *ModelConfig `json:"verifier_model"`
+	}
+	if json.Unmarshal([]byte(cfgRaw), &cfg) != nil || cfg.VerifierModel == nil {
+		return nil
+	}
+	return cfg.VerifierModel
+}
+
+func (s *AuditService) readTaskRunOptions(ctx context.Context, taskID string) (bool, string) {
+	var cfgRaw string
+	if err := s.db.ReadDB().QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err != nil {
+		return false, ""
+	}
+	var cfg struct {
+		RunPatchProof bool   `json:"run_patch_proof"`
+		PoCImage      string `json:"poc_image"`
+	}
+	if json.Unmarshal([]byte(cfgRaw), &cfg) != nil {
+		return false, ""
+	}
+	return cfg.RunPatchProof, cfg.PoCImage
+}
+
 func (s *AuditService) saveTaskPatchProofSpecs(ctx context.Context, taskID string, specs map[string]audit.PatchProofSpec) error {
+	return s.saveTaskConfigFields(ctx, taskID, map[string]any{"patch_proof_specs": specs})
+}
+
+func (s *AuditService) saveTaskConfigFields(ctx context.Context, taskID string, fields map[string]any) error {
 	return s.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var cfgRaw string
 		if err := tx.QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err != nil {
@@ -455,9 +576,13 @@ func (s *AuditService) saveTaskPatchProofSpecs(ctx context.Context, taskID strin
 		}
 		cfg := map[string]any{}
 		if strings.TrimSpace(cfgRaw) != "" {
-			_ = json.Unmarshal([]byte(cfgRaw), &cfg)
+			if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+				return fmt.Errorf("app: corrupt task config_json for %s: %w", taskID, err)
+			}
 		}
-		cfg["patch_proof_specs"] = specs
+		for k, v := range fields {
+			cfg[k] = v
+		}
 		next, err := json.Marshal(cfg)
 		if err != nil {
 			return err
@@ -485,14 +610,16 @@ func (s *AuditService) readStage5DoneSeeds(ctx context.Context, taskID string) m
 }
 
 func (s *AuditService) markStage5SeedDone(ctx context.Context, taskID, occID string) {
-	_ = s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+	if err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var cfgRaw string
 		if err := tx.QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err != nil {
 			return err
 		}
 		cfg := map[string]any{}
 		if strings.TrimSpace(cfgRaw) != "" {
-			_ = json.Unmarshal([]byte(cfgRaw), &cfg)
+			if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+				return fmt.Errorf("corrupt config_json: %w", err)
+			}
 		}
 		var list []string
 		if rawList, ok := cfg["stage5_done_seeds"].([]any); ok {
@@ -512,7 +639,9 @@ func (s *AuditService) markStage5SeedDone(ctx context.Context, taskID, occID str
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET config_json = ?, updated_at = ? WHERE task_id = ?`, string(next), time.Now().UTC().UnixMilli(), taskID)
 		return err
-	})
+	}); err != nil {
+		log.Printf("app: mark stage5 seed %s done for task %s failed: %v", occID, taskID, err)
+	}
 }
 
 func (s *AuditService) spawnAuditHunter(ctx context.Context, taskID string, inv audit.HunterInvocation, model ModelConfig, base *url.URL) ([]audit.CandidateFinding, error) {
@@ -612,51 +741,89 @@ func (s *AuditService) spawnAuditVerifier(ctx context.Context, taskID, projectID
 }
 
 func parseHunterCandidates(raw string) ([]audit.CandidateFinding, error) {
-	cleaned := stripJSONFence(raw)
-	if cleaned == "" {
+	if strings.TrimSpace(raw) == "" {
 		return nil, errors.New("app: hunter returned empty response")
 	}
-	var wrapped struct {
-		Candidates []audit.CandidateFinding `json:"candidates"`
-	}
-	if err := json.Unmarshal([]byte(cleaned), &wrapped); err == nil && wrapped.Candidates != nil {
-		return wrapped.Candidates, nil
-	}
-	var direct []audit.CandidateFinding
-	if err := json.Unmarshal([]byte(cleaned), &direct); err == nil {
-		return direct, nil
+	for _, cand := range extractJSONCandidates(raw) {
+		var wrapped struct {
+			Candidates []audit.CandidateFinding `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(cand), &wrapped); err == nil && wrapped.Candidates != nil {
+			return wrapped.Candidates, nil
+		}
+		var direct []audit.CandidateFinding
+		if err := json.Unmarshal([]byte(cand), &direct); err == nil {
+			return direct, nil
+		}
 	}
 	return nil, errors.New("app: hunter response is not valid candidates JSON")
 }
 
 func parseVerifierVerdict(raw string) (audit.VerifierVerdict, error) {
-	cleaned := stripJSONFence(raw)
-	if cleaned == "" {
+	if strings.TrimSpace(raw) == "" {
 		return audit.VerifierVerdict{}, errors.New("app: verifier returned empty response")
 	}
-	var v audit.VerifierVerdict
-	if err := json.Unmarshal([]byte(cleaned), &v); err != nil {
-		return audit.VerifierVerdict{}, fmt.Errorf("app: decode verifier JSON: %w", err)
+	var lastErr error
+	for _, cand := range extractJSONCandidates(raw) {
+		var v audit.VerifierVerdict
+		if err := json.Unmarshal([]byte(cand), &v); err != nil {
+			lastErr = err
+			continue
+		}
+		if v.Verdict == "support" || v.Verdict == "reject" || v.Verdict == "insufficient" {
+			return v, nil
+		}
+		lastErr = fmt.Errorf("app: invalid verifier verdict %q", v.Verdict)
 	}
-	if v.Verdict != "support" && v.Verdict != "reject" && v.Verdict != "insufficient" {
-		return audit.VerifierVerdict{}, fmt.Errorf("app: invalid verifier verdict %q", v.Verdict)
+	if lastErr != nil {
+		return audit.VerifierVerdict{}, fmt.Errorf("app: decode verifier JSON: %w", lastErr)
 	}
-	return v, nil
+	return audit.VerifierVerdict{}, errors.New("app: verifier response is not valid verdict JSON")
 }
 
-func stripJSONFence(s string) string {
+// extractJSONCandidates 从模型文本中依次提取整段 JSON、全部 fenced 代码块、以及末尾起各顶层 JSON 值，
+// 避免前后夹带自然语言说明或代码片段中的 `{label}` 干扰解析。
+func extractJSONCandidates(s string) []string {
 	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "```") {
-		if _, rest, ok := strings.Cut(trimmed, "\n"); ok {
-			trimmed = rest
-		}
-		if idx := strings.LastIndex(trimmed, "```"); idx >= 0 {
-			trimmed = trimmed[:idx]
-		}
-		trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" {
+		return nil
 	}
-	if start := strings.IndexAny(trimmed, "{["); start > 0 {
-		trimmed = trimmed[start:]
+	var out []string
+	add := func(v string) {
+		t := strings.TrimSpace(v)
+		if t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
 	}
-	return strings.TrimSpace(trimmed)
+	add(trimmed)
+	rest := trimmed
+	for {
+		_, afterOpen, ok := strings.Cut(rest, "```")
+		if !ok {
+			break
+		}
+		block, afterClose, ok := strings.Cut(afterOpen, "```")
+		if !ok {
+			break
+		}
+		rest = afterClose
+		if nl := strings.IndexByte(block, '\n'); nl >= 0 {
+			header := strings.TrimSpace(block[:nl])
+			if header == "" || strings.EqualFold(header, "json") {
+				block = block[nl+1:]
+			}
+		}
+		add(block)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != '{' && trimmed[i] != '[' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(trimmed[i:]))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err == nil {
+			add(string(raw))
+		}
+	}
+	return out
 }

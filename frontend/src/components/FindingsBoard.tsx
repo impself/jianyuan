@@ -95,8 +95,8 @@ export function FindingsBoard({
                 <span className="num text-sm text-fg-ghost">/</span>
                 <SlidingNumber value={dimension.denominator} className="font-display text-sm leading-none text-fg-faint" />
               </span>
-              <span className={join("text-[10.5px]", complete ? "text-ok" : "text-warn")}>
-                {complete ? "已全覆盖" : `缺 ${dimension.denominator - dimension.numerator} 项`}
+              <span className={join("text-[10.5px]", dimension.denominator === 0 ? "text-fg-ghost" : complete ? "text-ok" : "text-warn")}>
+                {dimension.denominator === 0 ? "无适用项" : complete ? "已全覆盖" : `缺 ${dimension.denominator - dimension.numerator} 项`}
               </span>
               {(dimension.gap_reasons ?? []).length > 0 && (
                 <span className="truncate text-[10px] text-fg-ghost" title={(dimension.gap_reasons ?? []).join("；")}>

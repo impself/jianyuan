@@ -16,13 +16,14 @@ import {
 import { toast } from "sonner";
 
 import { AuditService } from "../../bindings/yuanjian/internal/app";
+import type { ModelConfig } from "../../bindings/yuanjian/internal/app";
 import type {
   AuditPreview,
   AuditTaskSummary,
   BlindReviewDetail,
   CoverageSummary,
   FindingItemView,
-  PatchProofSpec,
+  UnknownModelCallView,
   WorkItemView,
 } from "../../bindings/yuanjian/internal/audit";
 import { BlindReviewWorkbench, PatchProofPanel } from "../components/BlindReviewDrawer";
@@ -40,6 +41,8 @@ import { Tabs } from "../fx/Tabs";
 import type { TabItem } from "../fx/Tabs";
 import { Button, fieldClass, join } from "../components/ui";
 import { describeError } from "../lib/errors";
+import { defaultModelAPI, modelAPIOptions, modelPresets } from "../lib/modelPresets";
+import { parsePatchFilesJSON, parsePatchProofSpecsJSON, splitShellArgs } from "../lib/patchProof";
 import { sceneMeta, semgrepSkipLabel, taskStateMeta, tierMeta, workItemStateMeta } from "../lib/status";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
@@ -79,130 +82,9 @@ function parseLines(raw: string): string[] {
     .filter((item) => item !== "");
 }
 
-function splitCommand(raw: string): string[] {
-  return raw
-    .split(/\s+/)
-    .map((item) => item.trim())
-    .filter((item) => item !== "");
-}
-
 function isNoRevisionError(err: unknown): boolean {
   const msg = describeError(err).toLowerCase();
   return msg.includes("no locked revision") || msg.includes("record not found");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readStringRecord(value: unknown, label: string): { files: Record<string, string> | null; error: string | null } {
-  if (!isRecord(value)) {
-    return { files: null, error: `${label} 必须为 {"相对路径": "修复后全文"} 对象` };
-  }
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v !== "string" || k.trim() === "") {
-      return { files: null, error: `${label} 条目 ${k} 必须是有效的字符串内容` };
-    }
-    out[k.trim()] = v;
-  }
-  return { files: Object.keys(out).length > 0 ? out : null, error: null };
-}
-
-function readOptionalStringArray(value: unknown, label: string): { list: string[] | null; error: string | null } {
-  if (value === undefined || value === null) return { list: null, error: null };
-  if (!Array.isArray(value)) return { list: null, error: `${label} 必须为字符串数组` };
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string" || item.trim() === "") {
-      return { list: null, error: `${label} 中的每一项必须为非空字符串` };
-    }
-    out.push(item);
-  }
-  return { list: out.length > 0 ? out : null, error: null };
-}
-
-function parsePatchFilesJSON(raw: string): { files: Record<string, string> | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (trimmed === "") return { files: null, error: null };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (err) {
-    return { files: null, error: "补丁文件 JSON 解析失败：" + describeError(err) };
-  }
-  return readStringRecord(parsed, "补丁文件 JSON");
-}
-
-function parsePatchProofSpecsJSON(raw: string): { specs: Record<string, PatchProofSpec> | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (trimmed === "") return { specs: null, error: null };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (err) {
-    return { specs: null, error: "阶段 4 验证材料 JSON 解析失败：" + describeError(err) };
-  }
-  if (!isRecord(parsed)) {
-    return { specs: null, error: '阶段 4 验证材料 JSON 必须为 {"occurrence_id": { ... }} 对象' };
-  }
-  const out: Record<string, PatchProofSpec> = {};
-  for (const [rawKey, entry] of Object.entries(parsed)) {
-    const key = rawKey.trim();
-    if (key === "") {
-      return { specs: null, error: "阶段 4 验证材料的 occurrence_id 键不能为空" };
-    }
-    if (key === "*") {
-      return { specs: null, error: '禁止使用通配符 "*"，请将每份验证材料精确绑定到具体 occurrence_id' };
-    }
-    if (!isRecord(entry)) {
-      return { specs: null, error: `问题 ${key} 的验证材料必须为 JSON 对象` };
-    }
-    const occField = typeof entry.OccurrenceID === "string" ? entry.OccurrenceID.trim() : "";
-    if (occField !== "" && occField !== key) {
-      return { specs: null, error: `问题 ${key} 的 OccurrenceID (${occField}) 与对象键不一致` };
-    }
-    const pocCmd = readOptionalStringArray(entry.PoCCommand, `${key}.PoCCommand`);
-    if (pocCmd.error !== null) return { specs: null, error: pocCmd.error };
-    if (pocCmd.list === null) {
-      return { specs: null, error: `问题 ${key} 缺少必填的 PoCCommand 非空字符串数组` };
-    }
-    const marker = typeof entry.ExpectedPoCMarker === "string" ? entry.ExpectedPoCMarker.trim() : "";
-    if (marker === "") {
-      return { specs: null, error: `问题 ${key} 缺少必填的 ExpectedPoCMarker 漏洞复现标记` };
-    }
-    const buildCmd = readOptionalStringArray(entry.BuildCommand, `${key}.BuildCommand`);
-    if (buildCmd.error !== null) return { specs: null, error: buildCmd.error };
-    const baselineCmd = readOptionalStringArray(entry.BaselineTestCmd, `${key}.BaselineTestCmd`);
-    if (baselineCmd.error !== null) return { specs: null, error: baselineCmd.error };
-    let patchFiles: Record<string, string> | null = null;
-    if (entry.PatchFiles !== undefined && entry.PatchFiles !== null) {
-      const parsedPatch = readStringRecord(entry.PatchFiles, `${key}.PatchFiles`);
-      if (parsedPatch.error !== null) return { specs: null, error: parsedPatch.error };
-      patchFiles = parsedPatch.files;
-    }
-    const timeoutVal =
-      typeof entry.Timeout === "number" && Number.isFinite(entry.Timeout) && entry.Timeout >= 0
-        ? entry.Timeout
-        : 60_000_000_000;
-    out[key] = {
-      OccurrenceID: key,
-      ProjectID: "",
-      TaskID: "",
-      RevisionID: "",
-      Image: typeof entry.Image === "string" ? entry.Image.trim() : "",
-      BuildCommand: buildCmd.list,
-      BuildArtifactRel: typeof entry.BuildArtifactRel === "string" ? entry.BuildArtifactRel.trim() : "",
-      BaselineTestCmd: baselineCmd.list,
-      PoCFileRel: typeof entry.PoCFileRel === "string" ? entry.PoCFileRel.trim() : "",
-      PoCContent: typeof entry.PoCContent === "string" ? entry.PoCContent : "",
-      PoCCommand: pocCmd.list,
-      ExpectedPoCMarker: marker,
-      PatchFiles: patchFiles,
-      Timeout: timeoutVal,
-    };
-  }
-  return { specs: Object.keys(out).length > 0 ? out : null, error: null };
 }
 
 /** 六阶段发光流水线导航：走到哪一阶段，那一格就被内核色点亮。 */
@@ -267,6 +149,13 @@ export function AuditView() {
   const [skipTierC, setSkipTierC] = useState(false);
   const [runPatchProofFlag, setRunPatchProofFlag] = useState(false);
   const [proofSpecsJson, setProofSpecsJson] = useState("");
+  const [verifierProvider, setVerifierProvider] = useState("");
+  const [verifierModel, setVerifierModel] = useState<ModelConfig>({
+    Provider: "",
+    BaseURL: "",
+    Model: "",
+    API: defaultModelAPI,
+  });
   const [needsRevision, setNeedsRevision] = useState(false);
   const [preview, setPreview] = useState<AuditPreview | null>(null);
   const [tasks, setTasks] = useState<AuditTaskSummary[]>([]);
@@ -282,24 +171,62 @@ export function AuditView() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verifiedPatches, setVerifiedPatches] = useState<Record<string, string>>({});
+  const [unknownCalls, setUnknownCalls] = useState<UnknownModelCallView[]>([]);
+  const [unknownReason, setUnknownReason] = useState("");
 
   const detailSeqRef = useRef(0);
+  const tasksSeqRef = useRef(0);
+  const itemsSeqRef = useRef(0);
+  const findingsSeqRef = useRef(0);
+  const unknownSeqRef = useRef(0);
 
   useEffect(() => {
+    detailSeqRef.current++;
+    tasksSeqRef.current++;
+    itemsSeqRef.current++;
+    findingsSeqRef.current++;
+    unknownSeqRef.current++;
     setPreview(null);
     setActiveTaskID(null);
     setItems([]);
     setSelectedItem(null);
+    setSelectedFinding(null);
+    setBlindDetail(null);
+    setDrawerOpen(false);
     setCoverage(null);
     setProofSpecsJson("");
+    setVerifierProvider("");
+    setVerifierModel({ Provider: "", BaseURL: "", Model: "", API: defaultModelAPI });
+    setUnknownCalls([]);
+    setUnknownReason("");
     setNeedsRevision(false);
     setError(null);
   }, [revisionID]);
 
+  const loadUnknownCalls = useCallback(async () => {
+    if (projectID === null) {
+      setUnknownCalls([]);
+      return;
+    }
+    const seq = ++unknownSeqRef.current;
+    try {
+      const rows = (await AuditService.ListUnknownModelCalls(projectID)) ?? [];
+      if (seq === unknownSeqRef.current) setUnknownCalls(rows);
+    } catch (err) {
+      if (seq === unknownSeqRef.current) setError(describeError(err));
+    }
+  }, [projectID]);
+
+  useEffect(() => {
+    void loadUnknownCalls();
+  }, [loadUnknownCalls]);
+
   const loadTasks = useCallback(async () => {
     if (projectID === null) return;
+    const seq = ++tasksSeqRef.current;
     try {
       const rows = (await AuditService.ListAuditTasks(projectID)) ?? [];
+      if (seq !== tasksSeqRef.current) return;
       setTasks(rows);
       // 默认仅自动选中当前版本对应的任务，避免打开新版本时强选旧版本任务引发覆盖率 mismatch。
       setActiveTaskID((cur) => {
@@ -310,7 +237,7 @@ export function AuditView() {
         return match?.task_id ?? null;
       });
     } catch (err) {
-      setError(describeError(err));
+      if (seq === tasksSeqRef.current) setError(describeError(err));
     }
   }, [projectID, revisionID]);
 
@@ -320,20 +247,18 @@ export function AuditView() {
 
   useEffect(() => {
     if (activeTaskID === null) {
+      itemsSeqRef.current++;
       setItems([]);
       return;
     }
-    let cancelled = false;
+    const seq = ++itemsSeqRef.current;
     void AuditService.ListWorkItems(activeTaskID)
       .then((rows) => {
-        if (!cancelled) setItems(rows ?? []);
+        if (seq === itemsSeqRef.current) setItems(rows ?? []);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(describeError(err));
+        if (seq === itemsSeqRef.current) setError(describeError(err));
       });
-    return () => {
-      cancelled = true;
-    };
   }, [activeTaskID]);
 
   const activeTask = tasks.find((task) => task.task_id === activeTaskID) ?? null;
@@ -341,15 +266,18 @@ export function AuditView() {
 
   const loadFindings = useCallback(async () => {
     if (projectID === null) {
+      findingsSeqRef.current++;
       setFindings([]);
       setCoverage(null);
       return;
     }
+    const seq = ++findingsSeqRef.current;
     // 将当前版本问题、跨版本活跃修复单与覆盖率解耦：即使旧版本覆盖率不可查询，也不影响活跃修复单显示与验收关单。
     const [revResult, repairsResult] = await Promise.allSettled([
       revisionID !== null ? AuditService.ListFindings(projectID, revisionID, "") : Promise.resolve([]),
       AuditService.ListActiveRepairs(projectID),
     ]);
+    if (seq !== findingsSeqRef.current) return;
     const merged = new Map<string, FindingItemView>();
     if (revResult.status === "fulfilled") {
       for (const item of revResult.value ?? []) merged.set(item.occurrence_id, item);
@@ -367,15 +295,18 @@ export function AuditView() {
 
     if (revisionID !== null && activeTaskID !== null && activeTaskRevID === revisionID) {
       try {
-        setCoverage(await AuditService.SummarizeCoverage(projectID, activeTaskID, revisionID));
+        const cov = await AuditService.SummarizeCoverage(projectID, activeTaskID, revisionID);
+        if (seq !== findingsSeqRef.current) return;
+        setCoverage(cov);
       } catch (err) {
+        if (seq !== findingsSeqRef.current) return;
         setCoverage(null);
         firstErr ??= describeError(err);
       }
     } else {
       setCoverage(null);
     }
-    if (firstErr !== null) setError(firstErr);
+    if (firstErr !== null && seq === findingsSeqRef.current) setError(firstErr);
   }, [projectID, revisionID, activeTaskID, activeTaskRevID]);
 
   useEffect(() => {
@@ -410,9 +341,14 @@ export function AuditView() {
       void loadTasks();
       void loadFindings();
       if (activeTaskID !== null) {
+        const seq = ++itemsSeqRef.current;
         void AuditService.ListWorkItems(activeTaskID)
-          .then((rows) => setItems(rows ?? []))
-          .catch((err: unknown) => setError(describeError(err)));
+          .then((rows) => {
+            if (seq === itemsSeqRef.current) setItems(rows ?? []);
+          })
+          .catch((err: unknown) => {
+            if (seq === itemsSeqRef.current) setError(describeError(err));
+          });
       }
     }, 3000);
     return () => window.clearInterval(timer);
@@ -488,11 +424,54 @@ export function AuditView() {
     }
   };
 
+  const resolveVerifierModel = (): { config: ModelConfig | null; error: string | null } => {
+    if (verifierProvider === "") return { config: null, error: null };
+    const cfg: ModelConfig = {
+      Provider: verifierProvider,
+      BaseURL: verifierModel.BaseURL.trim(),
+      Model: verifierModel.Model.trim(),
+      API: verifierModel.API || defaultModelAPI,
+    };
+    if (!isModelUsable(cfg, providers)) {
+      return { config: null, error: "请填写完整的异构盲复核模型配置（端点与模型名），并确认已在设置页保存该供应商密钥" };
+    }
+    return { config: cfg, error: null };
+  };
+
+  const selectVerifierProvider = (provider: string): void => {
+    setVerifierProvider(provider);
+    if (provider === "") {
+      setVerifierModel({ Provider: "", BaseURL: "", Model: "", API: defaultModelAPI });
+      return;
+    }
+    const preset = modelPresets.find((p) => p.Provider === provider);
+    if (provider === modelConfig.Provider) {
+      setVerifierModel({
+        Provider: provider,
+        BaseURL: modelConfig.BaseURL,
+        Model: modelConfig.Model,
+        API: modelConfig.API || defaultModelAPI,
+      });
+      return;
+    }
+    setVerifierModel({
+      Provider: provider,
+      BaseURL: preset?.BaseURL ?? "",
+      Model: "",
+      API: preset?.API ?? defaultModelAPI,
+    });
+  };
+
   const startFullAudit = async (): Promise<void> => {
     const req = buildRequest();
     if (req === null) return;
     if (!isModelUsable(modelConfig, providers)) {
       setError("请先在设置页配置模型与对应供应商密钥后再启动全流程审计");
+      return;
+    }
+    const verifier = resolveVerifierModel();
+    if (verifier.error !== null) {
+      setError(verifier.error);
       return;
     }
     const parsedSpecs = runPatchProofFlag ? parsePatchProofSpecsJSON(proofSpecsJson) : { specs: null, error: null };
@@ -507,6 +486,7 @@ export function AuditView() {
       const res = await AuditService.StartFullAudit({
         plan: req,
         model: modelConfig,
+        verifier_model: verifier.config,
         run_patch_proof: runPatchProofFlag,
         poc_image: runPatchProofFlag ? "python:3.12-slim" : "",
         patch_proof_specs: parsedSpecs.specs,
@@ -549,10 +529,10 @@ export function AuditView() {
       Image: input.image,
       BuildCommand: null,
       BuildArtifactRel: "",
-      BaselineTestCmd: splitCommand(input.baselineTestCmd),
+      BaselineTestCmd: splitShellArgs(input.baselineTestCmd),
       PoCFileRel: input.pocFileRel,
       PoCContent: input.pocContent,
-      PoCCommand: splitCommand(input.pocCommand),
+      PoCCommand: splitShellArgs(input.pocCommand),
       ExpectedPoCMarker: input.expectedPoCMarker,
       PatchFiles: parsedPatch.files,
       Timeout: 60_000_000_000,
@@ -561,7 +541,10 @@ export function AuditView() {
         if (res?.patch_art_id) {
           setVerifiedPatches((prev) => ({ ...prev, [finding.occurrence_id]: res.patch_art_id ?? "" }));
         }
-        toast.success(`补丁判据完成：${res?.status ?? "done"}（${res?.evidence_level ?? ""}）`);
+        const status = res?.status ?? "done";
+        const msg = `补丁判据结果：${status}（${res?.evidence_level ?? ""}）${res?.reason ? ` · ${res.reason}` : ""}`;
+        if (status === "proved") toast.success(msg);
+        else toast.warning(msg);
         return refreshAfterAction(finding.occurrence_id);
       })
       .catch((err: unknown) => setError(describeError(err)))
@@ -610,23 +593,29 @@ export function AuditView() {
           <Tabs id="audit-tabs" items={tabItems} value={tab} onChange={setTab} />
         </div>
 
+        {error !== null && (
+          <div className="shrink-0 px-5 pt-2">
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2 rounded-[10px] border border-bad/35 bg-bad-soft px-3 py-2 text-xs text-bad"
+            >
+              <span className="min-w-0 flex-1 break-words">{error}</span>
+              {(needsRevision || revisionID === null) && (
+                <Button variant="secondary" size="small" disabled={busy} onClick={() => void lockRevisionAndPreview()}>
+                  <Lock className="size-3.5" aria-hidden="true" />
+                  锁定版本并预览
+                </Button>
+              )}
+              <Button variant="ghost" size="small" onClick={() => setError(null)}>
+                关闭
+              </Button>
+            </div>
+          </div>
+        )}
+
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
           {tab === "pipeline" && (
             <div className="space-y-3">
-              {error !== null && (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center gap-2 rounded-[10px] border border-bad/35 bg-bad-soft px-3 py-2 text-xs text-bad"
-                >
-                  <span>{error}</span>
-                  {(needsRevision || revisionID === null) && (
-                    <Button variant="secondary" size="small" disabled={busy} onClick={() => void lockRevisionAndPreview()}>
-                      <Lock className="size-3.5" aria-hidden="true" />
-                      锁定版本并预览
-                    </Button>
-                  )}
-                </div>
-              )}
               {error === null && revisionID === null && (
                 <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
                   <span>当前项目尚未锁定版本快照，请先锁定版本再预览或启动审计。</span>
@@ -634,6 +623,74 @@ export function AuditView() {
                     <Lock className="size-3.5" aria-hidden="true" />
                     锁定版本并预览
                   </Button>
+                </div>
+              )}
+
+              {unknownCalls.length > 0 && (
+                <div className="space-y-2 rounded-[12px] border border-warn/40 bg-warn/10 p-3 text-xs">
+                  <p className="font-medium text-warn">存在 {unknownCalls.length} 条状态未知的模型调用，须人工核实后才能重跑或关单：</p>
+                  <input
+                    className={fieldClass}
+                    value={unknownReason}
+                    onChange={(event) => setUnknownReason(event.target.value)}
+                    aria-label="未知调用处置理由"
+                    placeholder="填写核实理由（例如：供应商账单无此请求，确认未计费）"
+                  />
+                  <div className="space-y-1.5">
+                    {unknownCalls.map((call) => (
+                      <div key={call.call_id} className="flex flex-wrap items-center gap-2 rounded-[8px] border border-line bg-card/70 px-2.5 py-1.5">
+                        <span className="font-mono text-[11px] text-fg">{call.call_id.slice(-8)}</span>
+                        <span className="text-[11px] text-fg-subtle">{call.model}</span>
+                        {call.file_path && <span className="font-mono text-[11px] text-fg-subtle">{call.file_path}</span>}
+                        {call.pending_review_key && <span className="text-[10.5px] text-fg-faint">复核：{call.pending_review_key}</span>}
+                        <span className="flex-1" />
+                        <Button
+                          variant="secondary"
+                          size="small"
+                          disabled={busy || projectID === null}
+                          onClick={() => {
+                            if (projectID === null) return;
+                            const why = unknownReason.trim();
+                            if (why === "") {
+                              setError("请先填写人工核实理由再处置未知模型调用");
+                              return;
+                            }
+                            void AuditService.ResolveUnknownCall(projectID, call.call_id, "release_retry", "local-operator", why)
+                              .then(() => {
+                                toast.success("已标记未计费并复位对应项，可继续恢复执行");
+                                setUnknownReason("");
+                                return Promise.all([loadUnknownCalls(), loadTasks(), loadFindings()]);
+                              })
+                              .catch((err: unknown) => setError(describeError(err)));
+                          }}
+                        >
+                          确认未计费并重跑
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          disabled={busy || projectID === null}
+                          onClick={() => {
+                            if (projectID === null) return;
+                            const why = unknownReason.trim();
+                            if (why === "") {
+                              setError("请先填写人工核实理由再处置未知模型调用");
+                              return;
+                            }
+                            void AuditService.ResolveUnknownCall(projectID, call.call_id, "skip_item", "local-operator", why)
+                              .then(() => {
+                                toast.warning("已保留未知账本记录并跳过对应项");
+                                setUnknownReason("");
+                                return Promise.all([loadUnknownCalls(), loadTasks(), loadFindings()]);
+                              })
+                              .catch((err: unknown) => setError(describeError(err)));
+                          }}
+                        >
+                          保留记录并跳过
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -695,6 +752,52 @@ export function AuditView() {
                   />
                 </div>
 
+                <div className="grid gap-2 md:grid-cols-4">
+                  <select
+                    className={fieldClass}
+                    aria-label="盲复核模型供应商"
+                    value={verifierProvider}
+                    onChange={(event) => selectVerifierProvider(event.target.value)}
+                  >
+                    <option value="">盲复核：跟随主模型（同构）</option>
+                    {providers.map((p) => (
+                      <option key={p} value={p}>
+                        盲复核：{p}{p === modelConfig.Provider ? "（可换异构模型名）" : "（异构供应商）"}
+                      </option>
+                    ))}
+                  </select>
+                  {verifierProvider !== "" && (
+                    <>
+                      <input
+                        className={fieldClass}
+                        aria-label="盲复核模型名"
+                        value={verifierModel.Model}
+                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, Model: event.target.value }))}
+                        placeholder="复核模型名（例如 gpt-4o / glm-5.3）"
+                      />
+                      <input
+                        className={fieldClass}
+                        aria-label="盲复核端点 URL"
+                        value={verifierModel.BaseURL}
+                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, BaseURL: event.target.value }))}
+                        placeholder="https://.../v1"
+                      />
+                      <select
+                        className={fieldClass}
+                        aria-label="盲复核协议"
+                        value={verifierModel.API}
+                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, API: event.target.value }))}
+                      >
+                        {modelAPIOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                </div>
+
                 {runPatchProofFlag && (
                   <textarea
                     className={join(fieldClass, "min-h-[84px] font-mono text-[11px]")}
@@ -706,7 +809,10 @@ export function AuditView() {
                 )}
 
                 {activeTask !== null &&
-                  (activeTask.state === "running" || activeTask.state === "paused" || activeTask.state === "queued") && (
+                  (activeTask.state === "running" ||
+                    activeTask.state === "paused" ||
+                    activeTask.state === "queued" ||
+                    activeTask.state === "partial") && (
                     <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-pill/40 px-3 py-2 text-[11px]">
                       <span className="font-mono text-fg-subtle">
                         任务 {activeTask.task_id.slice(-8)} · {activeTask.current_stage}
@@ -727,13 +833,18 @@ export function AuditView() {
                           暂停
                         </Button>
                       )}
-                      {(activeTask.state === "paused" || activeTask.state === "queued") && (
+                      {(activeTask.state === "paused" || activeTask.state === "queued" || activeTask.state === "partial") && (
                         <Button
                           variant="primary"
                           size="small"
                           onClick={() => {
                             if (!isModelUsable(modelConfig, providers)) {
                               setError("请先在设置页配置模型与对应供应商密钥");
+                              return;
+                            }
+                            const verifier = resolveVerifierModel();
+                            if (verifier.error !== null) {
+                              setError(verifier.error);
                               return;
                             }
                             const parsedSpecs = runPatchProofFlag
@@ -746,7 +857,7 @@ export function AuditView() {
                             void AuditService.ResumeAudit(
                               activeTask.task_id,
                               modelConfig,
-                              null,
+                              verifier.config,
                               runPatchProofFlag,
                               runPatchProofFlag ? "python:3.12-slim" : "",
                               parsedSpecs.specs,
@@ -759,21 +870,23 @@ export function AuditView() {
                           }}
                         >
                           <RotateCw className="size-3.5" aria-hidden="true" />
-                          继续恢复
+                          {activeTask.state === "partial" ? "补跑 / 继续恢复" : "继续恢复"}
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="small"
-                        onClick={() =>
-                          void AuditService.CancelAudit(activeTask.task_id)
-                            .then(() => loadTasks())
-                            .catch((err: unknown) => setError(describeError(err)))
-                        }
-                      >
-                        <Square className="size-3.5" aria-hidden="true" />
-                        取消
-                      </Button>
+                      {activeTask.state !== "partial" && (
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          onClick={() =>
+                            void AuditService.CancelAudit(activeTask.task_id)
+                              .then(() => loadTasks())
+                              .catch((err: unknown) => setError(describeError(err)))
+                          }
+                        >
+                          <Square className="size-3.5" aria-hidden="true" />
+                          取消
+                        </Button>
+                      )}
                     </div>
                   )}
               </div>
@@ -900,7 +1013,7 @@ export function AuditView() {
               }}
               onCreateRepair={(row) => {
                 if (projectID === null) return;
-                const patchArtID = verifiedPatches[row.occurrence_id] ?? row.latest_patch_art_id ?? "";
+                const patchArtID = row.latest_patch_art_id || verifiedPatches[row.occurrence_id] || "";
                 void AuditService.CreateRepairTicket(projectID, row.occurrence_id, patchArtID, "local-operator")
                   .then((ticket) => {
                     toast.success(`已生成修复单 ${ticket?.task_id.slice(-6) ?? ""} 并交接 Coding Worktree`);
@@ -962,9 +1075,16 @@ export function AuditView() {
                 loadingDetail={loadingDetail}
                 onHumanDecide={(decision, reason) => {
                   if (projectID === null) return;
+                  const curLevel = blindDetail?.evidence_level ?? selectedFinding.evidence_level;
                   void AuditService.RecordHumanBlindDecision(projectID, selectedFinding.occurrence_id, "local-operator", decision, reason)
                     .then(() => {
-                      toast.success(decision === "support" ? "人工裁决支持，已晋升 E2" : "已记录驳回裁决");
+                      const msg =
+                        decision !== "support"
+                          ? "已记录驳回裁决"
+                          : curLevel === "E1"
+                            ? "人工裁决支持，已晋升 E2"
+                            : "已记录人工裁决支持";
+                      toast.success(msg);
                       return refreshAfterAction(selectedFinding.occurrence_id);
                     })
                     .catch((err: unknown) => setError(describeError(err)));
@@ -1004,6 +1124,7 @@ export function AuditView() {
               emptyHint("先在「问题总览」选一条问题，再来这里跑容器补丁判据。")
             ) : (
               <PatchProofPanel
+                key={selectedFinding.occurrence_id}
                 occurrenceID={selectedFinding.occurrence_id}
                 evidenceLevel={blindDetail?.evidence_level ?? selectedFinding.evidence_level}
                 logs={blindDetail?.patch_proof_logs ?? []}

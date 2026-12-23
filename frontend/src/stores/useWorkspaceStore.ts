@@ -407,7 +407,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     if (revision === null) throw new Error("后端没有返回版本");
     set({ revision });
     for (const mode of allModes) {
-      await openMode(mode, projectID);
+      // 若当前模式已停在某个会话上，刷新版本不得强行切走用户的浏览位置。
+      if (get().modes[mode].sessionID === null) {
+        await openMode(mode, projectID);
+      }
     }
   };
 

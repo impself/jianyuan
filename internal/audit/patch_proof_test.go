@@ -235,7 +235,7 @@ def echo_text(value: str) -> str:
 		t.Fatalf("expected missing build artifact blocked from E4, got %+v err=%v", missingBuild, err)
 	}
 
-	// 5) 补丁实际删除了断言时，Go 自算 Diff 必须拦截。
+	// 5) 无效补丁不得升 E4（明确断言 cheatRes）；针对 denied path 和覆盖 PoC 脚本的补丁必须 rejected。
 	occCheat := makeE2("Self-computed diff anti-cheat")
 	cheatRes, err := RunPatchProof(ctx, db, runner, PatchProofSpec{
 		OccurrenceID:      occCheat,
@@ -247,7 +247,24 @@ def echo_text(value: str) -> str:
 		ExpectedPoCMarker: "VULNERABLE_INJECTED:",
 		PatchFiles:        map[string]string{"cmd_helper.py": "assert False\n", "other.py": "# clean\n"},
 	})
-	// 先确保针对 denied path 的写入被拒绝
+	if err != nil || cheatRes.Status != "repro_only" || cheatRes.EvidenceLevel != "E3" {
+		t.Fatalf("expected invalid cheat patch stopped at E3/repro_only, got %+v err=%v", cheatRes, err)
+	}
+	// P0：补丁试图覆盖 PoC 脚本（即使大小写不同）必须被拒绝，严禁伪造 E4！
+	overwritePoC, err := RunPatchProof(ctx, db, runner, PatchProofSpec{
+		OccurrenceID:      occCheat,
+		Image:             "python:3.12-slim",
+		BaselineTestCmd:   []string{"python3", "-B", "test_ok.py"},
+		PoCFileRel:        "poc_inject.py",
+		PoCContent:        pocScript,
+		PoCCommand:        []string{"python3", "-B", "poc_inject.py"},
+		ExpectedPoCMarker: "VULNERABLE_INJECTED:",
+		PatchFiles:        map[string]string{"PoC_Inject.PY": "raise SystemExit(0)\n"},
+	})
+	if err != nil || overwritePoC.Status != "rejected" || !strings.Contains(overwritePoC.Reason, "patch_must_not_overwrite_poc") || overwritePoC.EvidenceLevel != "E3" {
+		t.Fatalf("expected patch overwriting PoC rejected at E3, got %+v err=%v", overwritePoC, err)
+	}
+	// 针对 denied path 的写入必须被拒绝
 	deniedRes, err := RunPatchProof(ctx, db, runner, PatchProofSpec{
 		OccurrenceID:      occCheat,
 		Image:             "python:3.12-slim",
@@ -261,7 +278,6 @@ def echo_text(value: str) -> str:
 	if err != nil || deniedRes.Status != "rejected" || !strings.Contains(deniedRes.Reason, "patch_path_denied") {
 		t.Fatalf("expected patch targeting denied path rejected, got %+v err=%v", deniedRes, err)
 	}
-	_ = cheatRes
 
 	// 再验证真实含删断言（在源码中放入 assert 并在 PatchFiles 删除）会被自算 Diff 拦截。
 	db2, proj2, rev2 := seedAuditProject(t, map[string]string{
@@ -302,5 +318,18 @@ def echo_text(value: str) -> str:
 	})
 	if err != nil || delAssert.Status != "rejected" || !strings.Contains(delAssert.Reason, "removed test assertion") {
 		t.Fatalf("expected removed assertion caught by Go self-computed diff, got %+v err=%v", delAssert, err)
+	}
+}
+
+func TestCheckPatchAntiCheatTestPathPrecision(t *testing.T) {
+	for _, allowed := range []string{"latest_x.py", "contest.py", "attestation.go"} {
+		if err := CheckPatchAntiCheat(map[string]string{allowed: "x = 1\n"}, ""); err != nil {
+			t.Fatalf("expected non-test file %s allowed, got %v", allowed, err)
+		}
+	}
+	for _, blocked := range []string{"conftest.py", "test_helper.py", "app_test.py", "tests/a.py", "pkg/test/a.py", "foo_test.go"} {
+		if err := CheckPatchAntiCheat(map[string]string{blocked: "x = 1\n"}, ""); err == nil {
+			t.Fatalf("expected test file %s rejected", blocked)
+		}
 	}
 }

@@ -513,17 +513,29 @@ func resolveSceneTargets(ctx context.Context, db *store.DB, project *store.Proje
 }
 
 func verifyRevisionMatchesHeadRef(ctx context.Context, rootPath, headRef string, files []analyzer.FileProfile) string {
+	if len(files) == 0 {
+		return ""
+	}
 	ref := cmp.Or(strings.TrimSpace(headRef), "HEAD")
 	gitBin, err := gitws.ResolveGitBin()
 	if err != nil {
 		return ""
 	}
-	for _, f := range files {
-		raw, err := gitws.RunGit(ctx, gitBin, rootPath, "show", ref+":"+f.Path)
-		if err != nil {
-			return fmt.Sprintf("revision_head_mismatch: %s missing in %s", f.Path, ref)
+	// 使用单次 git diff 避免逐文件启动子进程，并忽略 Windows CRLF/LF 行尾差异误报。
+	out, err := gitws.RunGit(ctx, gitBin, rootPath, "diff", "--ignore-cr-at-eol", "--name-only", ref)
+	if err != nil {
+		return fmt.Sprintf("revision_head_mismatch: failed to diff against %s", ref)
+	}
+	changed := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		p := normPath(strings.TrimRight(line, "\r"))
+		if p != "" {
+			changed[p] = true
 		}
-		if sha256Text(string(raw)) != f.FileHash {
+	}
+	// 仅对已在 headRef 中跟踪但内容变更的文件报 mismatch，未纳入 Git 的新文件不再误报与 HEAD 不一致。
+	for _, f := range files {
+		if changed[normPath(f.Path)] {
 			return fmt.Sprintf("revision_head_mismatch: %s content differs from %s", f.Path, ref)
 		}
 	}

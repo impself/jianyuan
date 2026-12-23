@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,15 +182,17 @@ func ensureVariantWorkItem(ctx context.Context, db *store.DB, itemID, taskID, fi
 	err := db.ReadDB().QueryRowContext(ctx, `SELECT state, COALESCE(session_id,''), COALESCE(skip_reason,'')
 		FROM work_items WHERE item_id = ?`, itemID).Scan(&state, &sessID, &skipReason)
 	if err == nil {
-		if state == "completed" {
+		if state == "completed" || state == "skipped" {
 			return true, nil
 		}
 		if skipReason == "unknown_model_call_requires_human" {
 			return false, fmt.Errorf("audit: variant work_item %s has unknown model call; human inspection required", itemID)
 		}
 		if sessID != "" {
-			var unknown int
-			_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, sessID).Scan(&unknown)
+			unknown, qErr := countUnresolvedUnknownCallsBySession(ctx, db, sessID)
+			if qErr != nil {
+				return false, fmt.Errorf("audit: check unknown model calls for variant %s: %w", itemID, qErr)
+			}
 			if unknown > 0 {
 				return false, fmt.Errorf("audit: variant work_item %s has unknown model call in session %s; human inspection required", itemID, sessID)
 			}
@@ -210,38 +214,148 @@ func ensureVariantWorkItem(ctx context.Context, db *store.DB, itemID, taskID, fi
 }
 
 func markVariantWorkItemDone(ctx context.Context, db *store.DB, itemID string) {
-	_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'completed', updated_at = ? WHERE item_id = ?`, time.Now().UTC().UnixMilli(), itemID)
 		return err
-	})
+	}); err != nil {
+		log.Printf("audit: mark variant work_item %s done failed: %v", itemID, err)
+	}
 }
 
 func markVariantWorkItemFailed(ctx context.Context, db *store.DB, itemID string, cause error) {
 	reason := cause.Error()
 	var sessID string
-	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(session_id,'') FROM work_items WHERE item_id = ?`, itemID).Scan(&sessID)
-	if sessID != "" {
-		var unknown int
-		_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, sessID).Scan(&unknown)
-		if unknown > 0 {
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(session_id,'') FROM work_items WHERE item_id = ?`, itemID).Scan(&sessID); err != nil {
+		log.Printf("audit: read session_id for variant work_item %s failed: %v", itemID, err)
+		reason = "unknown_model_call_requires_human"
+	} else if sessID != "" {
+		unknown, err := countUnresolvedUnknownCallsBySession(ctx, db, sessID)
+		if err != nil {
+			log.Printf("audit: check unknown model calls for variant %s failed: %v", itemID, err)
+			reason = "unknown_model_call_requires_human"
+		} else if unknown > 0 {
 			reason = "unknown_model_call_requires_human"
 		}
 	}
-	_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'failed', skip_reason = ?, updated_at = ? WHERE item_id = ?`, reason, time.Now().UTC().UnixMilli(), itemID)
 		return err
-	})
+	}); err != nil {
+		log.Printf("audit: mark variant work_item %s failed state error: %v", itemID, err)
+	}
 }
 
 func buildVariantKeywords(vulnClass, sink, source string) []string {
 	var out []string
-	for _, raw := range []string{sink, source, vulnClass} {
-		tok := strings.TrimSpace(strings.TrimSuffix(raw, "(...)"))
-		if len(tok) >= 3 {
-			out = append(out, strings.ToLower(tok))
+	add := func(tok string) {
+		k := strings.ToLower(strings.TrimSpace(tok))
+		if len(k) < 3 || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	for _, raw := range []string{sink, source} {
+		for _, tok := range extractCallTokens(raw) {
+			add(tok)
 		}
 	}
+	add(vulnClass)
 	return out
+}
+
+// extractCallTokens 从模型输出的 Sink/Source 表达式（如 `subprocess.run(f"printf %s {v}", shell=True)`）
+// 中抽取稳定调用标识符（如 `subprocess.run`），忽略引号字面量与 `param:` 等泛化前缀。
+func extractCallTokens(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(strings.ToLower(s), "param:") {
+		return nil
+	}
+	stripped := stripQuotedLiterals(s)
+	trimmed := strings.TrimSpace(strings.TrimSuffix(stripped, "(...)"))
+	if trimmed != "" && isIdentChain(trimmed) {
+		return []string{trimmed}
+	}
+	var tokens []string
+	n := len(stripped)
+	for i := 0; i < n; {
+		if !isIdentStart(stripped[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < n && isIdentPart(stripped[i]) {
+			i++
+		}
+		tok := strings.Trim(stripped[start:i], ".")
+		j := i
+		for j < n && (stripped[j] == ' ' || stripped[j] == '\t') {
+			j++
+		}
+		isCall := j < n && stripped[j] == '('
+		hasDot := strings.Contains(tok, ".")
+		if tok == "" || isNoisyVariantToken(strings.ToLower(tok)) {
+			continue
+		}
+		if (isCall && len(tok) >= 4) || (hasDot && len(tok) >= 5) {
+			tokens = append(tokens, tok)
+		}
+	}
+	return tokens
+}
+
+func stripQuotedLiterals(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func isIdentChain(s string) bool {
+	if !isIdentStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isIdentPart(s[i]) {
+			return false
+		}
+	}
+	return !strings.HasSuffix(s, ".") && !strings.Contains(s, "..")
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9') || c == '.'
+}
+
+func isNoisyVariantToken(tok string) bool {
+	switch tok {
+	case "true", "false", "none", "self", "print", "format", "shell", "text", "check", "input", "value", "args":
+		return true
+	default:
+		return false
+	}
 }
 
 func scanVariantCandidateFiles(scope workspace.Scope, manifest []workspace.FileManifest, keywords []string) []string {

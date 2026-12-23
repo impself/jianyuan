@@ -382,4 +382,101 @@ func TestMatchRecheckTargetPrecisionAndSymbolIsolation(t *testing.T) {
 	if gotDiffSym != "" {
 		t.Fatalf("expected different symbol never matched by proximity, got %q", gotDiffSym)
 	}
+	// 整批候选顺序为 [line 11, line 10] 时，精确第 10 行必须优先拿走 F10，绝不被第 11 行近距抢占。
+	assigned := assignRecheckTargets([]CandidateFinding{
+		{FilePath: "x.py", StartLine: 11, EndLine: 11, VulnClass: "logic"},
+		{FilePath: "x.py", StartLine: 10, EndLine: 10, VulnClass: "logic"},
+	}, brief)
+	if assigned[1] != "F10" {
+		t.Fatalf("expected exact line 10 candidate assigned F10 even when line 11 appears first, got %v", assigned)
+	}
+}
+
+func TestVariantWorkItemNotClaimedByStage2AfterRestart(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{
+		"main.c": "int main(void) { return 0; }\n",
+	})
+	st, err := StartStage01(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull,
+	}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := scanflow.New(db, nil, 8)
+	if err := s.RunWorkItems(ctx, st.TaskID, func(ctx context.Context, _ string, it scanflow.WorkItem) error {
+		_, _, rErr := db.ReadArtifact(ctx, it.BriefArtID)
+		return rErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStage(ctx, st.TaskID, "stage5"); err != nil {
+		t.Fatal(err)
+	}
+	const varID = "variant:seed:1:main.c"
+	if _, err := ensureVariantWorkItem(ctx, db, varID, st.TaskID, "main.c"); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := scanflow.New(db, nil, 8)
+	rep, err := restarted.RecoverOnStartup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.RequeuedItems != 0 {
+		t.Fatalf("expected stage 5 variant work item excluded from stage 2 requeue, got requeued=%d", rep.RequeuedItems)
+	}
+	var state, reason string
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT state, COALESCE(skip_reason,'') FROM work_items WHERE item_id = ?`, varID).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || reason != "interrupted_stage5_variant" {
+		t.Fatalf("expected failed/interrupted_stage5_variant, got %s/%q", state, reason)
+	}
+	if err := restarted.RunWorkItems(ctx, st.TaskID, func(_ context.Context, _ string, it scanflow.WorkItem) error {
+		t.Fatalf("stage 2 must not claim stage 5 variant work item %s", it.ItemID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 无未知模型调用的中断变体项在阶段 5 可安全置回 running 续跑。
+	skip, err := ensureVariantWorkItem(ctx, db, varID, st.TaskID, "main.c")
+	if err != nil || skip {
+		t.Fatalf("expected interrupted variant item resumable without skip, skip=%v err=%v", skip, err)
+	}
+}
+
+func TestExtractVariantKeywordsFromModelExpressions(t *testing.T) {
+	kws := buildVariantKeywords("command_injection", `subprocess.run(f"printf %s {value}", shell=True, capture_output=True)`, `param:value`)
+	want := []string{"subprocess.run", "command_injection"}
+	if strings.Join(kws, ",") != strings.Join(want, ",") {
+		t.Fatalf("expected %v, got %v", want, kws)
+	}
+	kws2 := buildVariantKeywords("buffer_overflow", "strcpy(buf, s)", "sys.argv[1]")
+	if strings.Join(kws2, ",") != "strcpy,sys.argv,buffer_overflow" {
+		t.Fatalf("unexpected keywords for strcpy/sys.argv: %v", kws2)
+	}
+}
+
+func TestCheckPendingReviewSessionUnknownFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	db, proj, rev := seedAuditProject(t, map[string]string{"a.c": "int main(void) { return 0; }\n"})
+	// 1) 任务不存在时必须返回错误（禁止放行）。
+	if err := checkPendingReviewSessionUnknown(ctx, db, "missing-task-id", "occ-1"); err == nil {
+		t.Fatalf("expected fail-closed error when task does not exist")
+	}
+	// 2) config_json 损坏时必须返回错误（禁止放行或覆盖）。
+	st, err := StartStage01(ctx, db, AuditPlanRequest{ProjectID: proj.ProjectID, RevisionID: rev.RevisionID, Scene: SceneFull}, analyzer.AnalyzeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE tasks SET config_json = '{corrupt' WHERE task_id = ?`, st.TaskID)
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPendingReviewSessionUnknown(ctx, db, st.TaskID, "occ-1"); err == nil {
+		t.Fatalf("expected fail-closed error when task config_json is corrupt")
+	}
 }

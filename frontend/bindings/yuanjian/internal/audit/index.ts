@@ -17,6 +17,7 @@ export type {
     RecheckTarget,
     RepairTicket,
     RiskBreakdown,
+    UnknownModelCallView,
     WorkItemBrief,
     WorkItemPlan,
     WorkItemView

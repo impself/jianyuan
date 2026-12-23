@@ -57,6 +57,10 @@ export function ListFindings(projectID: string, revisionID: string, disposition:
     return $Call.ByID(2146267450, projectID, revisionID, disposition);
 }
 
+export function ListUnknownModelCalls(projectID: string): $CancellablePromise<audit$0.UnknownModelCallView[] | null> {
+    return $Call.ByID(3223771564, projectID);
+}
+
 export function ListWorkItems(taskID: string): $CancellablePromise<audit$0.WorkItemView[] | null> {
     return $Call.ByID(793970295, taskID);
 }
@@ -80,12 +84,16 @@ export function ReopenFinding(projectID: string, occurrenceID: string, actor: st
     return $Call.ByID(3110268814, projectID, occurrenceID, actor, reason);
 }
 
+export function ResolveUnknownCall(projectID: string, callID: string, decision: string, actor: string, reason: string): $CancellablePromise<void> {
+    return $Call.ByID(2683282314, projectID, callID, decision, actor, reason);
+}
+
 export function RestrictedCloseFinding(projectID: string, occurrenceID: string, actor: string, reason: string): $CancellablePromise<void> {
     return $Call.ByID(4087493828, projectID, occurrenceID, actor, reason);
 }
 
 /**
- * ResumeAudit 续跑 paused 或 queued 状态的六阶段审计任务（跳过已完成工作项、已完成轮次与已完成种子，并恢复持久化阶段 4 验证材料）。
+ * ResumeAudit 续跑 paused、queued 或 partial 状态的六阶段审计任务（跳过已完成工作项、已完成轮次与已完成种子，并恢复/合并持久化阶段 4 验证材料）。
  */
 export function ResumeAudit(taskID: string, model: $models.ModelConfig, verifierModel: $models.ModelConfig | null, runPatchProof: boolean, pocImage: string, patchProofSpecs: { [_ in string]?: audit$0.PatchProofSpec } | null): $CancellablePromise<void> {
     return $Call.ByID(3332603634, taskID, model, verifierModel, runPatchProof, pocImage, patchProofSpecs);

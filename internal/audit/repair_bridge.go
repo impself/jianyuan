@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -47,22 +48,51 @@ type verifiedPatchPayload struct {
 
 // FindLatestVerifiedPatchArtID 查询项目下与指定问题、版本强绑定且验证通过的最新补丁原件 ID（无截断上限）。
 func FindLatestVerifiedPatchArtID(ctx context.Context, db *store.DB, projectID, revisionID, occurrenceID string) string {
+	return FindLatestVerifiedPatchArtIDs(ctx, db, projectID, map[string]string{occurrenceID: revisionID})[occurrenceID]
+}
+
+// FindLatestVerifiedPatchArtIDs 单次扫描项目下所有受保护 diff 原件，批量为目标 occID -> revID 匹配最新已验证补丁（将 N×M 降为 M）。
+func FindLatestVerifiedPatchArtIDs(ctx context.Context, db *store.DB, projectID string, targets map[string]string) map[string]string {
+	found := map[string]string{}
+	if len(targets) == 0 {
+		return found
+	}
 	rows, err := db.ReadDB().QueryContext(ctx, `SELECT artifact_id FROM artifacts
 		WHERE project_id = ? AND kind = 'diff' AND protected = 1 ORDER BY created_at DESC`, projectID)
 	if err != nil {
-		return ""
+		log.Printf("audit: list protected diff artifacts for %s failed: %v", projectID, err)
+		return found
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if len(found) == len(targets) {
+			break
+		}
 		var id string
 		if rows.Scan(&id) != nil {
 			continue
 		}
-		if _, err := loadAndVerifyPatchArtifact(ctx, db, id, projectID, revisionID, occurrenceID); err == nil {
-			return id
+		rawPatch, _, rErr := db.ReadArtifact(ctx, id)
+		if rErr != nil {
+			continue
+		}
+		var meta struct {
+			ProjectID    string `json:"project_id"`
+			RevisionID   string `json:"revision_id"`
+			OccurrenceID string `json:"occurrence_id"`
+		}
+		if json.Unmarshal(rawPatch, &meta) != nil || meta.ProjectID != projectID {
+			continue
+		}
+		wantRev, wanted := targets[meta.OccurrenceID]
+		if !wanted || found[meta.OccurrenceID] != "" || meta.RevisionID != wantRev {
+			continue
+		}
+		if _, err := loadAndVerifyPatchArtifact(ctx, db, id, projectID, wantRev, meta.OccurrenceID); err == nil {
+			found[meta.OccurrenceID] = id
 		}
 	}
-	return ""
+	return found
 }
 
 func loadAndVerifyPatchArtifact(ctx context.Context, db *store.DB, patchArtID, projectID, revisionID, occurrenceID string) (verifiedPatchPayload, error) {
@@ -170,10 +200,12 @@ func CreateRepairTicket(ctx context.Context, db *store.DB, gitMgr *gitws.Manager
 		return nil, err
 	}
 	failTask := func() {
-		_ = db.WriteTx(context.Background(), func(tx *sql.Tx) error {
+		if fErr := db.WriteTx(context.Background(), func(tx *sql.Tx) error {
 			_, uErr := tx.ExecContext(context.Background(), `UPDATE tasks SET state = 'failed' WHERE task_id = ?`, task.TaskID)
 			return uErr
-		})
+		}); fErr != nil {
+			log.Printf("audit: mark repair task %s failed: %v", task.TaskID, fErr)
+		}
 	}
 
 	lease, err := gitMgr.AcquireLease(ctx, projectID, task.TaskID, revID)
@@ -182,7 +214,11 @@ func CreateRepairTicket(ctx context.Context, db *store.DB, gitMgr *gitws.Manager
 		return nil, err
 	}
 	releaseAndFail := func(cause error) (*RepairTicket, error) {
-		_ = gitMgr.ReleaseLease(context.Background(), projectID, task.TaskID)
+		relErr := gitMgr.ReleaseLease(context.Background(), projectID, task.TaskID)
+		if relErr != nil {
+			log.Printf("audit: CRITICAL release lease failed for project=%s task=%s: %v", projectID, task.TaskID, relErr)
+			cause = errors.Join(cause, fmt.Errorf("release worktree lease: %w", relErr))
+		}
 		failTask()
 		return nil, cause
 	}

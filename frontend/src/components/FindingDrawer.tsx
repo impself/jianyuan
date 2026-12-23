@@ -61,7 +61,7 @@ function RoundCard({ round }: { round: BlindReviewRoundDetail }) {
   );
 }
 
-/** FindingDrawer：在问题总览点条目后滑出的多级抽屉（概览 → 源码与污点链 → 盲复核轮次 → 补丁判据日志）。 */
+/** FindingDrawer：在问题总览点条目后滑出的多级抽屉（概览 → 源码切片 → 盲复核轮次 → 补丁判据日志）。 */
 export function FindingDrawer({ open, onOpenChange, finding, detail, loading, onOpenWorkbench }: FindingDrawerProps) {
   const rounds = detail?.reviews ?? [];
   const logs = detail?.patch_proof_logs ?? [];
@@ -100,7 +100,7 @@ export function FindingDrawer({ open, onOpenChange, finding, detail, loading, on
                 <div className="flex flex-wrap gap-2">
                   <Button size="small" onClick={() => drill("slice")}>
                     <FileCode className="size-3.5" aria-hidden="true" />
-                    源码与污点链
+                    源码切片
                   </Button>
                   <Button size="small" onClick={() => drill("rounds")}>
                     <FlaskConical className="size-3.5" aria-hidden="true" />
@@ -115,12 +115,16 @@ export function FindingDrawer({ open, onOpenChange, finding, detail, loading, on
           },
           {
             key: "slice",
-            title: "源码与污点链",
+            title: "源码切片",
             content: (drill) => (
               <div className="space-y-3 text-xs">
                 <p className="font-mono text-[11px] text-fg-subtle">{location}</p>
                 <pre className="prism-code-body max-h-[52vh] overflow-auto rounded-[12px] border border-line p-3 font-mono text-[11.5px] leading-[19px]">
-                  {detail !== null && detail.code_slice !== "" ? detail.code_slice : "正在读取源码切片…"}
+                  {loading
+                    ? "正在读取源码切片…"
+                    : detail !== null && detail.code_slice !== ""
+                      ? detail.code_slice
+                      : "未读取到源码切片（文件可能已移除、超出授权范围或读取失败）。"}
                 </pre>
                 <Button size="small" onClick={() => drill("rounds")}>
                   <FlaskConical className="size-3.5" aria-hidden="true" />

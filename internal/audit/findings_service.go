@@ -106,8 +106,11 @@ func DecideDisposition(ctx context.Context, db *store.DB, req DispositionRequest
 		if changeKind == "unchecked" {
 			return errors.New("audit: cannot close unchecked occurrence")
 		}
-		var unknownCalls int
-		if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE task_id = ? AND state = 'unknown'`, taskID).Scan(&unknownCalls); err == nil && unknownCalls > 0 {
+		unknownCalls, err := countUnresolvedUnknownCallsByTask(ctx, db, taskID)
+		if err != nil {
+			return fmt.Errorf("audit: check unknown model calls: %w", err)
+		}
+		if unknownCalls > 0 {
 			return errors.New("audit: cannot close occurrence while task has unknown model calls")
 		}
 	}
@@ -142,12 +145,17 @@ func DecideDisposition(ctx context.Context, db *store.DB, req DispositionRequest
 		if err != nil {
 			return err
 		}
-		// 仅拦截在当前有效验证通过之后又出现的 blocked 记录；保留历史曾因缺材料留下的旧 blocked 日志。
+		// 仅拦截在当前有效验证通过之后又出现的 blocked 记录；保留历史曾因缺材料留下的旧 blocked 日志。查询出错即拒绝（fail-closed）。
 		var passedAt int64
-		_ = db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(ended_at, started_at) FROM executions WHERE execution_id = ?`, verifiedExecID).Scan(&passedAt)
+		if err := db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(ended_at, started_at) FROM executions WHERE execution_id = ?`, verifiedExecID).Scan(&passedAt); err != nil {
+			return fmt.Errorf("audit: read verified execution timestamp: %w", err)
+		}
 		var newerBlocked int
 		if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM executions
-			WHERE occurrence_id = ? AND status = 'blocked' AND started_at > ?`, req.OccurrenceID, passedAt).Scan(&newerBlocked); err == nil && newerBlocked > 0 {
+			WHERE occurrence_id = ? AND status = 'blocked' AND started_at > ?`, req.OccurrenceID, passedAt).Scan(&newerBlocked); err != nil {
+			return fmt.Errorf("audit: check newer blocked executions: %w", err)
+		}
+		if newerBlocked > 0 {
 			return errors.New("audit: cannot resolve occurrence with blocked container execution newer than verified proof; use restricted_closed")
 		}
 		basis["verified_exec_id"] = verifiedExecID
@@ -177,11 +185,19 @@ func DecideDisposition(ctx context.Context, db *store.DB, req DispositionRequest
 				accKind = "static"
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE finding_occurrences SET disposition = ?, acceptance_kind = COALESCE(?, acceptance_kind), updated_at = ?
-			WHERE occurrence_id = ? AND disposition = ?`, target, accKind, now, req.OccurrenceID, cur); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE finding_occurrences SET disposition = ?, acceptance_kind = COALESCE(?, acceptance_kind), updated_at = ?
+			WHERE occurrence_id = ? AND disposition = ?`, target, accKind, now, req.OccurrenceID, cur)
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO approvals
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return fmt.Errorf("audit: disposition changed concurrently for occurrence %s", req.OccurrenceID)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO approvals
 			(approval_id, project_id, task_id, occurrence_id, action, target_ref, decision, actor, reason, basis_json, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			ulid.Make().String(), req.ProjectID, taskID, req.OccurrenceID, approvalAction, req.OccurrenceID,
@@ -312,6 +328,71 @@ func isAllowedTransition(from, to string, allowReopen bool) bool {
 	default:
 		return false
 	}
+}
+
+// MarkUncheckedOnRevision 在新版本产生后，将本项目内仍为 pending/confirmed 且所属文件已变更或删除的旧实例
+// 标记为 change_kind='unchecked'、validity='needs_recheck'（不触碰 fixing/verifying 修复中实例或终态记录）。
+func MarkUncheckedOnRevision(ctx context.Context, db *store.DB, projectID, newRevisionID string) (int, error) {
+	rev, err := db.GetRevision(ctx, newRevisionID)
+	if err != nil {
+		return 0, err
+	}
+	if rev.ProjectID != projectID {
+		return 0, fmt.Errorf("audit: revision %s does not belong to project %s", newRevisionID, projectID)
+	}
+	manifest, err := workspace.ReadManifest(ctx, db, rev)
+	if err != nil {
+		return 0, err
+	}
+	hashes := make(map[string]string, len(manifest))
+	for _, f := range manifest {
+		hashes[normPath(f.Path)] = f.SHA256
+	}
+
+	rows, err := db.ReadDB().QueryContext(ctx, `SELECT o.occurrence_id, o.file_path, o.file_hash
+		FROM finding_occurrences o JOIN findings f ON f.finding_id = o.finding_id
+		WHERE f.project_id = ? AND o.revision_id != ?
+		AND o.disposition IN ('pending', 'confirmed')
+		AND o.change_kind != 'unchecked'`, projectID, newRevisionID)
+	if err != nil {
+		return 0, err
+	}
+	var staleIDs []string
+	for rows.Next() {
+		var occID, filePath, oldHash string
+		if err := rows.Scan(&occID, &filePath, &oldHash); err != nil {
+			return 0, errors.Join(err, rows.Close())
+		}
+		if newHash, ok := hashes[normPath(filePath)]; !ok || newHash != oldHash {
+			staleIDs = append(staleIDs, occID)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	if len(staleIDs) == 0 {
+		return 0, nil
+	}
+	now := time.Now().UTC().UnixMilli()
+	updated := 0
+	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range staleIDs {
+			res, uErr := tx.ExecContext(ctx, `UPDATE finding_occurrences
+				SET change_kind = 'unchecked', validity = 'needs_recheck', updated_at = ?
+				WHERE occurrence_id = ? AND disposition IN ('pending', 'confirmed') AND change_kind != 'unchecked'`,
+				now, id)
+			if uErr != nil {
+				return uErr
+			}
+			n, rErr := res.RowsAffected()
+			if rErr != nil {
+				return rErr
+			}
+			updated += int(n)
+		}
+		return nil
+	})
+	return updated, err
 }
 
 // SummarizeCoverage 校验项目/任务/版本归属并按真实分母计算五维覆盖率（同文件所有切片完成才计 1 文件）。
@@ -518,9 +599,18 @@ func queryFindingItems(ctx context.Context, db *store.DB, projectID, query strin
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
+	targets := map[string]string{}
 	for i := range out {
 		if isEvidenceAtLeast(out[i].EvidenceLevel, "E4") {
-			out[i].LatestPatchArtID = FindLatestVerifiedPatchArtID(ctx, db, projectID, out[i].RevisionID, out[i].OccurrenceID)
+			targets[out[i].OccurrenceID] = out[i].RevisionID
+		}
+	}
+	if len(targets) > 0 {
+		latest := FindLatestVerifiedPatchArtIDs(ctx, db, projectID, targets)
+		for i := range out {
+			if artID, ok := latest[out[i].OccurrenceID]; ok {
+				out[i].LatestPatchArtID = artID
+			}
 		}
 	}
 	return out, nil

@@ -7,24 +7,16 @@ import { toast } from "sonner";
 import type { ModelConfig } from "../../bindings/yuanjian/internal/app";
 import { Banner, Button, Chip, Field, PageHeader, SectionCard, fieldClass, join, monoFieldClass } from "../components/ui";
 import { describeError } from "../lib/errors";
+import { defaultModelAPI, modelAPIOptions, modelPresets } from "../lib/modelPresets";
 import { Metal } from "../fx/Metal";
 import { SlidingNumber } from "../fx/SlidingNumber";
 import { SpotlightCard } from "../fx/SpotlightCard";
 import { schemeMeta, useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 
-const defaultAPI = "anthropic-messages";
-
-const apiOptions = [
-  { value: "openai-completions", label: "OpenAI Chat Completions" },
-  { value: "anthropic-messages", label: "Anthropic Messages" },
-];
-
-const presets: readonly ModelConfig[] = [
-  { Provider: "zhipu", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "", API: "openai-completions" },
-  { Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "", API: "openai-completions" },
-  { Provider: "anthropic", BaseURL: "https://api.anthropic.com", Model: "", API: "anthropic-messages" },
-];
+const defaultAPI = defaultModelAPI;
+const apiOptions = modelAPIOptions;
+const presets = modelPresets;
 
 const schemeCards: readonly { key: "dark" | "light"; subtitle: string; side: string; canvas: string }[] = [
   { key: "dark", subtitle: "熏黑光学磨砂 · 高对比", side: "#06070b", canvas: "#0a0c12" },

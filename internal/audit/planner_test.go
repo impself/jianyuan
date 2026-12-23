@@ -451,6 +451,40 @@ func TestPlannerDirectoryAndFileChangeCoverageConsistent(t *testing.T) {
 	}
 }
 
+func TestVerifyRevisionMatchesHeadRefIgnoresCRLF(t *testing.T) {
+	ctx := t.Context()
+	db, proj, _ := seedAuditProject(t, map[string]string{"a.py": "def f():\n    return 1\n"})
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", proj.RootPath, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+	}
+	runGit("init")
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `UPDATE projects SET is_git_repo = 1 WHERE project_id = ?`, proj.ProjectID)
+		return uErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 Windows CRLF 行尾变化（语义内容与 Git LF HEAD 一致），不应误报 revision_head_mismatch。
+	if err := os.WriteFile(filepath.Join(proj.RootPath, "a.py"), []byte("def f():\r\n    return 1\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revCRLF, err := workspace.CreateRevision(ctx, db, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PreviewAudit(ctx, db, AuditPlanRequest{
+		ProjectID: proj.ProjectID, RevisionID: revCRLF.RevisionID, Scene: SceneChange, BaseRef: "HEAD", TargetPaths: []string{"a.py"},
+	}, analyzer.AnalyzeOpts{})
+	if err != nil || p.HeadMismatch != "" {
+		t.Fatalf("expected no head mismatch when only CRLF/LF differs, got headMismatch=%q err=%v", p.HeadMismatch, err)
+	}
+}
+
 func seedAuditProject(t *testing.T, files map[string]string) (*store.DB, *store.Project, *store.Revision) {
 	t.Helper()
 	ctx := t.Context()

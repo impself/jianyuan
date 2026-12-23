@@ -447,7 +447,8 @@ func TestChatEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := server.URL + "/api/events?task_id=" + taskID
-	client := &http.Client{Timeout: 30 * time.Second}
+	// 与 readTaskStream 一致：首轮需覆盖 Windows 冷启动加载 pi-runner（piworker 启动预算为 45s）。
+	client := &http.Client{Timeout: 2 * time.Minute}
 	get := func(token, after string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint+after, nil)

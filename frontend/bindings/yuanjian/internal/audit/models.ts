@@ -299,6 +299,22 @@ export interface RiskBreakdown {
 }
 
 /**
+ * UnknownModelCallView 展示项目下尚待人工处置的 sending/unknown 模型调用及其受阻工作项/复核键。
+ */
+export interface UnknownModelCallView {
+    "call_id": string;
+    "task_id"?: string;
+    "session_id": string;
+    "provider": string;
+    "model": string;
+    "state": string;
+    "created_at": number;
+    "work_item_id"?: string;
+    "file_path"?: string;
+    "pending_review_key"?: string;
+}
+
+/**
  * WorkItemBrief 是写入 artifacts(kind='brief') 的阶段 0 静态简报 JSON。
  */
 export interface WorkItemBrief {

@@ -81,6 +81,23 @@ jobs:
           npm --prefix frontend run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test Go, pi-runner, and frontend
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          $unformatted = gofmt -l internal cmd
+          if ($unformatted) {
+            throw "Unformatted Go files:`n$unformatted"
+          }
+          go vet -tags "sqlite_fts5 sqlite_json" ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -p 1 -count=1 -race -tags "sqlite_fts5 sqlite_json" ./internal/store ./internal/secrets ./internal/modelproxy ./internal/workspace ./internal/analyzer ./internal/coding ./internal/knowledge ./internal/gitws ./internal/scanflow ./internal/audit ./internal/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix pi-runner test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix frontend test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Windows x64 executable
         env:
           CGO_ENABLED: "1"

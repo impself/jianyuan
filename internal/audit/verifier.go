@@ -245,8 +245,8 @@ func GetBlindReviewDetail(ctx context.Context, db *store.DB, projectID, occurren
 				if outID != "" {
 					if raw, _, lErr := db.ReadArtifact(ctx, outID); lErr == nil && len(raw) > 0 {
 						snippet := strings.TrimSpace(string(raw))
-						if len(snippet) > 600 {
-							snippet = snippet[:600] + "..."
+						if runes := []rune(snippet); len(runes) > 600 {
+							snippet = string(runes[:600]) + "..."
 						}
 						line += "\n" + snippet
 					}
@@ -304,9 +304,12 @@ func RunBlindReview(ctx context.Context, db *store.DB, req BlindReviewRequest) (
 			_ = rows.Close()
 			return nil, err
 		}
-		// 若已有轮次的模型调用存在 unknown 状态，严禁自动重跑，提示人工核实。
-		var unknown int
-		_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, er.sessionID).Scan(&unknown)
+		// 若已有轮次的模型调用存在未处置 unknown 状态，严禁自动重跑，提示人工核实；查询出错亦拒绝（fail-closed）。
+		unknown, qErr := countUnresolvedUnknownCallsBySession(ctx, db, er.sessionID)
+		if qErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("audit: check unknown model calls for blind review round %d: %w", r, qErr)
+		}
 		if unknown > 0 {
 			_ = rows.Close()
 			return nil, errors.New("audit: previous blind review round has unknown model call; human inspection required")
@@ -497,11 +500,14 @@ func RecordHumanBlindDecision(ctx context.Context, db *store.DB, projectID, occu
 func checkPendingReviewSessionUnknown(ctx context.Context, db *store.DB, taskID, occurrenceID string) error {
 	var cfgRaw string
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT config_json FROM tasks WHERE task_id = ?`, taskID).Scan(&cfgRaw); err != nil {
+		return fmt.Errorf("audit: check pending review state for task %s: %w", taskID, err)
+	}
+	if strings.TrimSpace(cfgRaw) == "" {
 		return nil
 	}
 	var cfg map[string]any
-	if json.Unmarshal([]byte(cfgRaw), &cfg) != nil {
-		return nil
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		return fmt.Errorf("audit: corrupt task config_json while checking pending reviews for %s: %w", taskID, err)
 	}
 	rawPending, ok := cfg["pending_reviews"].(map[string]any)
 	if !ok {
@@ -516,8 +522,10 @@ func checkPendingReviewSessionUnknown(ctx context.Context, db *store.DB, taskID,
 		if !ok || sid == "" {
 			continue
 		}
-		var unknown int
-		_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, sid).Scan(&unknown)
+		unknown, err := countUnresolvedUnknownCallsBySession(ctx, db, sid)
+		if err != nil {
+			return fmt.Errorf("audit: check unknown model calls for pending review %s: %w", k, err)
+		}
 		if unknown > 0 {
 			return fmt.Errorf("audit: blind review %s has unknown model call in session %s; human inspection required", k, sid)
 		}
@@ -533,7 +541,7 @@ func setPendingReviewTx(ctx context.Context, tx *sql.Tx, taskID, key, sessID str
 	cfg := map[string]any{}
 	if strings.TrimSpace(cfgRaw) != "" {
 		if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
-			cfg = map[string]any{}
+			return fmt.Errorf("audit: corrupt task config_json for %s: %w", taskID, err)
 		}
 	}
 	pending, _ := cfg["pending_reviews"].(map[string]any)

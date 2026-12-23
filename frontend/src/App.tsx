@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from "react";
+import { Suspense, lazy, useEffect, useMemo } from "react";
 import type { ComponentType } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Code2, FolderOpen, ListChecks, PanelRight, RefreshCw, Settings, ShieldAlert, Square, X } from "lucide-react";
@@ -37,7 +37,7 @@ const pageMeta: Record<NavKey, { icon: Glyph; title: string }> = {
 };
 
 const separatorClass =
-  "relative w-px shrink-0 bg-line outline-none transition-colors hover:bg-accent focus-visible:bg-accent data-[separator=active]:bg-accent after:absolute after:inset-y-0 after:-left-1 after:w-2.5 after:content-['']";
+  "no-drag relative z-20 w-px shrink-0 cursor-col-resize bg-line outline-none transition-colors hover:bg-accent focus-visible:bg-accent data-[separator=active]:bg-accent after:absolute after:inset-y-0 after:-inset-x-1 after:content-['']";
 
 export default function App() {
   const ready = useWorkspaceStore((store) => store.ready);
@@ -57,18 +57,30 @@ export default function App() {
 
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const sidebarOpen = useLayoutStore((store) => store.sidebarOpen);
-  const sidebarWidth = useLayoutStore((store) => store.sidebarWidth);
   const setSidebarOpen = useLayoutStore((store) => store.setSidebarOpen);
   const setSidebarWidth = useLayoutStore((store) => store.setSidebarWidth);
   const workOpen = useLayoutStore((store) => store.workOpen && store.wide);
   const wide = useLayoutStore((store) => store.wide);
-  const workWidth = useLayoutStore((store) => store.workWidth);
   const setWorkOpen = useLayoutStore((store) => store.setWorkOpen);
   const setWorkWidth = useLayoutStore((store) => store.setWorkWidth);
   const setCommandOpen = useLayoutStore((store) => store.setCommandOpen);
   const terminalOpen = useLayoutStore((store) => store.terminalOpen);
   const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
   const togglePrivacyMode = useLayoutStore((store) => store.togglePrivacyMode);
+
+  // 仅在挂载、重开或切换项目时读取初始宽度：react-resizable-panels 将 defaultSize 作为 Panel 注册依赖，
+  // 拖动期间若直接订阅 store 宽度，首帧更新就会重建 axis 并中断后续 pointermove。
+  const inspectorKey = project?.ProjectID ?? "no-project";
+  const sidebarDefaultWidth = useMemo(
+    () => (sidebarOpen ? useLayoutStore.getState().sidebarWidth : sidebarBounds.default),
+    [sidebarOpen],
+  );
+  const workDefaultWidth = useMemo(() => {
+    if (!workOpen) return workBounds.default;
+    const layout = useLayoutStore.getState();
+    const raw = layout.projectWorkWidths[inspectorKey] ?? layout.workWidth;
+    return Math.min(workBounds.max, Math.max(workBounds.min, Math.round(raw)));
+  }, [inspectorKey, workOpen]);
 
   useEffect(() => {
     void init();
@@ -150,7 +162,7 @@ export default function App() {
                 <>
                   <Panel
                     id="sidebar"
-                    defaultSize={sidebarWidth}
+                    defaultSize={sidebarDefaultWidth}
                     minSize={sidebarBounds.min}
                     maxSize={sidebarBounds.max}
                     onResize={(size) => {
@@ -280,8 +292,8 @@ export default function App() {
                   <Separator id="inspector-sep" aria-label="调整右侧检查器宽度" className={separatorClass} />
                   <Panel
                     id="inspector"
-                    key={project?.ProjectID ?? "no-project"}
-                    defaultSize={workWidth}
+                    key={inspectorKey}
+                    defaultSize={workDefaultWidth}
                     minSize={workBounds.min}
                     maxSize={workBounds.max}
                     onResize={(size) => {

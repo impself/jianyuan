@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -102,6 +103,39 @@ func ExtractMechanismMemory(ctx context.Context, db *store.DB, dataDir, projectI
 		Title: entryTitle,
 		Body:  "```json\n" + string(bodyBytes) + "\n```\n",
 	}, "candidate")
+}
+
+// LoadActiveL4Memories 按 S4-04 要求仅读取本项目已人工批准为 active 的 L4 机制记忆原件（严禁注入未审批 candidate 或 stale）。
+func LoadActiveL4Memories(ctx context.Context, db *store.DB, projectID string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := db.ReadDB().QueryContext(ctx, `SELECT title, markdown_path FROM knowledge_entries
+		WHERE project_id = ? AND layer = 'L4' AND status = 'active'
+		ORDER BY updated_at DESC LIMIT ?`, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var title, mdPath string
+		if err := rows.Scan(&title, &mdPath); err != nil {
+			return nil, err
+		}
+		entry := title
+		if raw, rErr := os.ReadFile(mdPath); rErr == nil {
+			snippet := strings.TrimSpace(string(raw))
+			if runes := []rune(snippet); len(runes) > 600 {
+				snippet = string(runes[:600]) + "..."
+			}
+			if snippet != "" {
+				entry = title + "\n" + snippet
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
 }
 
 func isEvidenceAtLeast(level, minLevel string) bool {

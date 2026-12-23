@@ -135,3 +135,11 @@ func (s *AuditService) SubmitRepairForVerification(ctx context.Context, projectI
 func (s *AuditService) AcceptRepair(ctx context.Context, projectID, occurrenceID, actor, reason string) error {
 	return audit.AcceptRepair(ctx, s.db, projectID, occurrenceID, actor, reason)
 }
+
+func (s *AuditService) ListUnknownModelCalls(ctx context.Context, projectID string) ([]audit.UnknownModelCallView, error) {
+	return audit.ListUnknownModelCalls(ctx, s.db, projectID)
+}
+
+func (s *AuditService) ResolveUnknownCall(ctx context.Context, projectID, callID, decision, actor, reason string) error {
+	return audit.ResolveUnknownCall(ctx, s.db, projectID, callID, decision, actor, reason)
+}

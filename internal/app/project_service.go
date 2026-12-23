@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"yuanjian/internal/audit"
 	"yuanjian/internal/knowledge"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
@@ -81,11 +82,18 @@ func (s *ProjectService) RefreshRevision(ctx context.Context, projectID string) 
 	if err != nil {
 		return nil, err
 	}
-	// 代码快照更新后立即失效绑定文件哈希已变的知识条目，避免过期规则污染检索。
-	if _, err := knowledge.InvalidateOnRevision(ctx, s.db, projectID, rev.RevisionID); err != nil {
-		log.Printf("app: invalidate stale knowledge for revision %s: %v", rev.RevisionID, err)
-	}
+	syncAfterNewRevision(ctx, s.db, projectID, rev.RevisionID)
 	return rev, nil
+}
+
+// syncAfterNewRevision 在任意正式入口产生新版本快照后统一失效过期知识并标记未复查的历史问题。
+func syncAfterNewRevision(ctx context.Context, db *store.DB, projectID, revID string) {
+	if _, err := knowledge.InvalidateOnRevision(ctx, db, projectID, revID); err != nil {
+		log.Printf("app: invalidate stale knowledge for revision %s: %v", revID, err)
+	}
+	if _, err := audit.MarkUncheckedOnRevision(ctx, db, projectID, revID); err != nil {
+		log.Printf("app: mark unchecked occurrences for revision %s: %v", revID, err)
+	}
 }
 
 // CurrentRevision 返回已锁定的版本；新项目尚未锁定版本时返回 nil。

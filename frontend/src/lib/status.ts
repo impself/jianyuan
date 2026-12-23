@@ -63,6 +63,7 @@ export const changeKindMeta = table({
 /** 有效性 */
 export const validityMeta = table({
   valid: { label: "有效", tone: "ok", icon: "CircleCheck" },
+  needs_recheck: { label: "待复核", tone: "warn", icon: "CircleHelp", hint: "源码核验未通过，须先复核位置与文件哈希" },
   invalid: { label: "无效", tone: "neutral", icon: "CircleSlash" },
   uncertain: { label: "存疑", tone: "warn", icon: "CircleHelp" },
 });
@@ -80,6 +81,7 @@ export const taskStateMeta = table({
   queued: { label: "排队中", tone: "neutral", icon: "Clock" },
   running: { label: "运行中", tone: "accent", icon: "Loader" },
   paused: { label: "已暂停", tone: "warn", icon: "Pause" },
+  partial: { label: "部分完成", tone: "warn", icon: "CircleHelp", hint: "存在跳过、缺验证材料或失败工作项，可补料继续" },
   done: { label: "已完成", tone: "ok", icon: "CircleCheck" },
   completed: { label: "已完成", tone: "ok", icon: "CircleCheck" },
   failed: { label: "失败", tone: "bad", icon: "TriangleAlert" },
@@ -95,10 +97,12 @@ export const patchProofMeta = table({
   rejected: { label: "已驳回", tone: "bad", icon: "CircleSlash" },
 });
 
-/** 工作项状态 */
+/** 工作项状态（兼容后端 queued/completed 与历史 pending/done） */
 export const workItemStateMeta = table({
+  queued: { label: "排队中", tone: "neutral", icon: "Clock" },
   pending: { label: "待处理", tone: "neutral", icon: "Clock" },
   running: { label: "狩猎中", tone: "accent", icon: "Loader" },
+  completed: { label: "已完成", tone: "ok", icon: "CircleCheck" },
   done: { label: "已完成", tone: "ok", icon: "CircleCheck" },
   skipped: { label: "已跳过", tone: "neutral", icon: "CircleSlash" },
   failed: { label: "失败", tone: "bad", icon: "TriangleAlert" },

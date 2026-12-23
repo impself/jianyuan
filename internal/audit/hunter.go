@@ -180,8 +180,9 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		StopReason:  guard.stopReason,
 		StepsUsed:   guard.steps,
 	}
-	usedRecheckIDs := map[string]bool{}
-	for _, cand := range candidates {
+	// 先对整批候选做分层全局匹配（精确行 -> 同符号重叠 -> 唯一近距），禁止近距候选抢占精确目标。
+	assignedRecheck := assignRecheckTargets(candidates, brief)
+	for i, cand := range candidates {
 		level, fileHash, note := verifyCandidateSource(ctx, db, scope.WithRevisionFiles(manifestMap), revisionID, manifestMap, cand)
 		validity := "valid"
 		if level == "E0" {
@@ -197,14 +198,13 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		}
 		findingID := ""
 		changeKind := "new"
-		matchedRecheckID := matchRecheckTarget(cand, brief, usedRecheckIDs)
+		matchedRecheckID := assignedRecheck[i]
 		if matchedRecheckID != "" {
 			var prevDisp string
 			qErr := db.ReadDB().QueryRowContext(ctx, `SELECT f.finding_id, COALESCE((
 				SELECT o.disposition FROM finding_occurrences o WHERE o.finding_id = f.finding_id ORDER BY o.updated_at DESC LIMIT 1
 			), '') FROM findings f WHERE f.finding_id = ? AND f.project_id = ?`, matchedRecheckID, projectID).Scan(&findingID, &prevDisp)
 			if qErr == nil && findingID != "" {
-				usedRecheckIDs[findingID] = true
 				if prevDisp == "resolved" || prevDisp == "excluded" || prevDisp == "restricted_closed" {
 					changeKind = "regressed"
 				} else {
@@ -428,10 +428,38 @@ func verifyCandidateSource(ctx context.Context, db *store.DB, scope workspace.Sc
 	return "E1", actualHash, "verified_e1"
 }
 
-// matchRecheckTarget 严格按「精确位置 -> 同符号重叠 -> 最近单义近距」匹配历史目标，禁止跨不同符号或远距误认领。
+// assignRecheckTargets 按「精确行范围 -> 同符号重叠 -> 唯一近距(<=5行)」三轮全局分配历史目标，
+// 确保近距候选（如第 11 行）绝不抢占同批中另一条精确候选（如第 10 行）的历史编号。
+func assignRecheckTargets(candidates []CandidateFinding, brief WorkItemBrief) []string {
+	out := make([]string, len(candidates))
+	used := map[string]bool{}
+	for pass := 1; pass <= 3; pass++ {
+		for i, cand := range candidates {
+			if out[i] != "" {
+				continue
+			}
+			if fid := matchRecheckTargetPass(cand, brief, used, pass); fid != "" {
+				out[i] = fid
+				used[fid] = true
+			}
+		}
+	}
+	return out
+}
+
+// matchRecheckTarget 对单个候选按「精确位置 -> 同符号重叠 -> 最近单义近距」匹配历史目标，禁止跨不同符号或远距误认领。
 func matchRecheckTarget(cand CandidateFinding, brief WorkItemBrief, used map[string]bool) string {
+	for pass := 1; pass <= 3; pass++ {
+		if fid := matchRecheckTargetPass(cand, brief, used, pass); fid != "" {
+			return fid
+		}
+	}
+	return ""
+}
+
+func matchRecheckTargetPass(cand CandidateFinding, brief WorkItemBrief, used map[string]bool, pass int) string {
 	if len(brief.RecheckTargets) == 0 {
-		if brief.RecheckFindingID != "" && !used[brief.RecheckFindingID] {
+		if pass == 1 && brief.RecheckFindingID != "" && !used[brief.RecheckFindingID] {
 			return brief.RecheckFindingID
 		}
 		return ""
@@ -456,58 +484,64 @@ func matchRecheckTarget(cand CandidateFinding, brief WorkItemBrief, used map[str
 		return true
 	}
 
-	// 1) 精确行范围匹配（同位置优先，避免 14 行候选先认领 10 行历史问题）。
-	for _, t := range brief.RecheckTargets {
-		if !eligible(t) {
-			continue
+	switch pass {
+	case 1:
+		// 1) 精确行范围匹配（同位置优先，避免 11/14 行候选抢占 10 行精确历史问题）。
+		for _, t := range brief.RecheckTargets {
+			if !eligible(t) {
+				continue
+			}
+			tStart := max(t.StartLine, 1)
+			tEnd := max(t.EndLine, tStart)
+			if candStart == tStart && candEnd == tEnd {
+				return t.FindingID
+			}
 		}
-		tStart := max(t.StartLine, 1)
-		tEnd := max(t.EndLine, tStart)
-		if candStart == tStart && candEnd == tEnd {
-			return t.FindingID
+	case 2:
+		// 2) 同符号且行范围重叠匹配。
+		for _, t := range brief.RecheckTargets {
+			if !eligible(t) || candSym == "" || t.SymbolRef == "" || candSym != t.SymbolRef {
+				continue
+			}
+			tStart := max(t.StartLine, 1)
+			tEnd := max(t.EndLine, tStart)
+			if candStart <= tEnd && tStart <= candEnd {
+				return t.FindingID
+			}
 		}
+	case 3:
+		// 3) 至少一方无符号时，仅取行距最近且 ≤5 行的唯一目标（绝不抢占精确相等项）。
+		bestID := ""
+		bestDist := 6
+		tie := false
+		for _, t := range brief.RecheckTargets {
+			if !eligible(t) {
+				continue
+			}
+			if candSym != "" && t.SymbolRef != "" {
+				continue
+			}
+			tStart := max(t.StartLine, 1)
+			tEnd := max(t.EndLine, tStart)
+			overlap := candStart <= tEnd && tStart <= candEnd
+			dist := absInt(candStart - tStart)
+			if !overlap && dist > 5 {
+				continue
+			}
+			if dist < bestDist {
+				bestDist = dist
+				bestID = t.FindingID
+				tie = false
+			} else if dist == bestDist {
+				tie = true
+			}
+		}
+		if tie {
+			return ""
+		}
+		return bestID
 	}
-	// 2) 同符号且行范围重叠匹配。
-	for _, t := range brief.RecheckTargets {
-		if !eligible(t) || candSym == "" || t.SymbolRef == "" || candSym != t.SymbolRef {
-			continue
-		}
-		tStart := max(t.StartLine, 1)
-		tEnd := max(t.EndLine, tStart)
-		if candStart <= tEnd && tStart <= candEnd {
-			return t.FindingID
-		}
-	}
-	// 3) 至少一方无符号时，仅取行距最近且 ≤5 行的唯一目标（绝不抢占精确相等项）。
-	bestID := ""
-	bestDist := 6
-	tie := false
-	for _, t := range brief.RecheckTargets {
-		if !eligible(t) {
-			continue
-		}
-		if candSym != "" && t.SymbolRef != "" {
-			continue
-		}
-		tStart := max(t.StartLine, 1)
-		tEnd := max(t.EndLine, tStart)
-		overlap := candStart <= tEnd && tStart <= candEnd
-		dist := absInt(candStart - tStart)
-		if !overlap && dist > 5 {
-			continue
-		}
-		if dist < bestDist {
-			bestDist = dist
-			bestID = t.FindingID
-			tie = false
-		} else if dist == bestDist {
-			tie = true
-		}
-	}
-	if tie {
-		return ""
-	}
-	return bestID
+	return ""
 }
 
 func absInt(v int) int {

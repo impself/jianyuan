@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,11 +69,15 @@ var (
 	envErrorRE    = regexp.MustCompile(`(?i)(?:ModuleNotFoundError|ImportError|SyntaxError|command not found|No such file or directory|cannot open shared object)`)
 )
 
-// CheckPatchAntiCheat 对 Go 实际计算出的补丁差异执行反作弊检查。
+// CheckPatchAntiCheat 对 Go 实际计算出的补丁差异执行反作弊检查（不误伤 latest_x.py/contest.py）。
 func CheckPatchAntiCheat(patchFiles map[string]string, actualDiff string) error {
 	for rel := range patchFiles {
 		norm := strings.ToLower(normPath(rel))
-		if strings.HasPrefix(norm, "tests/") || strings.HasSuffix(norm, "_test.go") || strings.Contains(filepath.Base(norm), "test_") {
+		base := filepath.Base(norm)
+		if strings.HasPrefix(norm, "tests/") || strings.Contains(norm, "/tests/") ||
+			strings.HasPrefix(norm, "test/") || strings.Contains(norm, "/test/") ||
+			strings.HasSuffix(norm, "_test.go") || strings.HasSuffix(base, "_test.py") ||
+			strings.HasPrefix(base, "test_") || base == "conftest.py" {
 			return fmt.Errorf("audit: patch must not modify test file %s", rel)
 		}
 	}
@@ -167,23 +172,32 @@ func RunPatchProof(ctx context.Context, db *store.DB, runner *sandbox.Runner, sp
 	}
 	defer root.Close()
 
-	// 严格按项目授权版本清单复制源码至隔离副本，绝不夹带未授权/禁读文件。
+	// 严格按项目授权版本清单复制源码至隔离副本，绝不夹带未授权/禁读文件，且对跳过项显式留痕不静默吞错。
 	manifestMap := map[string]string{}
 	for _, f := range manifest {
 		manifestMap[f.Path] = f.SHA256
 	}
 	lockedScope := scope.WithRevisionFiles(manifestMap)
+	var copySkips []string
 	for _, f := range manifest {
 		if scope.Allows(f.Path, false) != nil {
 			continue
 		}
 		data, rErr := workspace.ReadAllowedFile(lockedScope, f.Path, 2<<20)
 		if rErr != nil {
+			msg := fmt.Sprintf("%s(%v)", f.Path, rErr)
+			copySkips = append(copySkips, msg)
+			log.Printf("audit: patch proof copy skipped %s", msg)
 			continue
 		}
 		if err := writeRootFile(root, f.Path, data); err != nil {
 			return result, err
 		}
+	}
+	if len(copySkips) > 0 {
+		result.Steps = append(result.Steps, PatchProofStep{
+			Step: "copy_warning", Status: "skipped", Reason: "skipped_files:" + strings.Join(copySkips, ", "),
+		})
 	}
 
 	// Step 1：基线构建 + 正常功能回归（记录基线构建产物 SHA-256）。
@@ -217,10 +231,16 @@ func RunPatchProof(ctx context.Context, db *store.DB, runner *sandbox.Runner, sp
 	}
 
 	// Step 2：在隔离副本写入 PoC 并核实非 0 退出且日志匹配预期漏洞现象（排除环境报错误升 E3）。
+	pocNorm := ""
+	pocHash := ""
 	if spec.PoCFileRel != "" {
-		if err := writeRootFile(root, spec.PoCFileRel, []byte(spec.PoCContent)); err != nil {
+		pocNorm = normPath(spec.PoCFileRel)
+		pocBytes := []byte(spec.PoCContent)
+		if err := writeRootFile(root, spec.PoCFileRel, pocBytes); err != nil {
 			return result, err
 		}
+		pocSum := sha256.Sum256(pocBytes)
+		pocHash = "sha256:" + hex.EncodeToString(pocSum[:])
 	}
 	pocStep, err := runProofStep(ctx, runner, project, spec, workCopy, "poc_repro", "poc_repro", spec.PoCCommand, true, timeout)
 	result.Steps = append(result.Steps, pocStep)
@@ -251,6 +271,11 @@ func RunPatchProof(ctx context.Context, db *store.DB, runner *sandbox.Runner, sp
 	afterMap := map[string]string{}
 	for rel, content := range spec.PatchFiles {
 		norm := normPath(rel)
+		// P0 防作弊：严禁补丁覆盖 PoC 脚本伪造 E4（大小写与斜杠归一化比较）。
+		if pocNorm != "" && strings.EqualFold(norm, pocNorm) {
+			result.Status, result.Reason = "rejected", "patch_must_not_overwrite_poc:"+norm
+			return result, nil
+		}
 		if scope.Allows(norm, false) != nil {
 			result.Status, result.Reason = "rejected", "patch_path_denied:"+norm
 			return result, nil
@@ -296,6 +321,14 @@ func RunPatchProof(ctx context.Context, db *store.DB, runner *sandbox.Runner, sp
 		result.Steps = append(result.Steps, s)
 	}
 
+	// 重跑 PoC 前二次核验隔离副本中的 PoC 文件未被任何间接路径篡改。
+	if pocNorm != "" && pocHash != "" {
+		gotHash, hErr := hashRootFileSHA256(root, pocNorm)
+		if hErr != nil || gotHash != pocHash {
+			result.Status, result.Reason = "rejected", "poc_file_tampered:"+pocNorm
+			return result, nil
+		}
+	}
 	pocAfter, err := runProofStep(ctx, runner, project, spec, workCopy, "poc_after_patch", "patch_proof", spec.PoCCommand, true, timeout)
 	result.Steps = append(result.Steps, pocAfter)
 	if err != nil || pocAfter.Status != "passed" {
@@ -441,13 +474,20 @@ func RecordSkippedPatchProof(ctx context.Context, db *store.DB, taskID, revision
 	if strings.TrimSpace(reason) == "" {
 		reason = "missing_patch_proof_spec"
 	}
-	_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+	backend := string(sandbox.DetectRuntime(ctx, "").Backend)
+	if backend == "" {
+		backend = string(sandbox.BackendNone)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO executions
 			(execution_id, task_id, occurrence_id, revision_id, kind, status, runtime_backend, command_text, reason, started_at, ended_at)
-			VALUES (?, ?, ?, ?, 'patch_proof', 'blocked', 'docker', '', ?, ?, ?)`,
-			execID, nullableStr(taskID), occurrenceID, revisionID, reason, now, now)
+			VALUES (?, ?, ?, ?, 'patch_proof', 'blocked', ?, '', ?, ?, ?)`,
+			execID, nullableStr(taskID), occurrenceID, revisionID, backend, reason, now, now)
 		return err
-	})
+	}); err != nil {
+		log.Printf("audit: record skipped patch proof %s failed: %v", occurrenceID, err)
+		return ""
+	}
 	return execID
 }
 

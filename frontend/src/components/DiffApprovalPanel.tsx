@@ -490,8 +490,10 @@ export function DiffApprovalPanel() {
   const handleRouteToAudit = (review: TaskReviewSnapshot): void => {
     const triggers = review.report?.security_risk_triggers ?? [];
     const summary = triggers.map((t) => `- [${t.category}] ${t.path}:${t.line} ${t.reason}`).join("\n");
+    const note = `请对以下编码改动命中的高风险触发器执行安全审计：\n${summary}`;
     const ws = useWorkspaceStore.getState();
-    ws.setDraft("audit", `请对以下编码改动命中的高风险触发器执行安全审计：\n${summary}`);
+    const existing = ws.modes.audit.draft.trim();
+    ws.setDraft("audit", existing !== "" ? `${existing}\n\n${note}` : note);
     ws.setNav("audit");
   };
 
