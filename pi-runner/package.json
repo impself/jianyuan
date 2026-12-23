@@ -1,6 +1,6 @@
 {
   "name": "yuanjian-pi-runner",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Yuanjian thin JSONL bridge over the Pi coding agent SDK",
   "type": "module",

@@ -15,7 +15,7 @@ import { followTask } from "../lib/follow";
 
 /** Mode 是两个平等的主视图：编码与审计各自拥有独立的多 Pi 会话集合与草稿。 */
 export type Mode = "coding" | "audit";
-export type NavKey = "projects" | "coding" | "audit" | "tasks" | "settings";
+export type NavKey = "projects" | "coding" | "audit" | "tasks" | "extensions" | "settings";
 
 const allModes: readonly Mode[] = ["coding", "audit"];
 const workspaceDraftKey = (projectID: string, mode: Mode): string => projectID + ":" + mode;

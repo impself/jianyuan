@@ -1,6 +1,7 @@
 import { Command } from "cmdk";
 import { Dialog } from "radix-ui";
 import {
+  BookOpen,
   Code2,
   Eye,
   EyeOff,
@@ -111,7 +112,11 @@ export function CommandPalette() {
                 </Command.Item>
                 <Command.Item className={itemClass} onSelect={() => run(() => setNav("projects"))}>
                   <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="flex-1">项目管理与读取范围</span>
+                  <span className="flex-1">项目简介与知识库</span>
+                </Command.Item>
+                <Command.Item className={itemClass} onSelect={() => run(() => setNav("extensions"))}>
+                  <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="flex-1">知识库、Skill 与容器扫描</span>
                 </Command.Item>
                 <Command.Item className={itemClass} onSelect={() => run(() => setNav("settings"))}>
                   <Settings className="size-3.5 shrink-0" aria-hidden="true" />

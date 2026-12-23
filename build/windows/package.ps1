@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$OutDir = "build/dist/windows-x64",
-    [string]$Version = "0.1.0-rc1",
+    [string]$Version = "1.0.0",
     [string]$PortableNodeDir = "",
     [string]$MinGitDir = "",
     [switch]$SkipTests
@@ -47,7 +47,7 @@ try {
     Write-Host "==> 3/5 Build statically linked yuanjian.exe"
     $env:CGO_ENABLED = "1"
     $env:CGO_LDFLAGS = "-O2 -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
-    go build -tags "production sqlite_fts5 sqlite_json" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o "$Stage\yuanjian.exe" ./cmd/yuanjian
+    go build -tags "production sqlite_fts5 sqlite_json" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -X main.appVersion=$Version" -o "$Stage\yuanjian.exe" ./cmd/yuanjian
     if ($LASTEXITCODE -ne 0) { throw "go build yuanjian.exe failed" }
 
     Write-Host "==> 4/5 Stage pi-runner, licenses, and optional bundled Node/MinGit"

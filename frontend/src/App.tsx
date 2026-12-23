@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo } from "react";
 import type { ComponentType } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
-import { Code2, FolderOpen, ListChecks, PanelRight, RefreshCw, Settings, ShieldAlert, Square, X } from "lucide-react";
+import { MotionConfig } from "framer-motion";
+import { BookOpen, Code2, FolderOpen, ListChecks, PanelRight, RefreshCw, Settings, ShieldAlert, Square, X } from "lucide-react";
 import { Tooltip } from "radix-ui";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Toaster } from "sonner";
@@ -22,6 +22,7 @@ import { applyCoreDOM, sidebarBounds, useLayoutStore, workBounds } from "./store
 import type { Mode, NavKey } from "./stores/useWorkspaceStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 import { AuditView } from "./views/AuditView";
+import { ExtensionsView } from "./views/ExtensionsView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { TasksView } from "./views/TasksView";
@@ -29,10 +30,11 @@ import { TasksView } from "./views/TasksView";
 type Glyph = ComponentType<{ className?: string }>;
 
 const pageMeta: Record<NavKey, { icon: Glyph; title: string }> = {
-  projects: { icon: FolderOpen, title: "项目" },
+  projects: { icon: FolderOpen, title: "项目简介" },
   coding: { icon: Code2, title: "编码" },
   audit: { icon: ShieldAlert, title: "审计" },
   tasks: { icon: ListChecks, title: "任务" },
+  extensions: { icon: BookOpen, title: "知识与 Skill" },
   settings: { icon: Settings, title: "设置" },
 };
 
@@ -136,25 +138,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <Tooltip.Provider delayDuration={350}>
         <div className="relative flex h-full flex-col bg-base text-fg">
-          {/* 流动棱镜极光脊线（极低速呼吸） */}
-          <div aria-hidden="true" className="prism-rim-line pointer-events-none h-[2px] shrink-0 opacity-80" />
-
-          {/* 双核换肤扫场：切换编码/审计时，一整片内核色光晕从中心荡开再隐去 */}
-          <AnimatePresence>
-            <motion.div
-              key={core}
-              aria-hidden="true"
-              initial={{ opacity: 0.6 }}
-              animate={{ opacity: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.95, ease: [0.22, 1, 0.36, 1] }}
-              className="pointer-events-none fixed inset-0 z-30"
-              style={{
-                background:
-                  "radial-gradient(62% 62% at 50% 38%, rgba(var(--core-rgb), 0.3), transparent 72%)",
-              }}
-            />
-          </AnimatePresence>
+          <div aria-hidden="true" className="h-px shrink-0 bg-line" />
 
           <div className="min-h-0 flex-1 overflow-hidden">
             <Group orientation="horizontal" className="h-full w-full">
@@ -203,7 +187,7 @@ export default function App() {
                             size="icon"
                             className="size-7 rounded-[7px]"
                             aria-label="项目详情"
-                            title="项目详情：重新扫描、读取范围"
+                            title="项目简介：说明、知识库、业务概况与读取范围"
                             onClick={() => setNav("projects")}
                           >
                             <FolderOpen className="size-3.5" aria-hidden="true" />
@@ -274,6 +258,11 @@ export default function App() {
                         <div hidden={nav !== "tasks"} className="h-full">
                           <ErrorBoundary scope="任务队列" compact>
                             <TasksView />
+                          </ErrorBoundary>
+                        </div>
+                        <div hidden={nav !== "extensions"} className="h-full">
+                          <ErrorBoundary scope="知识与 Skill" compact>
+                            <ExtensionsView />
                           </ErrorBoundary>
                         </div>
                         <div hidden={nav !== "settings"} className="h-full">

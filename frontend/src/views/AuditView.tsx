@@ -33,9 +33,6 @@ import { FindingDrawer } from "../components/FindingDrawer";
 import { FindingsBoard } from "../components/FindingsBoard";
 import { ReportExportModal } from "../components/ReportExportModal";
 import { BentoGrid, BentoItem } from "../fx/Bento";
-import { DecryptedText } from "../fx/DecryptedText";
-import { GridScanBackdrop } from "../fx/GridScanBackdrop";
-import { Metal } from "../fx/Metal";
 import { SlidingNumber } from "../fx/SlidingNumber";
 import { StatusBadge } from "../fx/StatusBadge";
 import { Tabs } from "../fx/Tabs";
@@ -49,12 +46,12 @@ import { useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 
 const stages = [
-  { key: "stage0", step: "0", name: "静态预处理", detail: "AST · 调用图 · 污点" },
-  { key: "stage1", step: "1", name: "A/B/C 切片", detail: "透明打分 · 大文件再切" },
-  { key: "stage2", step: "2", name: "并行狩猎", detail: "8 路独立 Hunter" },
-  { key: "stage3", step: "3", name: "对抗盲复核", detail: "隔离材料 · 反证证伪" },
-  { key: "stage4", step: "4", name: "PoC 与补丁", detail: "容器复现与双回归" },
-  { key: "stage5", step: "5", name: "变体与报告", detail: "机制记忆 · 闭环收敛" },
+  { key: "stage0", step: "1", name: "扫描代码", detail: "找入口与危险调用" },
+  { key: "stage1", step: "2", name: "风险分档", detail: "按风险排优先级" },
+  { key: "stage2", step: "3", name: "漏洞排查", detail: "多路并发分析" },
+  { key: "stage3", step: "4", name: "独立复核", detail: "隔离材料找反证" },
+  { key: "stage4", step: "5", name: "动态验证", detail: "容器复现与补丁" },
+  { key: "stage5", step: "6", name: "变体与报告", detail: "查同类并收敛" },
 ] as const;
 
 type AuditScene = "audit_change" | "audit_business" | "audit_full" | "audit_recheck";
@@ -63,11 +60,11 @@ type AuditTab = "pipeline" | "findings" | "review" | "proof" | "report";
 const scenes: readonly AuditScene[] = ["audit_full", "audit_change", "audit_business", "audit_recheck"];
 
 const tabItems: readonly TabItem<AuditTab>[] = [
-  { key: "pipeline", label: "流水线与切片", icon: GitBranch },
-  { key: "findings", label: "问题总览", icon: ShieldAlert },
-  { key: "review", label: "盲复核工作台", icon: FlaskConical },
-  { key: "proof", label: "补丁判据", icon: Zap },
-  { key: "report", label: "冻结报告", icon: FileText },
+  { key: "pipeline", label: "开始与进度", icon: GitBranch },
+  { key: "findings", label: "问题列表", icon: ShieldAlert },
+  { key: "review", label: "复核详情", icon: FlaskConical },
+  { key: "proof", label: "动态验证", icon: Zap },
+  { key: "report", label: "导出报告", icon: FileText },
 ];
 
 function stageIndex(stage: string): number {
@@ -103,10 +100,10 @@ function StageRail({ current }: { current: number }) {
               className={join(
                 "flex min-w-0 items-center gap-2 rounded-[10px] border px-2.5 py-1.5 transition-colors",
                 active
-                  ? "border-accent-border bg-accent-soft/70 shadow-[0_0_22px_-8px_rgba(var(--core-rgb),0.9)]"
+                  ? "border-accent-border bg-accent-soft"
                   : done
-                    ? "border-ok/35 bg-ok/10"
-                    : "border-line bg-pill/70",
+                    ? "border-ok/35 bg-ok-soft/50"
+                    : "border-line bg-pill/60",
               )}
             >
               <span
@@ -565,21 +562,24 @@ export function AuditView() {
   return (
     <div className="flex h-full min-w-0">
       <section aria-label="安全审计驾驶舱" className="flex min-w-0 flex-1 flex-col">
-        <header className="relative shrink-0 overflow-hidden border-b border-line px-5 py-3">
-          <GridScanBackdrop className="opacity-55" />
-          <div className="relative z-10 space-y-2.5">
+        <header className="shrink-0 border-b border-line px-5 py-3.5">
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <ShieldAlert className="size-4 shrink-0 text-accent" aria-hidden="true" />
-              <DecryptedText
-                text="CLEARWING · 六阶段安全审计"
-                className="font-display text-[15px] font-semibold tracking-tight text-fg"
-              />
-              {activeTask !== null && <StatusBadge meta={taskStateMeta(activeTask.state)} />}
-              {activeTask !== null && (
-                <span className="num text-[11px] text-fg-faint">
-                  {activeTask.done_items}/{activeTask.total_items} 工作项
-                </span>
-              )}
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-[15px] font-semibold tracking-tight text-fg">安全审计</h1>
+                  {activeTask !== null && <StatusBadge meta={taskStateMeta(activeTask.state)} />}
+                  {activeTask !== null && (
+                    <span className="num text-[11px] text-fg-faint">
+                      {activeTask.done_items}/{activeTask.total_items} 工作项
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-fg-subtle">
+                  选择范围后点击「开始安全审计」，系统将自动完成扫描、排查、独立复核与报告收敛。
+                </p>
+              </div>
               <span className="flex-1" />
               <Button variant="ghost" size="small" onClick={() => setChatOpen((open) => !open)}>
                 <MessageSquare className="size-3.5" aria-hidden="true" />
@@ -695,119 +695,131 @@ export function AuditView() {
                 </div>
               )}
 
-              <div className="prism-surface space-y-3 rounded-[14px] border border-hairline p-3.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Tabs
-                    id="audit-scene"
-                    items={scenes.map((key) => ({ key, label: sceneMeta[key] ?? key }))}
-                    value={scene}
-                    onChange={setScene}
-                  />
-                  <label className="ml-2 flex items-center gap-1 text-[11px] text-fg-subtle">
-                    <input type="checkbox" checked={skipTierC} onChange={(event) => setSkipTierC(event.target.checked)} />
-                    跳过 C 档
-                  </label>
-                  <label className="ml-1 flex items-center gap-1 text-[11px] text-fg-subtle">
-                    <input
-                      type="checkbox"
-                      checked={runPatchProofFlag}
-                      onChange={(event) => setRunPatchProofFlag(event.target.checked)}
-                    />
-                    尝试阶段 4 容器验证
-                  </label>
-                  <span className="flex-1" />
-                  <Button variant="secondary" size="small" disabled={busy} onClick={() => void runPreview()}>
-                    <Search className="size-3.5" aria-hidden="true" />
-                    预览（零 LLM）
-                  </Button>
-                  <Button variant="secondary" size="small" disabled={busy} onClick={() => void startStage01()}>
-                    <Play className="size-3.5" aria-hidden="true" />
-                    生成 A/B/C 切片
-                  </Button>
-                  <Metal variant="button" accent disabled={busy}>
+              <div className="prism-surface space-y-3 rounded-[14px] border border-hairline p-4">
+                <Tabs
+                  id="audit-scene"
+                  items={scenes.map((key) => ({ key, label: sceneMeta[key] ?? key }))}
+                  value={scene}
+                  onChange={setScene}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <span className="text-xs text-fg-subtle">
+                    默认使用当前主模型执行完整排查与独立复核，可在下方高级选项调整。
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button variant="secondary" size="small" disabled={busy} onClick={() => void runPreview()}>
+                      <Search className="size-3.5" aria-hidden="true" />
+                      先预览范围（免费）
+                    </Button>
                     <Button variant="primary" size="small" disabled={busy} onClick={() => void startFullAudit()}>
                       <Zap className="size-3.5" aria-hidden="true" />
-                      启动全流程审计
+                      开始安全审计
                     </Button>
-                  </Metal>
+                  </div>
                 </div>
 
-                <div className="grid gap-2 md:grid-cols-2">
-                  <input
-                    className={fieldClass}
-                    value={targetsRaw}
-                    onChange={(event) => setTargetsRaw(event.target.value)}
-                    aria-label="目标路径或问题编号"
-                    placeholder={
-                      scene === "audit_recheck"
-                        ? "输入历史问题编号（逗号或换行分隔）"
-                        : "可选：限定路径或目录（逗号分隔，留空扫授权全量）"
-                    }
-                  />
-                  <input
-                    className={fieldClass}
-                    value={bizDoc}
-                    onChange={(event) => setBizDoc(event.target.value)}
-                    aria-label="业务规则摘要"
-                    placeholder="可选：L3 业务规则 / 敏感目录（例如 internal/payment/）"
-                  />
-                </div>
+                <details className="rounded-[10px] border border-line bg-pill/35 px-3 py-2">
+                  <summary className="cursor-pointer select-none text-xs font-medium text-fg-subtle hover:text-fg">
+                    高级选项（目录范围 / 业务规则 / 异构复核 / 容器验证 / 分步执行）
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-fg-subtle">
+                      <label className="flex items-center gap-1.5">
+                        <input type="checkbox" checked={skipTierC} onChange={(event) => setSkipTierC(event.target.checked)} />
+                        跳过低风险 C 档文件（更快、更省 Token）
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={runPatchProofFlag}
+                          onChange={(event) => setRunPatchProofFlag(event.target.checked)}
+                        />
+                        启用容器动态验证（PoC 与补丁判据）
+                      </label>
+                      <Button variant="ghost" size="small" className="ml-auto" disabled={busy} onClick={() => void startStage01()}>
+                        <Play className="size-3.5" aria-hidden="true" />
+                        仅生成风险切片（不调模型）
+                      </Button>
+                    </div>
 
-                <div className="grid gap-2 md:grid-cols-4">
-                  <select
-                    className={fieldClass}
-                    aria-label="盲复核模型供应商"
-                    value={verifierProvider}
-                    onChange={(event) => selectVerifierProvider(event.target.value)}
-                  >
-                    <option value="">盲复核：跟随主模型（同构）</option>
-                    {providers.map((p) => (
-                      <option key={p} value={p}>
-                        盲复核：{p}{p === modelConfig.Provider ? "（可换异构模型名）" : "（异构供应商）"}
-                      </option>
-                    ))}
-                  </select>
-                  {verifierProvider !== "" && (
-                    <>
+                    <div className="grid gap-2 md:grid-cols-2">
                       <input
                         className={fieldClass}
-                        aria-label="盲复核模型名"
-                        value={verifierModel.Model}
-                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, Model: event.target.value }))}
-                        placeholder="复核模型名（例如 gpt-4o / glm-5.3）"
+                        value={targetsRaw}
+                        onChange={(event) => setTargetsRaw(event.target.value)}
+                        aria-label="目标路径或问题编号"
+                        placeholder={
+                          scene === "audit_recheck"
+                            ? "输入历史问题编号（逗号或换行分隔）"
+                            : "可选：限定路径或目录（逗号分隔，留空扫授权全量）"
+                        }
                       />
                       <input
                         className={fieldClass}
-                        aria-label="盲复核端点 URL"
-                        value={verifierModel.BaseURL}
-                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, BaseURL: event.target.value }))}
-                        placeholder="https://.../v1"
+                        value={bizDoc}
+                        onChange={(event) => setBizDoc(event.target.value)}
+                        aria-label="业务规则摘要"
+                        placeholder="可选：业务规则 / 敏感目录（例如 internal/payment/）"
                       />
+                    </div>
+
+                    <div className="grid gap-2 md:grid-cols-4">
                       <select
                         className={fieldClass}
-                        aria-label="盲复核协议"
-                        value={verifierModel.API}
-                        onChange={(event) => setVerifierModel((prev) => ({ ...prev, API: event.target.value }))}
+                        aria-label="盲复核模型供应商"
+                        value={verifierProvider}
+                        onChange={(event) => selectVerifierProvider(event.target.value)}
                       >
-                        {modelAPIOptions.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                        <option value="">独立复核：跟随主模型</option>
+                        {providers.map((p) => (
+                          <option key={p} value={p}>
+                            独立复核：{p}{p === modelConfig.Provider ? "（可换异构模型名）" : "（异构供应商）"}
                           </option>
                         ))}
                       </select>
-                    </>
-                  )}
-                </div>
+                      {verifierProvider !== "" && (
+                        <>
+                          <input
+                            className={fieldClass}
+                            aria-label="盲复核模型名"
+                            value={verifierModel.Model}
+                            onChange={(event) => setVerifierModel((prev) => ({ ...prev, Model: event.target.value }))}
+                            placeholder="复核模型名（例如 gpt-4o / glm-5.3）"
+                          />
+                          <input
+                            className={fieldClass}
+                            aria-label="盲复核端点 URL"
+                            value={verifierModel.BaseURL}
+                            onChange={(event) => setVerifierModel((prev) => ({ ...prev, BaseURL: event.target.value }))}
+                            placeholder="https://.../v1"
+                          />
+                          <select
+                            className={fieldClass}
+                            aria-label="盲复核协议"
+                            value={verifierModel.API}
+                            onChange={(event) => setVerifierModel((prev) => ({ ...prev, API: event.target.value }))}
+                          >
+                            {modelAPIOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+                    </div>
 
-                {runPatchProofFlag && (
-                  <textarea
-                    className={join(fieldClass, "min-h-[84px] font-mono text-[11px]")}
-                    value={proofSpecsJson}
-                    onChange={(event) => setProofSpecsJson(event.target.value)}
-                    aria-label="阶段4验证材料JSON"
-                    placeholder='可选：按具体 occurrence_id 提供阶段 4 验证材料 JSON（禁止 "*" 通配符），例如 {"<occ_id>":{"Image":"python:3.12-slim","PoCFileRel":"poc.py","PoCContent":"...","PoCCommand":["python3","-B","poc.py"],"ExpectedPoCMarker":"VULNERABLE","BaselineTestCmd":["python3","-B","test.py"],"PatchFiles":{"a.py":"..."}}}'
-                  />
-                )}
+                    {runPatchProofFlag && (
+                      <textarea
+                        className={join(fieldClass, "min-h-[84px] font-mono text-[11px]")}
+                        value={proofSpecsJson}
+                        onChange={(event) => setProofSpecsJson(event.target.value)}
+                        aria-label="阶段4验证材料JSON"
+                        placeholder='可选：按具体 occurrence_id 提供阶段 4 验证材料 JSON（禁止 "*" 通配符），例如 {"<occ_id>":{"Image":"python:3.12-slim","PoCFileRel":"poc.py","PoCContent":"...","PoCCommand":["python3","-B","poc.py"],"ExpectedPoCMarker":"VULNERABLE","BaselineTestCmd":["python3","-B","test.py"],"PatchFiles":{"a.py":"..."}}}'
+                      />
+                    )}
+                  </div>
+                </details>
 
                 {activeTask !== null &&
                   (activeTask.state === "running" ||

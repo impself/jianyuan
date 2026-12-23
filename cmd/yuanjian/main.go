@@ -26,8 +26,8 @@ import (
 	"yuanjian/internal/store"
 )
 
-// appVersion 是侧边栏底部显示的版本。
-const appVersion = "0.1.0"
+// appVersion 是侧边栏左上角显示的应用版本，构建时可通过 -ldflags "-X main.appVersion=..." 覆盖。
+var appVersion = "1.0.0"
 
 const (
 	logFileName = "yuanjian.log"

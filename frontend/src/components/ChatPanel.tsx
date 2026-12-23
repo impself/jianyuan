@@ -32,8 +32,6 @@ import { KnowledgeTodoDrawer } from "./KnowledgeTodoDrawer";
 import { SessionBar } from "./SessionBar";
 import { TurnArticle } from "./TurnArticle";
 import { Beam } from "../fx/Beam";
-import { CoreAurora } from "../fx/CoreAurora";
-import { Metal } from "../fx/Metal";
 import { SpotlightCard } from "../fx/SpotlightCard";
 import { ThinkingOrb } from "../fx/ThinkingOrb";
 import { Banner, Button, Chip, Kbd, join } from "./ui";
@@ -57,8 +55,8 @@ const modeCopy: Record<Mode, ModeCopy> = {
     placeholder: "问点什么，或输入 @ 引用文件、/ 快捷命令…",
     empty: "每次读取都以清晰无框时间线呈现，可一键定位到右侧源码检查器。",
     templates: [
-      { title: "概览项目结构", detail: "识别目录职责与主入口", prompt: "概览这个项目的目录结构、入口点与各核心模块的职责。" },
-      { title: "梳理核心依赖", detail: "汇总关键依赖与用途", prompt: "这个项目使用了哪些主要依赖？说明各自承担的角色。" },
+      { title: "概览项目结构", detail: "快速理清目录职责与程序入口", prompt: "概览这个项目的目录结构、入口点与各核心模块的职责。" },
+      { title: "重构与清理冗余", detail: "找出重复逻辑并提出隔离修改方案", prompt: "检查项目中可以复用的重复代码与冗余逻辑，在隔离分支中完成小步重构。" },
       { title: "识别测试缺口", detail: "定位高风险未覆盖模块", prompt: "结合当前文件清单与实现，列出最值得优先补充测试的模块及原因。" },
     ],
   },
@@ -111,63 +109,51 @@ function EmptyWorkbench({ mode, onSelectTemplate }: { mode: Mode; onSelectTempla
   const otherMode: Mode = mode === "coding" ? "audit" : "coding";
 
   return (
-    <div className="relative mx-auto flex w-full max-w-[780px] flex-1 flex-col justify-center gap-6 py-10">
-      {/* 流动极光：随编码（冰青钴蓝）/ 审计（琥珀朱砂）实时换色 */}
-      <CoreAurora className="-inset-x-8 -top-6 bottom-0 rounded-[28px]" opacity={0.4} />
-
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-10 flex flex-col items-center gap-3 text-center"
-      >
+    <div className="relative mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center gap-6 py-10">
+      <div className="flex flex-col items-center gap-3 text-center">
         <ThinkingOrb state="breathing" size={64} label={copy.title} />
         <div className="space-y-1.5">
-          <h2 className="font-display text-[26px] leading-tight font-semibold tracking-tight text-fg">{copy.title}</h2>
-          <p className="max-w-md text-[13px] text-fg-subtle">{copy.empty}</p>
+          <h2 className="font-display text-[24px] leading-tight font-semibold tracking-tight text-fg">{copy.title}</h2>
+          <p className="max-w-lg text-[13px] text-fg-subtle">
+            {project === null
+              ? "先打开本地代码文件夹，再开始分析、重构或安全审计。"
+              : mode === "coding"
+                ? `当前项目：${project.Name}。直接描述要做什么；代码改动只写入隔离分支，经你在右侧逐块审批后才落盘。`
+                : `当前项目：${project.Name}。可以直接在此提问排查风险，或点击右侧「安全审计」运行完整自动流水线。`}
+          </p>
         </div>
         <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-          <Metal variant="button" accent>
+          {project === null ? (
             <Button variant="primary" size="small" onClick={() => void openFolder()}>
               <FolderOpen className="size-3.5" aria-hidden="true" />
               打开本地项目
             </Button>
-          </Metal>
-          <Button variant="secondary" size="small" onClick={() => setNav(otherMode)}>
-            {otherMode === "audit" ? (
-              <ShieldAlert className="size-3.5 text-fg-subtle" aria-hidden="true" />
-            ) : (
-              <Code2 className="size-3.5 text-fg-subtle" aria-hidden="true" />
-            )}
-            切换到{otherMode === "audit" ? "安全审计" : "编码工作台"}
-          </Button>
+          ) : (
+            <Button variant="secondary" size="small" onClick={() => setNav(otherMode)}>
+              {otherMode === "audit" ? (
+                <ShieldAlert className="size-3.5 text-accent" aria-hidden="true" />
+              ) : (
+                <Code2 className="size-3.5 text-accent" aria-hidden="true" />
+              )}
+              前往{otherMode === "audit" ? "安全审计" : "编码工作台"}
+            </Button>
+          )}
         </div>
-      </motion.div>
+      </div>
 
-      <section aria-label="预设任务模板" className="relative z-10 grid gap-3 sm:grid-cols-3">
-        {copy.templates.map((item, idx) => (
-          <motion.div
-            key={item.title}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.34, delay: 0.06 + idx * 0.05, ease: [0.16, 1, 0.3, 1] }}
-          >
-            <SpotlightCard className="h-full">
-              <button
-                type="button"
-                onClick={() => onSelectTemplate(item.prompt)}
-                className="flex h-full w-full flex-col items-start gap-1 p-4 text-left"
-              >
-                <span className="text-[13px] font-medium text-fg">{item.title}</span>
-                <span className="text-xs text-fg-faint">{item.detail}</span>
-                {/* 顶盖滑开：悬停时露出将要填入的完整 Prompt */}
-                <span className="mt-1 max-h-0 overflow-hidden text-[11px] leading-4 text-fg-subtle transition-all duration-300 group-hover:max-h-24">
-                  {item.prompt}
-                </span>
-                <span className="mt-auto pt-1 text-[11px] text-accent">填入输入框 →</span>
-              </button>
-            </SpotlightCard>
-          </motion.div>
+      <section aria-label="快捷开始" className="grid gap-3 sm:grid-cols-3">
+        {copy.templates.map((item) => (
+          <SpotlightCard key={item.title} className="h-full">
+            <button
+              type="button"
+              onClick={() => onSelectTemplate(item.prompt)}
+              className="flex h-full w-full flex-col items-start gap-1.5 p-4 text-left"
+            >
+              <span className="text-[13px] font-semibold text-fg">{item.title}</span>
+              <span className="text-xs leading-5 text-fg-subtle">{item.detail}</span>
+              <span className="mt-auto pt-1 text-[11px] font-medium text-accent">填入输入框 →</span>
+            </button>
+          </SpotlightCard>
         ))}
       </section>
 

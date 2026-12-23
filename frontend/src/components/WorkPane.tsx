@@ -297,7 +297,7 @@ export function WorkPane() {
         <div className="drag-region flex h-[44px] shrink-0 items-center justify-between gap-1 border-b border-line bg-base/85 pl-2 backdrop-blur-md">
           <Tabs.List
             aria-label="检查器标签页"
-            className="no-drag flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+            className="no-drag flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pr-1 no-scrollbar"
           >
             {inspectorTabs.map((item) => {
               const Icon = item.icon;
@@ -307,7 +307,7 @@ export function WorkPane() {
                   key={item.value}
                   value={item.value}
                   className={join(
-                    "relative inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors",
+                    "relative inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-1.5 text-[11.5px] transition-colors",
                     isSelected ? "font-medium text-accent" : "text-fg-subtle hover:bg-pill hover:text-fg",
                   )}
                 >
@@ -328,7 +328,7 @@ export function WorkPane() {
             })}
           </Tabs.List>
 
-          <div className="no-drag flex shrink-0 items-center gap-0.5">
+          <div className="no-drag relative z-10 flex shrink-0 items-center gap-0.5 border-l border-line/60 bg-base pl-1">
             <Button
               variant="ghost"
               size="icon"

@@ -14,10 +14,10 @@ export function useScheme(): Scheme {
   return useLayoutStore((store) => store.resolvedTheme);
 }
 
-/** 各内核在两种明暗方案下的墨色：给画布类动效（光球、头像、金属）染色用。 */
+/** 各内核在两种明暗方案下的墨色：统一采用冷静蓝色系，避免双模式撞色割裂。 */
 export const coreInk: Record<Core, Record<Scheme, string>> = {
   build: { dark: "#5cc8ff", light: "#0b6fd6" },
-  hunt: { dark: "#ff9f43", light: "#c2410c" },
+  hunt: { dark: "#5cc8ff", light: "#0b6fd6" },
 };
 
 export function useInk(): string {

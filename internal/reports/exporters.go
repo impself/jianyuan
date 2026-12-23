@@ -295,7 +295,7 @@ func renderSARIF(m ReportManifest, audience string, redacted bool) ([]byte, erro
 		Runs: []sarifRun{{
 			Tool: sarifTool{Driver: sarifDriver{
 				Name:           "Yuanjian",
-				Version:        "0.1.0",
+				Version:        "1.0.0",
 				InformationURI: "https://example.invalid/yuanjian",
 				Rules:          rules,
 			}},

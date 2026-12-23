@@ -35,8 +35,10 @@ export function Metal({
   const core = useCore();
   const scheme = useScheme();
   const [supported] = useState(() => isMetalFxSupported());
-  if (!supported) return <>{children}</>;
-  const style: CSSProperties = { background: accent ? "var(--prism-accent)" : "var(--prism-pill)" };
+  // metal-fx 在浅色模式与实心 accent 底盘上会渲染出带色散锯齿的硬黑框，且覆盖子元素圆角与投影；
+  // 仅在深色模式的非主按钮装饰（徽标、E4 勋章等）上启用金属反光。
+  if (!supported || accent || scheme === "light") return <>{children}</>;
+  const style: CSSProperties = { background: "var(--prism-pill)" };
   if (disabled) style.opacity = 0.4;
   const classes = [className, disabled ? "metal-dim" : undefined].filter((item) => item !== undefined).join(" ");
   return (
