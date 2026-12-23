@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"yuanjian/internal/modelproxy"
+	"yuanjian/internal/piworker"
 	"yuanjian/internal/store"
 )
 
@@ -53,10 +54,12 @@ type activeRun struct {
 }
 
 // Scheduler 是内置轻量后台并发只读调度池（无外部队列依赖）。
+// 所有任务共享同一个 sem 通道，确保多任务并发时总在途工作项不超过 maxConcurrency。
 type Scheduler struct {
 	db             *store.DB
 	proxy          *modelproxy.Proxy
 	maxConcurrency int
+	sem            chan struct{}
 
 	mu     sync.Mutex
 	active map[string]*activeRun
@@ -72,6 +75,7 @@ func New(db *store.DB, proxy *modelproxy.Proxy, maxConcurrency int) *Scheduler {
 		db:             db,
 		proxy:          proxy,
 		maxConcurrency: maxConcurrency,
+		sem:            make(chan struct{}, maxConcurrency),
 		active:         map[string]*activeRun{},
 	}
 }
@@ -107,7 +111,6 @@ func (s *Scheduler) RunWorkItems(ctx context.Context, taskID string, exec WorkIt
 		return err
 	}
 
-	sem := make(chan struct{}, s.maxConcurrency)
 	var (
 		workers    sync.WaitGroup
 		stopAll    atomic.Bool
@@ -126,28 +129,28 @@ func (s *Scheduler) RunWorkItems(ctx context.Context, taskID string, exec WorkIt
 		if runCtx.Err() != nil || stopAll.Load() {
 			break
 		}
-		// 先获取并发令牌再认领下一条 queued 工作项，确保未真正开工的项保持 queued 以便动态调整优先级或跳过。
+		// 先获取共享并发令牌再认领下一条 queued 工作项，确保多任务总并发不超上限且未开工项保持 queued。
 		select {
-		case sem <- struct{}{}:
+		case s.sem <- struct{}{}:
 		case <-runCtx.Done():
 			goto wait
 		}
 		if runCtx.Err() != nil || stopAll.Load() {
-			<-sem
+			<-s.sem
 			break
 		}
 		item, ok, err := s.claimNextQueued(runCtx, taskID)
 		if err != nil {
-			<-sem
+			<-s.sem
 			recordErr(err)
 			break
 		}
 		if !ok {
-			<-sem
+			<-s.sem
 			break
 		}
 		workers.Go(func() {
-			defer func() { <-sem }()
+			defer func() { <-s.sem }()
 			if runCtx.Err() != nil || stopAll.Load() {
 				_ = s.requeueItem(context.Background(), item.ItemID)
 				return
@@ -158,10 +161,10 @@ func (s *Scheduler) RunWorkItems(ctx context.Context, taskID string, exec WorkIt
 				if err := s.setItemState(context.Background(), item.ItemID, "completed", ""); err != nil {
 					recordErr(err)
 				}
-			case errors.Is(execErr, modelproxy.ErrLimitReached):
+			case isLimitReachedError(execErr) != "":
 				_ = s.requeueItem(context.Background(), item.ItemID)
 				run.paused.Store(true)
-				run.reason.Store("usage_limit_reached")
+				run.reason.Store(isLimitReachedError(execErr))
 				stopAll.Store(true)
 				cancel()
 			case runCtx.Err() != nil || errors.Is(execErr, context.Canceled):
@@ -181,19 +184,69 @@ wait:
 		if reason == "" {
 			reason = "user_paused"
 		}
-		return s.finalizeTask(context.Background(), taskID, "paused", reason)
+		return s.finalizeTask(context.Background(), taskID, "paused", reason, false)
 	case ctx.Err() != nil || (runCtx.Err() != nil && !stopAll.Load()):
-		return s.finalizeTask(context.Background(), taskID, "cancelled", "cancelled")
+		return s.finalizeTask(context.Background(), taskID, "cancelled", "cancelled", true)
 	default:
-		state := "completed"
-		if err := s.hasIncompleteOrFailed(context.Background(), taskID); err != nil {
-			state = "partial"
-		}
-		if finErr := s.finalizeTask(context.Background(), taskID, state, ""); finErr != nil {
-			return finErr
+		// 阶段 2 工作项跑完后保持 running（stage2_done），交由六阶段编排器继续阶段 3–5 并在最终调用 CompleteTask。
+		if err := s.SetTaskStage(context.Background(), taskID, "stage2_done"); err != nil {
+			return err
 		}
 		return firstErr
 	}
+}
+
+// SetTaskStage 更新正式审计任务的当前阶段（如 stage2_done/stage3/stage4/stage5）并写入事件。
+func (s *Scheduler) SetTaskStage(ctx context.Context, taskID, stage string) error {
+	now := time.Now().UTC().UnixMilli()
+	return s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		var cur string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM tasks WHERE task_id = ?`, taskID).Scan(&cur); err != nil {
+			return err
+		}
+		if isTerminalState(cur) {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET current_stage = ?, updated_at = ? WHERE task_id = ?`, stage, now, taskID); err != nil {
+			return err
+		}
+		return s.appendEventTx(ctx, tx, taskID, "stage_changed", map[string]string{"stage": stage, "state": cur})
+	})
+}
+
+// CompleteTask 在全流程（阶段 2–5）收尾时落盘最终态：存在未完成/失败/跳过工作项或 partialReason 非空则记为 partial，否则 completed。
+// 若任务已被暂停（paused），绝不覆盖暂停状态。
+func (s *Scheduler) CompleteTask(ctx context.Context, taskID, partialReason string) error {
+	state := "completed"
+	reason := strings.TrimSpace(partialReason)
+	if reason != "" || s.hasIncompleteOrFailed(ctx, taskID) != nil {
+		state = "partial"
+		if reason == "" {
+			reason = "incomplete_work_items"
+		}
+	}
+	return s.finalizeTask(ctx, taskID, state, reason, false)
+}
+
+// IsLimitReachedError 识别 ModelProxy 熔断错误与 pi-runner 透传的 MODEL_HTTP_429，返回暂停原因（空串表示非限流）。
+func IsLimitReachedError(err error) string {
+	return isLimitReachedError(err)
+}
+
+func isLimitReachedError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, modelproxy.ErrLimitReached) {
+		return "usage_limit_reached"
+	}
+	if re, ok := errors.AsType[*piworker.RunnerError](err); ok && re.Code == "MODEL_HTTP_429" {
+		if strings.Contains(re.Message, "YUANJIAN_LIMIT_REACHED") {
+			return "usage_limit_reached"
+		}
+		return "provider_rate_limited"
+	}
+	return ""
 }
 
 // Resume 续跑处于 paused 状态的任务：仅调度剩余 queued 工作项，绝不重跑已完成项。
@@ -222,7 +275,7 @@ func (s *Scheduler) Pause(ctx context.Context, taskID, reason string) error {
 		run.cancel()
 		return nil
 	}
-	return s.finalizeTask(ctx, taskID, "paused", reason)
+	return s.finalizeTask(ctx, taskID, "paused", reason, false)
 }
 
 // Cancel 取消任务；对已处终态的任务保持幂等且不重复写入终态事件。
@@ -234,7 +287,7 @@ func (s *Scheduler) Cancel(ctx context.Context, taskID string) error {
 		run.cancel()
 		return nil
 	}
-	return s.finalizeTask(ctx, taskID, "cancelled", "user_cancelled")
+	return s.finalizeTask(ctx, taskID, "cancelled", "user_cancelled", true)
 }
 
 // Reprioritize 动态调整尚未开始的 queued 工作项档位与风险分。
@@ -294,6 +347,12 @@ func (s *Scheduler) RecoverOnStartup(ctx context.Context) (*RecoveryReport, erro
 	}
 	now := time.Now().UTC().UnixMilli()
 	err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		// 若遗留 running 工作项的会话已存在 sending/unknown 模型调用，严禁自动回滚为 queued（防止重启后重发付费请求）。
+		if _, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'failed', skip_reason = 'unknown_model_call_requires_human', updated_at = ?
+			WHERE state = 'running' AND session_id IS NOT NULL
+			AND EXISTS (SELECT 1 FROM model_calls m WHERE m.session_id = work_items.session_id AND m.state IN ('sending','unknown'))`, now); err != nil {
+			return err
+		}
 		resItems, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'queued', updated_at = ?
 			WHERE state = 'running'`, now)
 		if err != nil {
@@ -303,7 +362,8 @@ func (s *Scheduler) RecoverOnStartup(ctx context.Context) (*RecoveryReport, erro
 			report.RequeuedItems = int(n)
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT task_id FROM tasks
-			WHERE state = 'running' AND kind IN ('audit_change','audit_business','audit_full','audit_recheck')`)
+			WHERE state = 'running' AND session_id IS NULL
+			AND kind IN ('audit_change','audit_business','audit_full','audit_recheck')`)
 		if err != nil {
 			return err
 		}
@@ -363,6 +423,12 @@ func (s *Scheduler) claimNextQueued(ctx context.Context, taskID string) (WorkIte
 	found := false
 	now := time.Now().UTC().UnixMilli()
 	err := s.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		// 先隔离已有 unknown/sending 模型调用的历史 queued 工作项，防止重发。
+		if _, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'failed', skip_reason = 'unknown_model_call_requires_human', updated_at = ?
+			WHERE task_id = ? AND state = 'queued' AND session_id IS NOT NULL
+			AND EXISTS (SELECT 1 FROM model_calls m WHERE m.session_id = work_items.session_id AND m.state IN ('sending','unknown'))`, now, taskID); err != nil {
+			return err
+		}
 		err := tx.QueryRowContext(ctx, `SELECT item_id, task_id, file_path, COALESCE(entry_symbol,''), tier, risk_score,
 			state, COALESCE(brief_art_id,''), COALESCE(session_id,''), COALESCE(skip_reason,'')
 			FROM work_items WHERE task_id = ? AND state = 'queued'
@@ -419,8 +485,8 @@ func (s *Scheduler) hasIncompleteOrFailed(ctx context.Context, taskID string) er
 	return nil
 }
 
-// finalizeTask 幂等落盘终态或暂停态：已处于终态时绝不重复写入终态事件。
-func (s *Scheduler) finalizeTask(ctx context.Context, taskID, targetState, reason string) error {
+// finalizeTask 幂等落盘终态或暂停态：已处于终态时绝不重复写入终态事件；allowOverridePaused 为 false 时绝不覆盖 paused 状态。
+func (s *Scheduler) finalizeTask(ctx context.Context, taskID, targetState, reason string, allowOverridePaused bool) error {
 	now := time.Now().UTC().UnixMilli()
 	return s.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var cur string
@@ -430,7 +496,7 @@ func (s *Scheduler) finalizeTask(ctx context.Context, taskID, targetState, reaso
 		if isTerminalState(cur) {
 			return nil
 		}
-		if cur == "paused" && targetState == "paused" {
+		if cur == "paused" && (targetState == "paused" || !allowOverridePaused) {
 			return nil
 		}
 		var pauseReason, endedAt any

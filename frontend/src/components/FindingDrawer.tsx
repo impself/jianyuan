@@ -1,0 +1,172 @@
+import { FileCode, FlaskConical } from "lucide-react";
+
+import type { BlindReviewDetail, BlindReviewRoundDetail, FindingItemView } from "../../bindings/yuanjian/internal/audit";
+import { FamilyDrawer } from "../fx/FamilyDrawer";
+import type { DrawerStep } from "../fx/FamilyDrawer";
+import { StatusBadge } from "../fx/StatusBadge";
+import {
+  changeKindMeta,
+  dispositionMeta,
+  evidenceMeta,
+  severityMeta,
+  validityMeta,
+  verdictMeta,
+} from "../lib/status";
+import { Button } from "./ui";
+
+export interface FindingDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  finding: FindingItemView | null;
+  detail: BlindReviewDetail | null;
+  loading: boolean;
+  onOpenWorkbench: () => void;
+}
+
+function RoundCard({ round }: { round: BlindReviewRoundDetail }) {
+  const sections: readonly { title: string; items: string[] | null }[] = [
+    { title: "支持证据", items: round.supporting_refs },
+    { title: "反证", items: round.counter_evidence },
+    { title: "缺失材料", items: round.missing_info },
+  ];
+  return (
+    <article className="rounded-[12px] border border-line bg-pill/40 p-3 text-xs">
+      <header className="flex flex-wrap items-center gap-1.5">
+        <span className="num font-mono text-[11px] text-fg-faint">第 {round.round} 轮</span>
+        <span className="truncate font-mono text-[11px] text-fg-subtle">{round.model_name}</span>
+        {round.is_heterogeneous && (
+          <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] text-accent">异构模型</span>
+        )}
+        <span className="flex-1" />
+        <StatusBadge meta={verdictMeta(round.verdict)} />
+      </header>
+      {sections.map((section) =>
+        section.items !== null && section.items.length > 0 ? (
+          <div key={section.title} className="mt-2">
+            <p className="text-[11px] text-fg-faint">{section.title}</p>
+            <ul className="mt-1 space-y-1 text-fg-subtle">
+              {section.items.map((item, index) => (
+                <li key={index} className="flex gap-1.5">
+                  <span aria-hidden="true" className="text-fg-ghost">
+                    ·
+                  </span>
+                  <span className="min-w-0 flex-1 break-words">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null,
+      )}
+    </article>
+  );
+}
+
+/** FindingDrawer：在问题总览点条目后滑出的多级抽屉（概览 → 源码与污点链 → 盲复核轮次 → 补丁判据日志）。 */
+export function FindingDrawer({ open, onOpenChange, finding, detail, loading, onOpenWorkbench }: FindingDrawerProps) {
+  const rounds = detail?.reviews ?? [];
+  const logs = detail?.patch_proof_logs ?? [];
+  const location = finding === null ? "" : finding.file_path + ":" + finding.start_line + "-" + finding.end_line;
+
+  const steps: readonly DrawerStep[] =
+    finding === null
+      ? []
+      : [
+          {
+            key: "overview",
+            title: "概览",
+            content: (drill) => (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <StatusBadge meta={severityMeta(finding.severity)} />
+                  <StatusBadge meta={evidenceMeta(detail?.evidence_level ?? finding.evidence_level)} />
+                  <StatusBadge meta={dispositionMeta(detail?.disposition ?? finding.disposition)} />
+                  <StatusBadge meta={validityMeta(detail?.validity ?? finding.validity)} />
+                  <StatusBadge meta={changeKindMeta(finding.change_kind)} />
+                </div>
+                <h3 className="text-[14px] font-semibold text-fg">{finding.title}</h3>
+                <p className="font-mono text-[11px] text-fg-subtle">{location}</p>
+                <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-y-1.5 rounded-[12px] border border-line bg-pill/40 p-3">
+                  <dt className="text-fg-faint">漏洞类别</dt>
+                  <dd className="text-fg">{finding.vuln_class}</dd>
+                  <dt className="text-fg-faint">变体轮次</dt>
+                  <dd className="num text-fg">{finding.variant_round}</dd>
+                </dl>
+                <div className="rounded-[12px] border border-line bg-pill/40 p-3">
+                  <p className="text-[11px] text-fg-faint">Hunter 中性陈述</p>
+                  <p className="mt-1 break-words text-fg">
+                    {loading ? "正在读取盲复核原件…" : (detail?.hunter_claim ?? "暂无陈述")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="small" onClick={() => drill("slice")}>
+                    <FileCode className="size-3.5" aria-hidden="true" />
+                    源码与污点链
+                  </Button>
+                  <Button size="small" onClick={() => drill("rounds")}>
+                    <FlaskConical className="size-3.5" aria-hidden="true" />
+                    盲复核轮次
+                  </Button>
+                  <Button variant="primary" size="small" onClick={onOpenWorkbench}>
+                    进入盲复核工作台
+                  </Button>
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: "slice",
+            title: "源码与污点链",
+            content: (drill) => (
+              <div className="space-y-3 text-xs">
+                <p className="font-mono text-[11px] text-fg-subtle">{location}</p>
+                <pre className="prism-code-body max-h-[52vh] overflow-auto rounded-[12px] border border-line p-3 font-mono text-[11.5px] leading-[19px]">
+                  {detail !== null && detail.code_slice !== "" ? detail.code_slice : "正在读取源码切片…"}
+                </pre>
+                <Button size="small" onClick={() => drill("rounds")}>
+                  <FlaskConical className="size-3.5" aria-hidden="true" />
+                  查看盲复核轮次
+                </Button>
+              </div>
+            ),
+          },
+          {
+            key: "rounds",
+            title: "盲复核轮次",
+            content: () => (
+              <div className="space-y-2.5">
+                {rounds.length === 0 ? (
+                  <p className="rounded-[12px] border border-line bg-pill/40 px-4 py-8 text-center text-xs text-fg-ghost">
+                    {loading ? "正在读取复核原件…" : "这条问题还没有盲复核轮次记录。"}
+                  </p>
+                ) : (
+                  rounds.map((round) => <RoundCard key={round.round} round={round} />)
+                )}
+              </div>
+            ),
+          },
+          {
+            key: "proof",
+            title: "补丁判据日志",
+            content: () => (
+              <div className="space-y-2 text-xs">
+                {logs.length === 0 ? (
+                  <p className="rounded-[12px] border border-line bg-pill/40 px-4 py-8 text-center text-fg-ghost">
+                    还没有容器补丁判据日志。在「补丁判据」页签发起后，真实日志会出现在这里。
+                  </p>
+                ) : (
+                  logs.map((log, index) => (
+                    <pre
+                      key={index}
+                      className="prism-code-body max-h-40 overflow-auto rounded-[12px] border border-line p-3 font-mono text-[11px] leading-[18px] text-fg-subtle"
+                    >
+                      {log}
+                    </pre>
+                  ))
+                )}
+              </div>
+            ),
+          },
+        ];
+
+  return <FamilyDrawer open={open} onOpenChange={onOpenChange} title="安全问题详情" steps={steps} />;
+}

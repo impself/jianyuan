@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect } from "react";
 import type { ComponentType } from "react";
-import { MotionConfig } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Code2, FolderOpen, ListChecks, PanelRight, RefreshCw, Settings, ShieldAlert, Square, X } from "lucide-react";
 import { Tooltip } from "radix-ui";
 import { Group, Panel, Separator } from "react-resizable-panels";
@@ -18,7 +18,7 @@ import { WorkPane } from "./components/WorkPane";
 const TerminalDrawer = lazy(() =>
   import("./components/TerminalDrawer").then((mod) => ({ default: mod.TerminalDrawer })),
 );
-import { sidebarBounds, useLayoutStore, workBounds } from "./stores/useLayoutStore";
+import { applyCoreDOM, sidebarBounds, useLayoutStore, workBounds } from "./stores/useLayoutStore";
 import type { Mode, NavKey } from "./stores/useWorkspaceStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 import { AuditView } from "./views/AuditView";
@@ -74,6 +74,12 @@ export default function App() {
     void init();
   }, [init]);
 
+  // 双核身份色跟随导航：进入审计即整站切换为琥珀朱砂光轨，其余为冰青钴蓝。
+  const core = nav === "audit" ? "hunt" : "build";
+  useEffect(() => {
+    applyCoreDOM(core);
+  }, [core]);
+
   useEffect(() => {
     const onkeydown = (event: KeyboardEvent): void => {
       const mod = event.ctrlKey || event.metaKey;
@@ -120,6 +126,23 @@ export default function App() {
         <div className="relative flex h-full flex-col bg-base text-fg">
           {/* 流动棱镜极光脊线（极低速呼吸） */}
           <div aria-hidden="true" className="prism-rim-line pointer-events-none h-[2px] shrink-0 opacity-80" />
+
+          {/* 双核换肤扫场：切换编码/审计时，一整片内核色光晕从中心荡开再隐去 */}
+          <AnimatePresence>
+            <motion.div
+              key={core}
+              aria-hidden="true"
+              initial={{ opacity: 0.6 }}
+              animate={{ opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.95, ease: [0.22, 1, 0.36, 1] }}
+              className="pointer-events-none fixed inset-0 z-30"
+              style={{
+                background:
+                  "radial-gradient(62% 62% at 50% 38%, rgba(var(--core-rgb), 0.3), transparent 72%)",
+              }}
+            />
+          </AnimatePresence>
 
           <div className="min-h-0 flex-1 overflow-hidden">
             <Group orientation="horizontal" className="h-full w-full">
@@ -233,7 +256,7 @@ export default function App() {
                         </div>
                         <div hidden={nav !== "audit"} className="h-full">
                           <ErrorBoundary scope="审计工作台" compact>
-                            <AuditView />
+                            <AuditView key={project?.ProjectID ?? "none"} />
                           </ErrorBoundary>
                         </div>
                         <div hidden={nav !== "tasks"} className="h-full">

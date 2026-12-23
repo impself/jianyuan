@@ -141,9 +141,19 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		if err := db.CreateSession(ctx, tx, sess); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE work_items SET session_id = ?, updated_at = ? WHERE item_id = ?`,
+		res, err := tx.ExecContext(ctx, `UPDATE work_items SET session_id = ?, updated_at = ? WHERE item_id = ?`,
 			sessID, time.Now().UTC().UnixMilli(), item.ItemID)
-		return err
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("audit: work_item %q not persisted before hunter call", item.ItemID)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -170,8 +180,13 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		StopReason:  guard.stopReason,
 		StepsUsed:   guard.steps,
 	}
+	usedRecheckIDs := map[string]bool{}
 	for _, cand := range candidates {
 		level, fileHash, note := verifyCandidateSource(ctx, db, scope.WithRevisionFiles(manifestMap), revisionID, manifestMap, cand)
+		validity := "valid"
+		if level == "E0" {
+			validity = "needs_recheck"
+		}
 		detailRaw, err := json.Marshal(occurrenceDetail{CandidateFinding: cand, VerifyNote: note})
 		if err != nil {
 			return nil, err
@@ -180,7 +195,27 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 		if err != nil {
 			return nil, err
 		}
-		findingID := ulid.Make().String()
+		findingID := ""
+		changeKind := "new"
+		matchedRecheckID := matchRecheckTarget(cand, brief, usedRecheckIDs)
+		if matchedRecheckID != "" {
+			var prevDisp string
+			qErr := db.ReadDB().QueryRowContext(ctx, `SELECT f.finding_id, COALESCE((
+				SELECT o.disposition FROM finding_occurrences o WHERE o.finding_id = f.finding_id ORDER BY o.updated_at DESC LIMIT 1
+			), '') FROM findings f WHERE f.finding_id = ? AND f.project_id = ?`, matchedRecheckID, projectID).Scan(&findingID, &prevDisp)
+			if qErr == nil && findingID != "" {
+				usedRecheckIDs[findingID] = true
+				if prevDisp == "resolved" || prevDisp == "excluded" || prevDisp == "restricted_closed" {
+					changeKind = "regressed"
+				} else {
+					changeKind = "persisted"
+				}
+			}
+		}
+		createFinding := findingID == ""
+		if createFinding {
+			findingID = ulid.Make().String()
+		}
 		occID := ulid.Make().String()
 		sev := normalizeSeverity(cand.Severity)
 		title := strings.TrimSpace(cand.Title)
@@ -200,17 +235,19 @@ func RunHunter(ctx context.Context, db *store.DB, dataDir, projectID, revisionID
 			if cand.SymbolRef != "" {
 				sym = cand.SymbolRef
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO findings (finding_id, project_id, title, vuln_class, cwe_id, created_at)
-				VALUES (?, ?, ?, ?, ?, ?)`, findingID, projectID, title, vulnClass, cwe, now); err != nil {
-				return err
+			if createFinding {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO findings (finding_id, project_id, title, vuln_class, cwe_id, created_at)
+					VALUES (?, ?, ?, ?, ?, ?)`, findingID, projectID, title, vulnClass, cwe, now); err != nil {
+					return err
+				}
 			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO finding_occurrences
 				(occurrence_id, finding_id, task_id, revision_id, file_path, start_line, end_line, symbol_ref, file_hash,
 				 disposition, change_kind, validity, evidence_level, severity, variant_round, detail_art_id, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'new', 'valid', ?, ?, 0, ?, ?)`,
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0, ?, ?)`,
 				occID, findingID, taskID, revisionID, normPath(cand.FilePath),
 				max(cand.StartLine, 1), max(cand.EndLine, max(cand.StartLine, 1)), sym, fileHash,
-				level, sev, detailArt.ArtifactID, now)
+				changeKind, validity, level, sev, detailArt.ArtifactID, now)
 			return err
 		}); err != nil {
 			return nil, err
@@ -389,6 +426,95 @@ func verifyCandidateSource(ctx context.Context, db *store.DB, scope workspace.Sc
 		}
 	}
 	return "E1", actualHash, "verified_e1"
+}
+
+// matchRecheckTarget 严格按「精确位置 -> 同符号重叠 -> 最近单义近距」匹配历史目标，禁止跨不同符号或远距误认领。
+func matchRecheckTarget(cand CandidateFinding, brief WorkItemBrief, used map[string]bool) string {
+	if len(brief.RecheckTargets) == 0 {
+		if brief.RecheckFindingID != "" && !used[brief.RecheckFindingID] {
+			return brief.RecheckFindingID
+		}
+		return ""
+	}
+	candClass := strings.ToLower(strings.TrimSpace(cand.VulnClass))
+	candSym := strings.TrimSpace(cand.SymbolRef)
+	candPath := normPath(cand.FilePath)
+	candStart := max(cand.StartLine, 1)
+	candEnd := max(cand.EndLine, candStart)
+
+	eligible := func(t RecheckTarget) bool {
+		if used[t.FindingID] || normPath(t.FilePath) != candPath {
+			return false
+		}
+		if strings.ToLower(strings.TrimSpace(t.VulnClass)) != candClass {
+			return false
+		}
+		// 双方都有明确符号且不一致时，严禁通过行距强行认领。
+		if candSym != "" && t.SymbolRef != "" && candSym != t.SymbolRef {
+			return false
+		}
+		return true
+	}
+
+	// 1) 精确行范围匹配（同位置优先，避免 14 行候选先认领 10 行历史问题）。
+	for _, t := range brief.RecheckTargets {
+		if !eligible(t) {
+			continue
+		}
+		tStart := max(t.StartLine, 1)
+		tEnd := max(t.EndLine, tStart)
+		if candStart == tStart && candEnd == tEnd {
+			return t.FindingID
+		}
+	}
+	// 2) 同符号且行范围重叠匹配。
+	for _, t := range brief.RecheckTargets {
+		if !eligible(t) || candSym == "" || t.SymbolRef == "" || candSym != t.SymbolRef {
+			continue
+		}
+		tStart := max(t.StartLine, 1)
+		tEnd := max(t.EndLine, tStart)
+		if candStart <= tEnd && tStart <= candEnd {
+			return t.FindingID
+		}
+	}
+	// 3) 至少一方无符号时，仅取行距最近且 ≤5 行的唯一目标（绝不抢占精确相等项）。
+	bestID := ""
+	bestDist := 6
+	tie := false
+	for _, t := range brief.RecheckTargets {
+		if !eligible(t) {
+			continue
+		}
+		if candSym != "" && t.SymbolRef != "" {
+			continue
+		}
+		tStart := max(t.StartLine, 1)
+		tEnd := max(t.EndLine, tStart)
+		overlap := candStart <= tEnd && tStart <= candEnd
+		dist := absInt(candStart - tStart)
+		if !overlap && dist > 5 {
+			continue
+		}
+		if dist < bestDist {
+			bestDist = dist
+			bestID = t.FindingID
+			tie = false
+		} else if dist == bestDist {
+			tie = true
+		}
+	}
+	if tie {
+		return ""
+	}
+	return bestID
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func sliceLines(content string, start, end int) string {

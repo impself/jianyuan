@@ -4,7 +4,9 @@ import { ChevronRight, Sparkles } from "lucide-react";
 
 import { redactText } from "../lib/redact";
 import { useLayoutStore } from "../stores/useLayoutStore";
-import { Spinner, join } from "./ui";
+import { TextShimmer } from "../fx/TextShimmer";
+import { MiniOrb } from "../fx/ThinkingOrb";
+import { join } from "./ui";
 
 interface Props {
   text: string;
@@ -30,12 +32,12 @@ export function ReasoningBlock({ text, streaming }: Props) {
         className="group inline-flex h-7 items-center gap-1.5 rounded-full bg-pill px-2.5 text-xs text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
       >
         {streaming ? (
-          <Spinner className="size-3 text-accent" />
+          <MiniOrb label="正在思考" />
         ) : (
           <Sparkles className="size-3 shrink-0 text-accent/85" aria-hidden="true" />
         )}
         <span className={join("font-medium", streaming ? "text-accent" : "text-fg-subtle group-hover:text-fg")}>
-          {streaming ? "正在思考…" : "思考过程"}
+          {streaming ? <TextShimmer>正在思考…</TextShimmer> : "思考过程"}
         </span>
         <span className="num text-[11px] text-fg-ghost">{text.length}</span>
         <motion.span

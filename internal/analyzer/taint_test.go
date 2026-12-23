@@ -238,6 +238,46 @@ def fetch(url):
 	}
 }
 
+func TestAnalyzeRevisionCacheIsolatesIdenticalContentAcrossPaths(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	rootDir := t.TempDir()
+	sameBody := "int main(void) { return 0; }\n"
+	writeFile(t, filepath.Join(rootDir, "pay", "copy.c"), sameBody)
+	writeFile(t, filepath.Join(rootDir, "payment", "copy.c"), sameBody)
+
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	proj := &store.Project{RootPath: rootDir, Name: "cache-iso", AllowedPaths: []string{"."}, DeniedPaths: []string{".git"}}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error { return db.CreateProject(ctx, tx, proj) }); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := workspace.CreateRevision(ctx, db, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := AnalyzeRevision(ctx, db, proj.ProjectID, rev.RevisionID, AnalyzeOpts{EnableSemgrep: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]FileProfile{}
+	for _, f := range bundle.Files {
+		byPath[f.Path] = f
+	}
+	if len(byPath["pay/copy.c"].Entrypoints) != 1 || byPath["pay/copy.c"].Entrypoints[0].SymbolRef != "pay/copy.c::main" {
+		t.Fatalf("pay/copy.c symbol corrupted by cache: %+v", byPath["pay/copy.c"].Entrypoints)
+	}
+	if len(byPath["payment/copy.c"].Entrypoints) != 1 || byPath["payment/copy.c"].Entrypoints[0].SymbolRef != "payment/copy.c::main" {
+		t.Fatalf("payment/copy.c symbol corrupted by cache: %+v", byPath["payment/copy.c"].Entrypoints)
+	}
+	if !byPath["pay/copy.c"].AttackerReachable || !byPath["payment/copy.c"].AttackerReachable {
+		t.Fatalf("expected standalone main() marked attacker_reachable=true: %+v", bundle.Files)
+	}
+}
+
 func hasTaint(paths []TaintPath, sinkKind string, sanitized bool) bool {
 	for _, p := range paths {
 		if p.SinkKind == sinkKind && p.Sanitized == sanitized {

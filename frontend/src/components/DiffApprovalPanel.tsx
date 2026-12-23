@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Archive,
   Check,
@@ -26,9 +27,17 @@ import {
 import type { DiffErrorInfo } from "../lib/diffSelection";
 import { describeError } from "../lib/errors";
 import { ensureMonacoLocal } from "../lib/monaco";
+import { worktreeStateMeta } from "../lib/status";
+import { Metal } from "../fx/Metal";
+import { SlidingNumber } from "../fx/SlidingNumber";
+import { StarBorder } from "../fx/StarBorder";
+import { StatusBadge } from "../fx/StatusBadge";
+import { TextureCard } from "../fx/TextureCard";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
-import { Banner, Button, Chip, Spinner, fieldLook, join } from "./ui";
+import { DiffReviewSummary } from "./DiffReviewSummary";
+import type { DiffBusyAction } from "./DiffReviewSummary";
+import { Banner, Button, Spinner, fieldLook, join } from "./ui";
 
 const monaco = ensureMonacoLocal();
 
@@ -126,18 +135,33 @@ function HunkGroupList({
 }: HunkGroupListProps) {
   const checkedCount = hunks.filter((item) => selectedSet.has(item.id)).length;
   const allChecked = hunks.length > 0 && checkedCount === hunks.length;
+  const feature = tone === "accent";
 
   return (
-    <section aria-label={title} className="prism-surface flex min-w-0 flex-col rounded-[10px] border border-line">
-      <div className="flex items-center justify-between gap-2 border-b border-line px-2.5 py-1.5">
+    <section
+      aria-label={title}
+      className={join(
+        "relative flex min-w-0 flex-col overflow-hidden rounded-[12px] border",
+        feature ? "border-accent-border/70 bg-accent-soft/40" : "border-warn/35 bg-warn-soft/40",
+      )}
+    >
+      <span aria-hidden="true" className={join("absolute inset-x-0 top-0 h-px", feature ? "bg-accent" : "bg-warn")} />
+      <div className="flex items-center justify-between gap-2 border-b border-line px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Icon className={join("size-3.5 shrink-0", tone === "accent" ? "text-accent" : "text-warn")} aria-hidden="true" />
-          <span className="truncate text-[11px] font-medium text-fg">{title}</span>
-          <Chip tone={tone === "accent" ? "accent" : "warn"}>
-            <span className="num">
-              {checkedCount}/{hunks.length}
-            </span>
-          </Chip>
+          <span
+            className={join(
+              "flex size-5 shrink-0 items-center justify-center rounded-[6px]",
+              feature ? "bg-accent-soft text-accent" : "bg-warn-soft text-warn",
+            )}
+          >
+            <Icon className="size-3" aria-hidden="true" />
+          </span>
+          <span className="truncate text-[11.5px] font-medium text-fg">{title}</span>
+          <span className="flex items-center gap-0.5 text-[11px] text-fg-faint">
+            <SlidingNumber value={checkedCount} className={feature ? "text-accent" : "text-warn"} />
+            <span aria-hidden="true">/</span>
+            <SlidingNumber value={hunks.length} />
+          </span>
         </div>
         {hunks.length > 0 && (
           <button
@@ -153,13 +177,19 @@ function HunkGroupList({
       {hunks.length === 0 ? (
         <p className="px-2.5 py-2 text-[11px] text-fg-ghost">{emptyText}</p>
       ) : (
-        <ul className="max-h-36 divide-y divide-line overflow-y-auto">
+        <ul className="max-h-40 divide-y divide-line overflow-y-auto">
+          <AnimatePresence initial={false}>
           {hunks.map((hunk) => {
             const checked = selectedSet.has(hunk.id);
             const isActive = activePath === hunk.path;
             return (
-              <li
+              <motion.li
                 key={hunk.id}
+                layout
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 4 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                 className={join(
                   "flex items-center gap-2 px-2.5 py-1.5 text-[11px] transition-colors",
                   isActive ? "bg-accent-soft" : "hover:bg-pill",
@@ -195,9 +225,10 @@ function HunkGroupList({
                 >
                   {tone === "accent" ? "移到清理" : "移到功能"}
                 </button>
-              </li>
+              </motion.li>
             );
           })}
+          </AnimatePresence>
         </ul>
       )}
     </section>
@@ -220,7 +251,7 @@ export function DiffApprovalPanel() {
   const [actor, setActor] = useState<string>(defaultActor);
   const [loading, setLoading] = useState(false);
   const [hashing, setHashing] = useState(false);
-  const [busyAction, setBusyAction] = useState<"apply" | "shelve" | "resume" | "group" | "review" | null>(null);
+  const [busyAction, setBusyAction] = useState<DiffBusyAction>(null);
   const [banner, setBanner] = useState<DiffErrorInfo | null>(null);
   const [checkLog, setCheckLog] = useState<string | null>(null);
 
@@ -469,6 +500,12 @@ export function DiffApprovalPanel() {
   const selectedSet = useMemo(() => new Set(selectedIDs), [selectedIDs]);
   const activeFile = files.find((item) => item.path === activePath) ?? files[0] ?? null;
   const activeTask = tasks.find((item) => item.task_id === selectedTaskID) ?? null;
+  const activeHunks = useMemo(
+    () => [...grouped.feature, ...grouped.cleanup].filter((hunk) => hunk.path === activeFile?.path),
+    [grouped, activeFile?.path],
+  );
+  const activeAdds = activeHunks.reduce((sum, hunk) => sum + hunk.adds, 0);
+  const activeDeletes = activeHunks.reduce((sum, hunk) => sum + hunk.deletes, 0);
 
   if (projectID === null) {
     return (
@@ -491,16 +528,14 @@ export function DiffApprovalPanel() {
                 type="button"
                 onClick={() => void handleSelectTask(task)}
                 className={join(
-                  "flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-colors",
+                  "flex h-7 shrink-0 items-center gap-1.5 rounded-full border pl-2.5 pr-1 text-[11px] transition-colors",
                   isSelected
                     ? "border-accent-border bg-accent-soft font-medium text-accent"
                     : "border-line bg-pill text-fg-subtle hover:bg-hover hover:text-fg",
                 )}
               >
                 <span className="font-mono">{task.task_id.slice(-6)}</span>
-                <span className="text-[10px] text-fg-faint">
-                  {task.state === "shelved" ? "已暂存" : task.has_worktree ? "待审批" : task.state}
-                </span>
+                <StatusBadge meta={worktreeStateMeta(task.state)} />
               </button>
             );
           })}
@@ -539,90 +574,45 @@ export function DiffApprovalPanel() {
           <p>编码模式修改文件时会自动创建隔离 Worktree，在审批前绝不会修改你的原目录。</p>
         </div>
       ) : activeTask.state === "shelved" && !activeTask.has_worktree ? (
-        <div className="prism-surface flex flex-1 flex-col items-center justify-center gap-3 rounded-[12px] border border-line p-6 text-center">
-          <Archive className="size-6 text-warn" aria-hidden="true" />
+        <TextureCard
+          sheen
+          className="flex-1"
+          contentClassName="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+        >
+          <Metal variant="circle" className="size-12">
+            <span className="flex size-12 items-center justify-center rounded-full border border-line bg-pill">
+              <Archive className="size-5 text-warn" aria-hidden="true" />
+            </span>
+          </Metal>
           <div className="space-y-1">
-            <h3 className="text-[13px] font-medium text-fg">草案已暂存（写锁已释放）</h3>
-            <p className="max-w-xs text-[11px] text-fg-subtle">
+            <h3 className="text-[13.5px] font-semibold text-fg">草案已暂存 · 写锁已释放</h3>
+            <p className="max-w-xs text-[11.5px] text-fg-subtle">
               恢复时将重新抢占写锁、重核最新基线摘要，并在隔离 Worktree 内重放 Patch，不会改动原目录。
             </p>
           </div>
-          <Button size="small" disabled={busyAction !== null} onClick={() => void handleResume()}>
-            {busyAction === "resume" ? <Spinner className="size-3" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
-            恢复草案并重核基线
-          </Button>
-        </div>
+          <StarBorder>
+            <Button size="small" disabled={busyAction !== null} onClick={() => void handleResume()}>
+              {busyAction === "resume" ? <Spinner className="size-3" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+              恢复草案并重核基线
+            </Button>
+          </StarBorder>
+        </TextureCard>
       ) : (
         <>
-          {preview !== null && (preview.review || (preview.companion_candidates?.length ?? 0) > 0) && (() => {
-            const rv = preview.review;
-            const rep = rv?.report;
-            const riskCount = rep?.security_risk_triggers?.length ?? 0;
-            const dupCount = rep?.duplication_findings?.length ?? 0;
-            const archCount = rep?.architecture_violations?.length ?? 0;
-            const deadCount = rep?.leftover_dead_code?.length ?? 0;
-            const companions = preview.companion_candidates ?? [];
-            return (
-              <div className="shrink-0 space-y-1.5 rounded-[10px] border border-line bg-pill/45 p-2.5 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {rep && (
-                    <Chip tone={rep.classified_tier === "tier3" ? "bad" : rep.classified_tier === "tier2" ? "warn" : "ok"}>
-                      {rep.classified_tier.toUpperCase()} · {rep.tier === "none" ? "跳过 AI 评审" : rep.tier}
-                    </Chip>
-                  )}
-                  {rep && (
-                    <Chip tone={rep.verdict === "approve" ? "ok" : rep.verdict === "request_changes" ? "bad" : "warn"}>
-                      {rep.verdict}
-                    </Chip>
-                  )}
-                  {rv && (
-                    <Chip tone={rv.checks.no_container ? "warn" : rv.checks.passed ? "ok" : "bad"}>
-                      检查：{rv.checks.no_container ? "未执行(无容器)" : rv.checks.passed ? "通过" : "失败"}
-                    </Chip>
-                  )}
-                  {rv && rv.rework_count > 0 && (
-                    <Chip tone={rv.rework_stopped ? "bad" : "accent"}>
-                      返工 {rv.rework_count}/2{rv.rework_stopped ? "（已达上限交人工）" : ""}
-                    </Chip>
-                  )}
-                  {rep?.heterogeneous && <Chip tone="accent">异构模型</Chip>}
-                  <span className="flex-1" />
-                  {rv?.check_execution_id && (
-                    <Button variant="ghost" size="small" onClick={() => void handleLoadCheckLog(rv.check_execution_id ?? "")}>
-                      查看日志
-                    </Button>
-                  )}
-                  {rv && (rep?.tier === "none" || Boolean(rv.review_error)) && (
-                    <Button variant="secondary" size="small" disabled={busyAction !== null} onClick={() => void handleManualReview()}>
-                      {busyAction === "review" ? "评审中…" : "手动触发评审"}
-                    </Button>
-                  )}
-                  {rv && riskCount > 0 && (
-                    <Button variant="warn" size="small" onClick={() => handleRouteToAudit(rv)}>
-                      转安全审计 ({riskCount})
-                    </Button>
-                  )}
-                </div>
-                {rv?.review_error && <p className="text-bad">评审失败：{rv.review_error}</p>}
-                {(dupCount > 0 || archCount > 0 || deadCount > 0) && (
-                  <p className="text-fg-subtle">
-                    评审发现：重复 {dupCount} · 分层越界 {archCount} · 遗留死代码 {deadCount}
-                  </p>
-                )}
-                {companions.length > 0 && (
-                  <p className="text-warn">
-                    伴随清理线索（{companions.length}）：{companions.slice(0, 4).map((c) => c.symbol_ref).join("、")}
-                    {companions.length > 4 ? " 等" : ""}
-                  </p>
-                )}
-                {checkLog !== null && (
-                  <pre className="max-h-28 overflow-auto rounded border border-line bg-side p-2 font-mono text-[10px] text-fg-subtle">
-                    {checkLog}
-                  </pre>
-                )}
-              </div>
-            );
-          })()}
+          {preview !== null && (
+            <DiffReviewSummary
+              review={preview.review ?? null}
+              companions={preview.companion_candidates ?? []}
+              checkLog={checkLog}
+              busyAction={busyAction}
+              onLoadCheckLog={(executionID) => void handleLoadCheckLog(executionID)}
+              onManualReview={() => void handleManualReview()}
+              onRouteToAudit={() => {
+                const snapshot = preview.review ?? null;
+                if (snapshot !== null) handleRouteToAudit(snapshot);
+              }}
+            />
+          )}
 
           <div className="grid shrink-0 grid-cols-1 gap-2 xl:grid-cols-2">
             <HunkGroupList
@@ -671,6 +661,8 @@ export function DiffApprovalPanel() {
                   <span className="truncate font-mono text-fg">{activeFile.path}</span>
                   <div className="flex shrink-0 items-center gap-2">
                     {activeFile.truncated && <span className="text-warn">预览已截断</span>}
+                    <span className="num text-ok">+{activeAdds}</span>
+                    <span className="num text-bad">-{activeDeletes}</span>
                     <span className="font-mono text-[10px] text-fg-ghost">
                       {editorWidth >= 540 ? "并排" : "内联"}
                     </span>

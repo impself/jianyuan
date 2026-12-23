@@ -25,14 +25,15 @@ import (
 
 // RunGuard 描述一次受控运行（会话或任务）的代理访问规则与轻量上限。
 type RunGuard struct {
-	RunToken     string        // 嵌入代理 URL：/v1/<run_token>/...
-	TaskID       string        // 可空（主会话对话）
-	SessionID    string        // 必填，对应 sessions.session_id
-	Provider     string        // 如 "anthropic" | "openai"
-	UpstreamBase string        // 如 "https://api.anthropic.com"
-	MaxCostUSD   float64       // 0 表示不限制
-	MaxSteps     int           // 0 表示不限制
-	MaxDuration  time.Duration // 0 表示不限制
+	RunToken       string        // 嵌入代理 URL：/v1/<run_token>/...
+	TaskID         string        // 可空（主会话对话）；审计 Hunter/Verifier 须填真实 TaskID 以保留关单归属
+	SessionID      string        // 必填，对应 sessions.session_id
+	LimitBySession bool          // true 时保留 TaskID 归属与状态检查，但按 SessionID 独立计算步数与成本限额
+	Provider       string        // 如 "anthropic" | "openai"
+	UpstreamBase   string        // 如 "https://api.anthropic.com"
+	MaxCostUSD     float64       // 0 表示不限制
+	MaxSteps       int           // 0 表示不限制
+	MaxDuration    time.Duration // 0 表示不限制
 }
 
 // Proxy 是监听在 127.0.0.1 随机端口上的回环反向代理。

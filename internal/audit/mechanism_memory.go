@@ -51,23 +51,43 @@ func ExtractMechanismMemory(ctx context.Context, db *store.DB, dataDir, projectI
 		SampleFindingID: findingID,
 		SampleFilePath:  filePath,
 	}
-	var rejectedReason string
-	_ = db.ReadDB().QueryRowContext(ctx, `SELECT r.evidence_art_id FROM finding_reviews r
-		WHERE r.occurrence_id = ? AND r.verdict = 'reject' ORDER BY r.round DESC LIMIT 1`, occurrenceID).Scan(&rejectedReason)
+	var totalReviews, rejectReviews int
+	var lastRejectEvID string
+	rRows, err := db.ReadDB().QueryContext(ctx, `SELECT verdict, evidence_art_id FROM finding_reviews WHERE occurrence_id = ? ORDER BY round`, occurrenceID)
+	if err != nil {
+		return nil, err
+	}
+	for rRows.Next() {
+		var v, evID string
+		if rRows.Scan(&v, &evID) == nil {
+			totalReviews++
+			if v == "reject" {
+				rejectReviews++
+				lastRejectEvID = evID
+			}
+		}
+	}
+	_ = rRows.Close()
+
+	var humanRejected int
+	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE occurrence_id = ? AND action = 'finding_decide' AND decision = 'rejected'`, occurrenceID).Scan(&humanRejected)
 
 	switch {
 	case isEvidenceAtLeast(level, "E2"):
 		mem.MemoryKind = "vuln_pattern"
-	case rejectedReason != "":
+	case humanRejected > 0 || (totalReviews > 0 && rejectReviews == totalReviews):
+		// 仅当人工明确驳回或全部复核轮次一致 reject（无分歧）时沉淀误报模式。
 		mem.MemoryKind = "false_positive_pattern"
-		if evRaw, _, rErr := db.ReadArtifact(ctx, rejectedReason); rErr == nil {
-			var v VerifierVerdict
-			if json.Unmarshal(evRaw, &v) == nil {
-				mem.GuardReason = strings.Join(v.CounterEvid, "; ")
+		if lastRejectEvID != "" {
+			if evRaw, _, rErr := db.ReadArtifact(ctx, lastRejectEvID); rErr == nil {
+				var v VerifierVerdict
+				if json.Unmarshal(evRaw, &v) == nil {
+					mem.GuardReason = strings.Join(v.CounterEvid, "; ")
+				}
 			}
 		}
 	default:
-		return nil, fmt.Errorf("audit: occurrence %s is neither E2+ nor verifier-rejected", occurrenceID)
+		return nil, fmt.Errorf("audit: occurrence %s lacks unambiguous consensus for L4 memory (level=%s reviews=%d rejects=%d)", occurrenceID, level, totalReviews, rejectReviews)
 	}
 
 	bodyBytes, err := json.MarshalIndent(mem, "", "  ")

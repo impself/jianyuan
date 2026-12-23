@@ -40,6 +40,10 @@ import { formatContainerBadge } from "../lib/sandbox";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import type { Mode, NavKey } from "../stores/useWorkspaceStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
+import { CoreSwitch } from "../fx/CoreSwitch";
+import { DynamicIsland } from "../fx/DynamicIsland";
+import type { IslandTask } from "../fx/DynamicIsland";
+import { Metal } from "../fx/Metal";
 import { Button, Kbd, Pill, Spinner, join } from "./ui";
 
 function report(what: string, error: unknown): void {
@@ -269,12 +273,14 @@ export function Sidebar() {
   return (
     <aside aria-label="侧边栏" className="no-drag flex h-full flex-col bg-side">
       <div className="drag-region flex h-[44px] shrink-0 items-center gap-2.5 px-3.5">
-        <span
-          className="flex size-5.5 shrink-0 items-center justify-center rounded-[6px] bg-accent text-[11px] leading-none font-bold text-accent-fg shadow-[0_0_12px_-2px_var(--prism-accent)]"
-          aria-hidden="true"
-        >
-          鉴
-        </span>
+        <Metal variant="circle" accent className="shrink-0">
+          <span
+            className="flex size-5.5 items-center justify-center rounded-[6px] bg-accent text-[11px] leading-none font-bold text-accent-fg shadow-[0_0_12px_-2px_var(--prism-accent)]"
+            aria-hidden="true"
+          >
+            鉴
+          </span>
+        </Metal>
         <span className="text-[13.5px] font-semibold tracking-tight text-fg">源鉴</span>
         <span className="num text-[10px] text-fg-ghost">v{version || "—"}</span>
         <Button
@@ -471,11 +477,24 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
   const containerBadge = formatContainerBadge(containerRuntime);
   const commit = (revision?.CommitOID ?? "").slice(0, 7);
   const inProjectMode = nav === "coding" || nav === "audit";
+  const runningMode = useWorkspaceStore((store) =>
+    store.modes.audit.activeTaskID !== null ? "audit" : store.modes.coding.activeTaskID !== null ? "coding" : null,
+  );
+  const islandTasks: IslandTask[] =
+    runningMode === null
+      ? []
+      : [
+          {
+            id: runningMode,
+            title: runningMode === "audit" ? "审计流水线运行中" : "编码会话生成中",
+            detail: runningMode === "audit" ? "六阶段推进中" : "正在流式输出",
+          },
+        ];
 
   return (
     <header
       aria-label="工作区标题栏"
-      className="drag-region flex h-[44px] shrink-0 items-center gap-2 border-b border-line bg-base/80 pl-3 backdrop-blur-md"
+      className="drag-region @container flex h-[44px] shrink-0 items-center gap-2 border-b border-line bg-base/80 pl-3 backdrop-blur-md"
     >
       {!sidebarOpen && (
         <Button
@@ -513,9 +532,21 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
           <span className="truncate num">
             {project.IsGitRepo ? `${revision.GitBranch ?? "游离 HEAD"}@${commit || "无提交"}` : "普通文件夹"}
           </span>
-          <span className="hidden shrink-0 text-fg-ghost lg:inline">·</span>
-          <CircleCheck className="hidden size-3 shrink-0 text-ok lg:inline" aria-hidden="true" />
-          <span className="hidden num lg:inline">{fileCount} 文件</span>
+          <span className="hidden shrink-0 text-fg-ghost @4xl:inline">·</span>
+          <CircleCheck className="hidden size-3 shrink-0 text-ok @4xl:inline" aria-hidden="true" />
+          <span className="hidden num @4xl:inline">{fileCount} 文件</span>
+        </button>
+      ) : project !== null ? (
+        <button
+          type="button"
+          onClick={() => setNav("projects")}
+          title="尚未锁定版本快照，点击前往项目概览锁定"
+          className="no-drag inline-flex h-6 max-w-[360px] min-w-0 items-center gap-1.5 rounded-full border border-warn/35 bg-warn-soft px-2.5 text-xs text-fg-subtle transition-colors hover:border-line-strong hover:text-fg"
+        >
+          <Folder className="size-3 shrink-0 text-warn" aria-hidden="true" />
+          <span className="truncate font-semibold text-fg">{project.Name}</span>
+          <span className="shrink-0 text-fg-ghost">·</span>
+          <span className="shrink-0 text-warn">尚未锁定版本</span>
         </button>
       ) : (
         <span className="truncate text-xs text-fg-faint">未打开项目</span>
@@ -525,43 +556,7 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
 
       {/* 在编码/审计工作台内提供项目级零开销分段切换 */}
       {inProjectMode && project !== null ? (
-        <div role="tablist" aria-label="项目工作模式" className="no-drag flex items-center gap-0.5 rounded-full bg-pill p-0.5">
-          {(
-            [
-              { key: "coding", label: "编码", icon: Code2 },
-              { key: "audit", label: "审计", icon: ShieldAlert },
-            ] as const
-          ).map((item) => {
-            const ModeIcon = item.icon;
-            const active = nav === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setNav(item.key)}
-                className={join(
-                  "relative inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs transition-colors",
-                  active ? "font-medium text-accent" : "text-fg-subtle hover:text-fg",
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="header-mode-pill"
-                    transition={{ type: "spring", stiffness: 520, damping: 38 }}
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-full bg-hover shadow-[var(--prism-specular)]"
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-1">
-                  <ModeIcon className="size-3 shrink-0" aria-hidden="true" />
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <CoreSwitch />
       ) : (
         <span className="flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-fg">
           <Icon className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -569,17 +564,20 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
         </span>
       )}
 
-      <span className="flex-1" />
+      {/* 灵动岛放在文档流里居中；不设 min-w-0，宽度不够时让项目胶囊先截断，而不是把岛压扁压到邻居身上 */}
+      <div className="flex flex-1 items-center justify-center">
+        <DynamicIsland tasks={islandTasks} />
+      </div>
 
       <button
         type="button"
         onClick={() => setCommandOpen(true)}
         aria-label="打开命令面板"
         title="搜索命令、项目、色板或文件（Ctrl+K）"
-        className="no-drag hidden h-7 items-center gap-2 rounded-full border border-line bg-pill px-2.5 text-[11.5px] text-fg-subtle transition-colors hover:border-line-strong hover:bg-hover hover:text-fg md:inline-flex"
+        className="no-drag hidden shrink-0 items-center gap-2 rounded-full border border-line bg-pill px-2.5 text-[11.5px] whitespace-nowrap text-fg-subtle transition-colors hover:border-line-strong hover:bg-hover hover:text-fg @2xl:inline-flex"
       >
         <Search className="size-3 text-fg-faint" aria-hidden="true" />
-        <span>命令面板</span>
+        <span className="hidden @3xl:inline">命令面板</span>
         <Kbd>Ctrl+K</Kbd>
       </button>
 
@@ -587,7 +585,7 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
         type="button"
         onClick={() => setTerminalOpen(true)}
         title={containerBadge.hint}
-        className="no-drag hidden xl:inline-flex"
+        className="no-drag hidden shrink-0 whitespace-nowrap @2xl:inline-flex"
       >
         <Pill className={containerBadge.ready ? "border-ok/30 bg-ok-soft text-ok" : ""}>
           {containerBadge.ready ? (
@@ -595,7 +593,8 @@ export function PaneHeader({ icon: Icon, title, actions, showWindowControls = tr
           ) : (
             <Info className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
           )}
-          {containerBadge.label}
+          <span className="hidden @3xl:inline">{containerBadge.label}</span>
+          <span className="@3xl:hidden">{containerBadge.short}</span>
         </Pill>
       </button>
 

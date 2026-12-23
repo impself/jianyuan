@@ -16,7 +16,8 @@ import { toolReasonLabel } from "../lib/errors";
 import { formatBytes } from "../lib/format";
 import { summarizeTools, traceTargetLabel } from "../lib/toolGroups";
 import type { ToolTrace } from "../lib/turns";
-import { Chip, Spinner, join } from "./ui";
+import { MiniOrb } from "../fx/ThinkingOrb";
+import { Chip, join } from "./ui";
 
 const toolIcons: Record<string, ComponentType<{ className?: string }>> = {
   read_file: FileSearch,
@@ -27,7 +28,7 @@ function traceStatus(trace: ToolTrace): ReactNode {
   if (trace.status === "running") {
     return (
       <span className="inline-flex items-center gap-1 text-accent">
-        <Spinner className="size-3" />
+        <MiniOrb label="读取中" />
         读取中…
       </span>
     );
@@ -86,7 +87,7 @@ export function ToolTimeline({ tools, onOpenFile, onInspectTool }: Props) {
         </span>
         {summary.running > 0 && (
           <Chip tone="accent" className="h-4 px-1.5 text-[10px]">
-            <Spinner className="size-2.5" />
+            <MiniOrb label="读取中" />
             {summary.running}
           </Chip>
         )}

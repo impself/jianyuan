@@ -31,7 +31,7 @@ func saveGraph(ctx context.Context, db *store.DB, revisionID, snapshot string, s
 		defer stmt.Close()
 		for _, symbol := range symbols {
 			state := states[symbol.fullRef]
-			if _, err := stmt.ExecContext(ctx, state.state, state.distance, state.state == "reachable",
+			if _, err := stmt.ExecContext(ctx, state.state, state.distance, state.state == "entry" || state.state == "reachable",
 				revisionID, symbol.file.path, symbol.fullRef); err != nil {
 				return fmt.Errorf("analyzer: store reachability for %s: %w", symbol.fullRef, err)
 			}

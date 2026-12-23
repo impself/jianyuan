@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as time$0 from "../../../time/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as analyzer$0 from "../analyzer/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -16,6 +19,8 @@ export interface AuditPlanRequest {
     "revision_id"?: string;
     "scene": string;
     "target_paths"?: string[] | null;
+    "base_ref"?: string;
+    "head_ref"?: string;
     "finding_ids"?: string[] | null;
     "business_doc"?: string;
     "business_paths"?: string[] | null;
@@ -41,6 +46,9 @@ export interface AuditPreview {
     "tier_b_count": number;
     "tier_c_count": number;
     "semgrep_skipped_reason"?: string;
+    "changed_files"?: string[] | null;
+    "uncheckable_changed_files"?: string[] | null;
+    "head_mismatch"?: string;
     "warnings": string[] | null;
     "items": WorkItemPlan[] | null;
 }
@@ -74,6 +82,39 @@ export interface AuditTaskSummary {
 }
 
 /**
+ * BlindReviewDetail 汇聚真实源码切片、Hunter 中性陈述、多轮盲复核原件与容器补丁判据日志。
+ */
+export interface BlindReviewDetail {
+    "occurrence_id": string;
+    "title": string;
+    "vuln_class": string;
+    "file_path": string;
+    "start_line": number;
+    "end_line": number;
+    "evidence_level": string;
+    "disposition": string;
+    "validity": string;
+    "change_kind": string;
+    "hunter_claim": string;
+    "code_slice": string;
+    "reviews": BlindReviewRoundDetail[] | null;
+    "patch_proof_logs": string[] | null;
+}
+
+/**
+ * BlindReviewRoundDetail 是供前端 BlindReviewDrawer 展示的真实复核轮次记录。
+ */
+export interface BlindReviewRoundDetail {
+    "round": number;
+    "model_name": string;
+    "is_heterogeneous": boolean;
+    "verdict": string;
+    "supporting_refs": string[] | null;
+    "counter_evidence": string[] | null;
+    "missing_info": string[] | null;
+}
+
+/**
  * CoverageDimension 表示单一维度的真实「分子/分母 + 缺项原因」。
  */
 export interface CoverageDimension {
@@ -99,27 +140,13 @@ export interface CoverageSummary {
 }
 
 /**
- * DispositionRequest 描述一次严格受状态机约束的处置流转请求。
- */
-export interface DispositionRequest {
-    "project_id": string;
-    "occurrence_id": string;
-    "target": string;
-    "actor": string;
-    "reason": string;
-    "verified_hash"?: string;
-    "applied_hash"?: string;
-    "has_repair_task"?: boolean;
-    "require_dynamic"?: boolean;
-    "allow_human_reopen"?: boolean;
-}
-
-/**
  * FindingItemView 供前端 FindingsBoard 展示问题列表。
  */
 export interface FindingItemView {
     "occurrence_id": string;
     "finding_id": string;
+    "task_id": string;
+    "revision_id": string;
     "title": string;
     "vuln_class": string;
     "file_path": string;
@@ -131,6 +158,109 @@ export interface FindingItemView {
     "evidence_level": string;
     "severity": string;
     "variant_round": number;
+    "latest_patch_art_id"?: string;
+}
+
+/**
+ * PatchProofResult 返回最终证据等级、补丁是否通过及四步留痕。
+ */
+export interface PatchProofResult {
+    "occurrence_id": string;
+
+    /**
+     * proved | repro_only | blocked | failed | rejected
+     */
+    "status": string;
+    "evidence_level": string;
+    "patch_art_id"?: string;
+    "patched_hashes"?: { [_ in string]?: string } | null;
+    "reason"?: string;
+    "steps": PatchProofStep[] | null;
+}
+
+/**
+ * PatchProofSpec 定义四步容器补丁判据（Patch-as-Proof）参数；
+ * 归属信息（ProjectID/TaskID/RevisionID/Evidence）以数据库核验为准，不信任外部覆盖。
+ */
+export interface PatchProofSpec {
+    "OccurrenceID": string;
+
+    /**
+     * 可选校验值：若非空必须与数据库一致
+     */
+    "ProjectID": string;
+
+    /**
+     * 可选校验值
+     */
+    "TaskID": string;
+
+    /**
+     * 可选校验值
+     */
+    "RevisionID": string;
+    "Image": string;
+
+    /**
+     * 可选：编译型项目填构建命令（此时 BuildArtifactRel 必填）
+     */
+    "BuildCommand": string[] | null;
+
+    /**
+     * 编译型项目必填：相对隔离副本的编译产物路径
+     */
+    "BuildArtifactRel": string;
+
+    /**
+     * E4 必填：修复前与修复后均强制执行的正常功能回归命令
+     */
+    "BaselineTestCmd": string[] | null;
+
+    /**
+     * 写入隔离副本的 PoC 脚本相对路径
+     */
+    "PoCFileRel": string;
+
+    /**
+     * 无害本地 PoC 脚本正文
+     */
+    "PoCContent": string;
+
+    /**
+     * 执行 PoC 的命令
+     */
+    "PoCCommand": string[] | null;
+
+    /**
+     * E3 必填：预期漏洞复现日志标记（防止普通报错/缺依赖误升 E3）
+     */
+    "ExpectedPoCMarker": string;
+    "PatchFiles": { [_ in string]?: string } | null;
+    "Timeout": time$0.Duration;
+}
+
+/**
+ * PatchProofStep 记录四步实证中的单步结果与日志 Artifact。
+ */
+export interface PatchProofStep {
+    "step": string;
+    "execution_id"?: string;
+    "status": string;
+    "build_art_hash"?: string;
+    "output_art_id"?: string;
+    "reason"?: string;
+}
+
+/**
+ * RecheckTarget 保存历史复查目标的精确定位与类别，防止同文件多历史问题相互覆盖或误认领新问题。
+ */
+export interface RecheckTarget {
+    "finding_id": string;
+    "file_path": string;
+    "start_line": number;
+    "end_line": number;
+    "vuln_class": string;
+    "symbol_ref"?: string;
 }
 
 /**
@@ -144,7 +274,10 @@ export interface RepairTicket {
     "title": string;
     "file_path": string;
     "evidence_level": string;
-    "patch_art_id"?: string;
+    "patch_art_id": string;
+    "verified_exec_id": string;
+    "patched_hashes": { [_ in string]?: string } | null;
+    "worktree_path": string;
 }
 
 /**
@@ -183,6 +316,8 @@ export interface WorkItemBrief {
     "business_doc"?: string;
     "risk": RiskBreakdown;
     "tier": string;
+    "recheck_finding_id"?: string;
+    "recheck_targets"?: RecheckTarget[] | null;
     "split_from_large"?: boolean;
     "split_fallback_msg"?: string;
 }

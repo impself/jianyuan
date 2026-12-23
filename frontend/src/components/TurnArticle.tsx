@@ -12,6 +12,8 @@ import { useLayoutStore } from "../stores/useLayoutStore";
 import { Markdown } from "./Markdown";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolTimeline } from "./ToolTimeline";
+import { TextShimmer } from "../fx/TextShimmer";
+import { ThinkingOrb } from "../fx/ThinkingOrb";
 import { Pill, join } from "./ui";
 
 function Prompt({ text, redacted }: { text: string; redacted: boolean }) {
@@ -75,17 +77,17 @@ function TurnStatus({ view }: { view: TurnView }) {
   const Icon = statusIcon[status.tone];
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <Pill key={status.tone} className={join("h-5 px-2 text-[11px]", statusTone[status.tone])}>
-        <Icon
-          className={join(
-            "size-3 shrink-0",
-            status.tone === "run" && "animate-spin motion-reduce:animate-none",
-            status.tone === "ok" && "text-ok",
-          )}
-          aria-hidden="true"
-        />
-        {status.text}
-      </Pill>
+      {status.tone === "run" ? (
+        <span className="inline-flex items-center gap-2 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1">
+          <ThinkingOrb size={20} label={status.text} />
+          <TextShimmer className="text-[11px] font-medium">{status.text}</TextShimmer>
+        </span>
+      ) : (
+        <Pill key={status.tone} className={join("h-5 px-2 text-[11px]", statusTone[status.tone])}>
+          <Icon className={join("size-3 shrink-0", status.tone === "ok" && "text-ok")} aria-hidden="true" />
+          {status.text}
+        </Pill>
+      )}
     </div>
   );
 }

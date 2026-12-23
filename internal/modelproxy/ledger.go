@@ -49,7 +49,7 @@ func (p *Proxy) reserveCall(ctx context.Context, run runState, model string) (st
 			steps   int64
 			err     error
 		)
-		if g.TaskID != "" {
+		if g.TaskID != "" && !g.LimitBySession {
 			err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(est_cost_usd), 0), COUNT(*)
 				FROM model_calls WHERE task_id = ? AND state <> ?`, g.TaskID, callStateReleased).Scan(&costUSD, &steps)
 		} else {

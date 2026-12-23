@@ -1,25 +1,26 @@
-import { Activity, Command, Cpu, Eye, EyeOff, Folder, GitBranch, Terminal, Wifi, WifiOff } from "lucide-react";
-import { Tooltip } from "radix-ui";
+import { Command, Cpu, Eye, EyeOff, GitBranch, Moon, Sun, Terminal, Wifi, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
-import type { PaletteKey } from "../stores/useLayoutStore";
-import { paletteMeta, useLayoutStore } from "../stores/useLayoutStore";
+import { SlidingNumber } from "../fx/SlidingNumber";
+import { Tip } from "../fx/Tip";
+import { schemeMeta, useLayoutStore } from "../stores/useLayoutStore";
 import { isModelUsable, useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { join } from "./ui";
 
-const paletteOrder: readonly PaletteKey[] = ["obsidian", "warm", "crystal", "alabaster"];
+function formatCompactTokens(total: number): string {
+  if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(2)}M`;
+  if (total >= 1_000) return `${(total / 1_000).toFixed(1)}k`;
+  return String(total);
+}
 
-function StatusItem({
-  tip,
-  onClick,
-  className,
-  children,
-}: {
+interface StatusItemProps {
   tip: string;
   onClick?: () => void;
   className?: string;
   children: React.ReactNode;
-}) {
+}
+
+function StatusItem({ tip, onClick, className, children }: StatusItemProps) {
   const inner = onClick ? (
     <button
       type="button"
@@ -36,30 +37,12 @@ function StatusItem({
       {children}
     </span>
   );
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>{inner}</Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content
-          side="top"
-          sideOffset={6}
-          className="prism-popover z-50 rounded-[8px] border border-line-strong px-2.5 py-1 text-[11px] text-fg"
-        >
-          {tip}
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
-  );
-}
-
-function formatCompactTokens(total: number): string {
-  if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(2)}M`;
-  if (total >= 1_000) return `${(total / 1_000).toFixed(1)}k`;
-  return String(total);
+  return <Tip label={tip}>{inner}</Tip>;
 }
 
 /**
- * StatusBar 底部 28px 轻盈光学遥测状态栏：全部指标绑定真实数据源，并内置 4 套色板圆点一键切换。
+ * StatusBar 底部 28px 光学遥测栏：全部指标绑定真实数据源。
+ * Token 与费用用里程表数字滚动；提示气泡全站共享一枚 layoutId，滑过时跟着飞过去。
  */
 export function StatusBar() {
   const project = useWorkspaceStore((store) => store.project);
@@ -72,8 +55,8 @@ export function StatusBar() {
   const audit = useWorkspaceStore((store) => store.modes.audit);
   const setNav = useWorkspaceStore((store) => store.setNav);
 
-  const palette = useLayoutStore((store) => store.palette);
-  const setPalette = useLayoutStore((store) => store.setPalette);
+  const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
+  const toggleScheme = useLayoutStore((store) => store.toggleScheme);
   const privacyMode = useLayoutStore((store) => store.privacyMode);
   const togglePrivacyMode = useLayoutStore((store) => store.togglePrivacyMode);
   const setCommandOpen = useLayoutStore((store) => store.setCommandOpen);
@@ -87,102 +70,55 @@ export function StatusBar() {
 
   const totalTokens = usage.reduce((sum, row) => sum + row.InputTokens + row.OutputTokens, 0);
   const totalUSD = usage.reduce((sum, row) => sum + row.EstimatedUSD, 0);
-  const commitShort = (revision?.CommitOID ?? "").slice(0, 7);
+  const commit = (revision?.CommitOID ?? "").slice(0, 7);
 
   return (
     <footer
-      aria-label="实时状态栏"
-      className="flex h-[28px] shrink-0 items-center justify-between overflow-hidden border-t border-line bg-side/95 select-none"
+      aria-label="实时遥测状态栏"
+      className="no-drag flex h-7 shrink-0 items-center justify-between border-t border-line bg-side/80 px-1 text-[11px] backdrop-blur-md"
     >
       <div className="flex h-full min-w-0 items-center">
-        <StatusItem tip={project ? "查看项目详情与读取范围" : "打开本地项目"} onClick={() => setNav("projects")} className="max-w-[260px]">
-          {project === null ? (
-            <>
-              <Folder className="size-3 shrink-0 text-fg-ghost" aria-hidden="true" />
-              <span className="truncate">未打开项目</span>
-            </>
-          ) : project.IsGitRepo ? (
-            <>
-              <GitBranch className="size-3 shrink-0 text-accent" aria-hidden="true" />
-              <span className="truncate font-mono text-fg-subtle">{revision === null ? project.Name : revision.GitBranch ?? "HEAD"}</span>
-              {commitShort !== "" && <span className="num text-fg-ghost">@{commitShort}</span>}
-            </>
+        {project !== null && revision !== null && (
+          <StatusItem tip="当前锁定的 Git 版本">
+            <GitBranch className="size-3 shrink-0 text-accent" aria-hidden="true" />
+            <span className="num truncate text-fg-subtle">
+              {project.IsGitRepo ? `${revision.GitBranch ?? "游离 HEAD"}@${commit || "无提交"}` : "普通文件夹"}
+            </span>
+          </StatusItem>
+        )}
+
+        <StatusItem tip={backendReady ? "后端与事件流已连接" : "事件流未连接"}>
+          {backendReady ? (
+            <Wifi className="size-3 shrink-0 text-ok" aria-hidden="true" />
           ) : (
-            <>
-              <Folder className="size-3 shrink-0 text-fg-faint" aria-hidden="true" />
-              <span className="truncate text-fg-subtle">{project.Name}</span>
-            </>
+            <WifiOff className="size-3 shrink-0 text-bad" aria-hidden="true" />
           )}
+          <span className={join(backendReady ? "text-fg-subtle" : "text-bad", reconnecting && "text-warn")}>
+            {reconnecting ? "重新连接中" : backendReady ? "已连接" : "未连接"}
+          </span>
         </StatusItem>
 
-        <StatusItem
-          tip={!backendReady ? "后端回环事件服务未就绪" : reconnecting ? "事件流正在尝试按序号重连" : "后端与回环事件流连接正常"}
-        >
-          {!backendReady ? (
-            <>
-              <WifiOff className="size-3 shrink-0 text-bad" aria-hidden="true" />
-              <span className="text-bad">未连接</span>
-            </>
-          ) : reconnecting ? (
-            <>
-              <Wifi className="size-3 shrink-0 text-warn" aria-hidden="true" />
-              <span className="text-warn">重连中</span>
-            </>
-          ) : (
-            <>
-              <span className="size-1.5 shrink-0 rounded-full bg-ok shadow-[0_0_6px_var(--prism-ok)]" aria-hidden="true" />
-              <span className="hidden sm:inline">已连接</span>
-            </>
-          )}
-        </StatusItem>
-
-        <StatusItem tip="查看任务中心" onClick={() => setNav("tasks")}>
-          <Activity
-            className={join("size-3 shrink-0", activeCount > 0 ? "pulse-dot text-accent" : "text-fg-ghost")}
-            aria-hidden="true"
-          />
-          <span className="num">{activeCount}</span>
-          <span className="hidden md:inline">{activeCount > 0 ? "运行中" : "空闲"}</span>
+        <StatusItem tip="当前活跃会话数" onClick={() => setNav("tasks")}>
+          <span className="num text-fg-subtle">{activeCount}</span>
+          <span>活跃</span>
         </StatusItem>
       </div>
 
-      <div className="flex h-full shrink-0 items-center">
-        {/* Obsidian Prism 经典四色光学色板快速切换圆点 */}
-        <div role="group" aria-label="快捷色板切换" className="hidden h-full items-center gap-1.5 px-2.5 md:flex">
-          {paletteOrder.map((key) => {
-            const meta = paletteMeta[key];
-            const selected = palette === key;
-            return (
-              <Tooltip.Root key={key}>
-                <Tooltip.Trigger asChild>
-                  <button
-                    type="button"
-                    aria-label={`切换到${meta.label}`}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setPalette(key);
-                      toast(`已切换到${meta.label}`);
-                    }}
-                    style={{ background: meta.swatch, borderColor: selected ? meta.ring : "var(--prism-border-default)" }}
-                    className={join(
-                      "size-3 rounded-full border transition-transform hover:scale-125",
-                      selected && "ring-1 ring-offset-1 ring-offset-[var(--prism-side)]",
-                    )}
-                  />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side="top"
-                    sideOffset={6}
-                    className="prism-popover z-50 rounded-[8px] border border-line-strong px-2 py-1 text-[11px] text-fg"
-                  >
-                    {meta.label}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            );
-          })}
-        </div>
+      <div className="flex h-full min-w-0 items-center">
+        <StatusItem
+          tip={`切换到${schemeMeta[resolvedTheme === "dark" ? "light" : "dark"].label}`}
+          onClick={() => {
+            toggleScheme();
+            toast(`已切换到${schemeMeta[resolvedTheme === "dark" ? "light" : "dark"].label}`);
+          }}
+        >
+          {resolvedTheme === "dark" ? (
+            <Moon className="size-3 shrink-0 text-accent" aria-hidden="true" />
+          ) : (
+            <Sun className="size-3 shrink-0 text-accent" aria-hidden="true" />
+          )}
+          <span className="hidden sm:inline">{schemeMeta[resolvedTheme].label}</span>
+        </StatusItem>
 
         <StatusItem tip="前往设置配置模型与密钥" onClick={() => setNav("settings")} className="max-w-[180px]">
           <Cpu className={join("size-3 shrink-0", usableModel ? "text-fg-faint" : "text-warn")} aria-hidden="true" />
@@ -190,13 +126,14 @@ export function StatusBar() {
         </StatusItem>
 
         <StatusItem
-          tip={`累计已结算 ${totalTokens.toLocaleString("zh-CN")} Tokens · 估算 $${totalUSD.toFixed(4)}（上限熔断阶段 3 接入）`}
+          tip={`累计已结算 ${totalTokens.toLocaleString("zh-CN")} Tokens · 估算 $${totalUSD.toFixed(4)}`}
           onClick={() => setNav("settings")}
           className="hidden sm:inline-flex"
         >
-          <span className="num text-fg-subtle">{formatCompactTokens(totalTokens)} tok</span>
+          <SlidingNumber value={totalTokens} format={formatCompactTokens} className="text-fg-subtle" />
+          <span className="text-fg-ghost">tok</span>
           <span className="text-fg-ghost">·</span>
-          <span className="num">${totalUSD.toFixed(3)}</span>
+          <SlidingNumber value={totalUSD} format={(value) => `$${value.toFixed(3)}`} />
         </StatusItem>
 
         <StatusItem

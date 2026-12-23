@@ -28,6 +28,7 @@ import { formatBytes } from "../lib/format";
 import { langFromPath, tokenizeCode } from "../lib/highlight";
 import type { HighlightToken } from "../lib/highlight";
 import { traceTargetLabel } from "../lib/toolGroups";
+import { TextureCard } from "../fx/TextureCard";
 import type { InspectorTab } from "../stores/useLayoutStore";
 import { useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
@@ -267,12 +268,15 @@ function ToolInspector() {
 
 function PlaceholderSlot({ icon: Icon, title, description }: { icon: typeof FileDiff; title: string; description: string }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center">
-      <span className="prism-surface flex size-10 items-center justify-center rounded-[12px] border border-line">
-        <Icon className="size-4 text-fg-faint" aria-hidden="true" />
-      </span>
-      <h3 className="text-[13px] font-medium text-fg">{title}</h3>
-      <p className="max-w-xs text-xs text-fg-subtle">{description}</p>
+    <div className="flex flex-1 flex-col items-center justify-center p-4">
+      <TextureCard className="w-full max-w-sm" contentClassName="flex flex-col items-center gap-2.5 p-6 text-center">
+        <span className="flex size-10 items-center justify-center rounded-[12px] border border-line bg-pill">
+          <Icon className="size-4 text-fg-faint" aria-hidden="true" />
+        </span>
+        <h3 className="text-[13px] font-medium text-fg">{title}</h3>
+        <p className="max-w-xs text-xs text-fg-subtle">{description}</p>
+        <Chip>即将接入</Chip>
+      </TextureCard>
     </div>
   );
 }

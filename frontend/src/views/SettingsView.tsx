@@ -7,8 +7,10 @@ import { toast } from "sonner";
 import type { ModelConfig } from "../../bindings/yuanjian/internal/app";
 import { Banner, Button, Chip, Field, PageHeader, SectionCard, fieldClass, join, monoFieldClass } from "../components/ui";
 import { describeError } from "../lib/errors";
-import type { PaletteKey } from "../stores/useLayoutStore";
-import { paletteMeta, useLayoutStore } from "../stores/useLayoutStore";
+import { Metal } from "../fx/Metal";
+import { SlidingNumber } from "../fx/SlidingNumber";
+import { SpotlightCard } from "../fx/SpotlightCard";
+import { schemeMeta, useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 
 const defaultAPI = "anthropic-messages";
@@ -24,11 +26,9 @@ const presets: readonly ModelConfig[] = [
   { Provider: "anthropic", BaseURL: "https://api.anthropic.com", Model: "", API: "anthropic-messages" },
 ];
 
-const paletteCards: readonly { key: PaletteKey; subtitle: string; side: string }[] = [
-  { key: "obsidian", subtitle: "冷调深灰 · 钴蓝微光", side: "#09090b" },
-  { key: "warm", subtitle: "低蓝光暖炭 · 琥珀柔光", side: "#100f0d" },
-  { key: "crystal", subtitle: "浅灰蓝侧栏 · 通透冷晶", side: "#e8eef6" },
-  { key: "alabaster", subtitle: "暖白纸感 · 赤陶温润", side: "#ebe6dc" },
+const schemeCards: readonly { key: "dark" | "light"; subtitle: string; side: string; canvas: string }[] = [
+  { key: "dark", subtitle: "熏黑光学磨砂 · 高对比", side: "#06070b", canvas: "#0a0c12" },
+  { key: "light", subtitle: "通透琉璃 · 像打磨过的玻璃", side: "#eaf1fb", canvas: "#f5f9ff" },
 ];
 
 function withDefaultAPI(config: ModelConfig): ModelConfig {
@@ -47,9 +47,8 @@ export function SettingsView() {
   const saveModelConfig = useWorkspaceStore((store) => store.saveModelConfig);
   const saveProviderKey = useWorkspaceStore((store) => store.saveProviderKey);
   const refreshUsage = useWorkspaceStore((store) => store.refreshUsage);
-  const palette = useLayoutStore((store) => store.palette);
-  const setPalette = useLayoutStore((store) => store.setPalette);
   const theme = useLayoutStore((store) => store.theme);
+  const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const setTheme = useLayoutStore((store) => store.setTheme);
 
   const [form, setForm] = useState<ModelConfig | null>(null);
@@ -130,8 +129,8 @@ export function SettingsView() {
         {error !== null && <Banner tone="bad">{error}</Banner>}
 
         <SectionCard
-          title="外观与光学色板"
-          description="四套经典双态色板（深空黑曜 / 暖炭玄岩 / 白昼冷晶 / 暖白画册），即时生效并自动持久化。"
+          title="外观与光学方案"
+          description="两套明暗方案（深空黑曜 / 白昼琉璃）即时生效并持久化；身份色随编码（冰青钴蓝）与审计（琥珀朱砂）自动流转。"
           actions={
             <div className="flex items-center gap-1 rounded-full bg-pill p-0.5 text-[11px]">
               {(
@@ -172,47 +171,42 @@ export function SettingsView() {
             </div>
           }
         >
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            {paletteCards.map((item) => {
-              const meta = paletteMeta[item.key];
-              const selected = palette === item.key;
+          <div className="grid gap-3 sm:grid-cols-2">
+            {schemeCards.map((item) => {
+              const meta = schemeMeta[item.key];
+              const selected = resolvedTheme === item.key;
               return (
-                <button
-                  key={item.key}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setPalette(item.key);
-                    toast(`已切换到${meta.label}`);
-                  }}
-                  className={join(
-                    "flex items-center gap-3 rounded-[10px] border p-2.5 text-left transition-all",
-                    selected
-                      ? "border-accent-border bg-accent-soft shadow-[var(--prism-specular)]"
-                      : "border-line bg-pill/60 hover:border-line-strong hover:bg-hover",
-                  )}
-                >
-                  <span
-                    className="flex h-10 w-14 shrink-0 overflow-hidden rounded-[7px] border"
-                    style={{ borderColor: selected ? meta.ring : "var(--prism-border-default)" }}
-                    aria-hidden="true"
+                <SpotlightCard key={item.key} className={join(selected && "ring-1 ring-accent-border")}>
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setTheme(item.key);
+                      toast(`已切换到${meta.label}`);
+                    }}
+                    className="flex w-full items-center gap-3 p-3 text-left"
                   >
-                    <span className="h-full w-4" style={{ background: item.side }} />
-                    <span className="relative flex-1" style={{ background: meta.swatch }}>
-                      <span
-                        className="absolute inset-x-1.5 bottom-1.5 h-1.5 rounded-full"
-                        style={{ background: meta.ring }}
-                      />
+                    <span
+                      className="flex h-12 w-16 shrink-0 overflow-hidden rounded-[8px] border"
+                      style={{ borderColor: selected ? meta.ring : "var(--prism-border-default)" }}
+                      aria-hidden="true"
+                    >
+                      <span className="h-full w-4" style={{ background: item.side }} />
+                      <span className="relative flex-1" style={{ background: item.canvas }}>
+                        <span className="absolute inset-x-1.5 top-1.5 h-1.5 rounded-full bg-[#5cc8ff]" />
+                        <span className="absolute inset-x-1.5 bottom-1.5 h-1.5 rounded-full bg-[#ff9f43]" />
+                      </span>
                     </span>
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
-                      {meta.label}
-                      {selected && <Check className="size-3.5 text-accent" aria-hidden="true" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
+                        {meta.label}
+                        {selected && <Check className="size-3.5 text-accent" aria-hidden="true" />}
+                      </span>
+                      <span className="block text-[11px] leading-snug text-fg-faint">{item.subtitle}</span>
+                      <span className="mt-1 block text-[10.5px] text-fg-ghost">上：编码冰青 · 下：审计琥珀</span>
                     </span>
-                    <span className="block truncate text-[11px] text-fg-faint">{item.subtitle}</span>
-                  </span>
-                </button>
+                  </button>
+                </SpotlightCard>
               );
             })}
           </div>
@@ -304,10 +298,12 @@ export function SettingsView() {
                 <span className="text-xs text-fg-subtle">还没有保存任何密钥。</span>
               ) : (
                 providers.map((provider) => (
-                  <Chip key={provider} tone="ok">
-                    <Check className="size-3" aria-hidden="true" />
-                    {provider}
-                  </Chip>
+                  <Metal key={provider} variant="button">
+                    <Chip tone="ok">
+                      <Check className="size-3" aria-hidden="true" />
+                      {provider}
+                    </Chip>
+                  </Metal>
                 ))
               )}
             </div>
@@ -345,11 +341,21 @@ export function SettingsView() {
                     <tr key={`${row.Provider}/${row.Model}`} className="border-b border-line last:border-b-0">
                       <td className="py-1.5 pr-3 font-sans">{row.Provider}</td>
                       <td className="py-1.5 pr-3">{row.Model}</td>
-                      <td className="py-1.5 px-2 text-right">{formatCount(row.Calls)}</td>
-                      <td className="py-1.5 px-2 text-right">{formatCount(row.InputTokens)}</td>
-                      <td className="py-1.5 px-2 text-right">{formatCount(row.CachedTokens)}</td>
-                      <td className="py-1.5 px-2 text-right">{formatCount(row.OutputTokens)}</td>
-                      <td className="py-1.5 pl-2 text-right">{row.EstimatedUSD.toFixed(4)}</td>
+                      <td className="py-1.5 px-2 text-right">
+                        <SlidingNumber value={row.Calls} format={formatCount} />
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        <SlidingNumber value={row.InputTokens} format={formatCount} />
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        <SlidingNumber value={row.CachedTokens} format={formatCount} />
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        <SlidingNumber value={row.OutputTokens} format={formatCount} />
+                      </td>
+                      <td className="py-1.5 pl-2 text-right">
+                        <SlidingNumber value={row.EstimatedUSD} format={(value) => value.toFixed(4)} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>

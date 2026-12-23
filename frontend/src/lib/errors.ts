@@ -1,6 +1,7 @@
-/** describeError 把后端或运行时抛出的错误转成可以显示的文案。 */
+/** describeError 把后端或运行时抛出的错误转成可以显示的文案；后端没给原因时也要说人话。 */
 export function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const text = error instanceof Error ? error.message : String(error);
+  return text.trim() === "" ? "后端未返回原因" : text;
 }
 
 /** 后端失败阶段与错误码的中文说明；没有登记的代码原样显示。 */

@@ -16,6 +16,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"yuanjian/internal/analyzer"
+	"yuanjian/internal/gitws"
 	"yuanjian/internal/sandbox"
 	"yuanjian/internal/store"
 	"yuanjian/internal/workspace"
@@ -37,6 +38,8 @@ var (
 	ErrEmptyAuditScope = errors.New("audit: effective scope has zero files")
 	// ErrInvalidScene 表示传入了非法的审计场景标识。
 	ErrInvalidScene = errors.New("audit: invalid audit scene")
+	// ErrNoRevision 表示项目尚未锁定版本快照，前端应引导用户创建版本后再预览/启动。
+	ErrNoRevision = errors.New("audit: project has no locked revision yet")
 )
 
 // AuditPlanRequest 描述一次零 LLM 审计预览或阶段 0–1 初始化请求。
@@ -45,6 +48,8 @@ type AuditPlanRequest struct {
 	RevisionID     string   `json:"revision_id,omitempty"`
 	Scene          string   `json:"scene"`
 	TargetPaths    []string `json:"target_paths,omitempty"`
+	BaseRef        string   `json:"base_ref,omitempty"`
+	HeadRef        string   `json:"head_ref,omitempty"`
 	FindingIDs     []string `json:"finding_ids,omitempty"`
 	BusinessDoc    string   `json:"business_doc,omitempty"`
 	BusinessPaths  []string `json:"business_paths,omitempty"`
@@ -69,6 +74,16 @@ type RiskBreakdown struct {
 	BusinessWeight    float64 `json:"business_weight"`
 }
 
+// RecheckTarget 保存历史复查目标的精确定位与类别，防止同文件多历史问题相互覆盖或误认领新问题。
+type RecheckTarget struct {
+	FindingID string `json:"finding_id"`
+	FilePath  string `json:"file_path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	VulnClass string `json:"vuln_class"`
+	SymbolRef string `json:"symbol_ref,omitempty"`
+}
+
 // WorkItemBrief 是写入 artifacts(kind='brief') 的阶段 0 静态简报 JSON。
 type WorkItemBrief struct {
 	FilePath         string                 `json:"file_path"`
@@ -85,6 +100,8 @@ type WorkItemBrief struct {
 	BusinessDoc      string                 `json:"business_doc,omitempty"`
 	Risk             RiskBreakdown          `json:"risk"`
 	Tier             string                 `json:"tier"`
+	RecheckFindingID string                 `json:"recheck_finding_id,omitempty"`
+	RecheckTargets   []RecheckTarget        `json:"recheck_targets,omitempty"`
 	SplitFromLarge   bool                   `json:"split_from_large,omitempty"`
 	SplitFallbackMsg string                 `json:"split_fallback_msg,omitempty"`
 }
@@ -102,21 +119,24 @@ type WorkItemPlan struct {
 
 // AuditPreview 是启动前零 LLM 展示给用户的预览单。
 type AuditPreview struct {
-	ProjectID            string         `json:"project_id"`
-	RevisionID           string         `json:"revision_id"`
-	Scene                string         `json:"scene"`
-	FileCount            int            `json:"file_count"`
-	SkippedFiles         int            `json:"skipped_files"`
-	TotalEntrypoints     int            `json:"total_entrypoints"`
-	TotalUnsanitized     int            `json:"total_unsanitized"`
-	TotalSinks           int            `json:"total_sinks"`
-	TotalSemgrepHits     int            `json:"total_semgrep_hits"`
-	TierACount           int            `json:"tier_a_count"`
-	TierBCount           int            `json:"tier_b_count"`
-	TierCCount           int            `json:"tier_c_count"`
-	SemgrepSkippedReason string         `json:"semgrep_skipped_reason,omitempty"`
-	Warnings             []string       `json:"warnings"`
-	Items                []WorkItemPlan `json:"items"`
+	ProjectID               string         `json:"project_id"`
+	RevisionID              string         `json:"revision_id"`
+	Scene                   string         `json:"scene"`
+	FileCount               int            `json:"file_count"`
+	SkippedFiles            int            `json:"skipped_files"`
+	TotalEntrypoints        int            `json:"total_entrypoints"`
+	TotalUnsanitized        int            `json:"total_unsanitized"`
+	TotalSinks              int            `json:"total_sinks"`
+	TotalSemgrepHits        int            `json:"total_semgrep_hits"`
+	TierACount              int            `json:"tier_a_count"`
+	TierBCount              int            `json:"tier_b_count"`
+	TierCCount              int            `json:"tier_c_count"`
+	SemgrepSkippedReason    string         `json:"semgrep_skipped_reason,omitempty"`
+	ChangedFiles            []string       `json:"changed_files,omitempty"`
+	UncheckableChangedFiles []string       `json:"uncheckable_changed_files,omitempty"`
+	HeadMismatch            string         `json:"head_mismatch,omitempty"`
+	Warnings                []string       `json:"warnings"`
+	Items                   []WorkItemPlan `json:"items"`
 }
 
 // AuditStartResult 返回阶段 0–1 初始化落库后的任务 ID 与工作项数量。
@@ -179,6 +199,9 @@ func PreviewAudit(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 	if revID == "" {
 		rev, err := db.LatestRevision(ctx, req.ProjectID)
 		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, ErrNoRevision
+			}
 			return nil, err
 		}
 		revID = rev.RevisionID
@@ -195,16 +218,20 @@ func PreviewAudit(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 	if err != nil {
 		return nil, err
 	}
-	targetFiles, warnings := resolveSceneTargets(ctx, db, req, scene, scope, bundle)
+	targetFiles, recheckTargets, rawChanged, uncheckableChanged, headMismatch, warnings := resolveSceneTargets(ctx, db, project, req, scene, scope, bundle)
 	if len(targetFiles) == 0 {
 		return nil, ErrEmptyAuditScope
 	}
 	bizPrefixes := extractBusinessPrefixes(req.BusinessPaths, req.BusinessDoc)
-	items := buildWorkItems(ctx, db, bundle, targetFiles, bizPrefixes, req.BusinessDoc, scene, req.SkipTierC)
+	items := buildWorkItems(ctx, db, bundle, targetFiles, recheckTargets, bizPrefixes, req.BusinessDoc, scene, req.SkipTierC)
 	if len(items) == 0 {
 		return nil, ErrEmptyAuditScope
 	}
-	return assemblePreview(bundle, scene, len(targetFiles), warnings, items), nil
+	preview := assemblePreview(bundle, scene, targetFiles, warnings, items)
+	preview.ChangedFiles = rawChanged
+	preview.UncheckableChangedFiles = uncheckableChanged
+	preview.HeadMismatch = headMismatch
+	return preview, nil
 }
 
 // StartStage01 运行零 LLM 阶段 0–1，并在 SQLite 中创建审计任务、简报 Artifact 与 A/B/C work_items。
@@ -228,12 +255,15 @@ func StartStage01(ctx context.Context, db *store.DB, req AuditPlanRequest, opts 
 	}
 
 	cfgBytes, err := json.Marshal(map[string]any{
-		"scene":          preview.Scene,
-		"target_paths":   req.TargetPaths,
-		"finding_ids":    req.FindingIDs,
-		"business_paths": req.BusinessPaths,
-		"has_biz_doc":    strings.TrimSpace(req.BusinessDoc) != "",
-		"semgrep_skip":   preview.SemgrepSkippedReason,
+		"scene":                     preview.Scene,
+		"target_paths":              req.TargetPaths,
+		"changed_files":             preview.ChangedFiles,
+		"uncheckable_changed_files": preview.UncheckableChangedFiles,
+		"head_mismatch":             preview.HeadMismatch,
+		"finding_ids":               req.FindingIDs,
+		"business_paths":            req.BusinessPaths,
+		"has_biz_doc":               strings.TrimSpace(req.BusinessDoc) != "",
+		"semgrep_skip":              preview.SemgrepSkippedReason,
 	})
 	if err != nil {
 		return nil, err
@@ -307,7 +337,7 @@ func BuildWorkItems(bundle *analyzer.StaticAnalysisBundle, businessPaths []strin
 	if err != nil {
 		return nil, err
 	}
-	return buildWorkItems(context.Background(), nil, bundle, bundle.Files, extractBusinessPrefixes(businessPaths, businessDoc), businessDoc, s, skipTierC), nil
+	return buildWorkItems(context.Background(), nil, bundle, bundle.Files, nil, extractBusinessPrefixes(businessPaths, businessDoc), businessDoc, s, skipTierC), nil
 }
 
 // ListAuditTasks 返回指定项目的安全审计任务列表。
@@ -318,7 +348,7 @@ func ListAuditTasks(ctx context.Context, db *store.DB, projectID string) ([]Audi
 		COALESCE(SUM(CASE WHEN w.state IN ('completed','skipped','failed') THEN 1 ELSE 0 END), 0)
 		FROM tasks t
 		LEFT JOIN work_items w ON w.task_id = t.task_id
-		WHERE t.project_id = ? AND t.kind IN ('audit_change','audit_business','audit_full','audit_recheck')
+		WHERE t.project_id = ? AND t.session_id IS NULL AND t.kind IN ('audit_change','audit_business','audit_full','audit_recheck')
 		GROUP BY t.task_id
 		ORDER BY t.created_at DESC`, projectID)
 	if err != nil {
@@ -373,30 +403,50 @@ func ListWorkItems(ctx context.Context, db *store.DB, taskID string) ([]WorkItem
 	return out, nil
 }
 
-func resolveSceneTargets(ctx context.Context, db *store.DB, req AuditPlanRequest, scene string, scope workspace.Scope, bundle *analyzer.StaticAnalysisBundle) ([]analyzer.FileProfile, []string) {
+func resolveSceneTargets(ctx context.Context, db *store.DB, project *store.Project, req AuditPlanRequest, scene string, scope workspace.Scope, bundle *analyzer.StaticAnalysisBundle) ([]analyzer.FileProfile, map[string][]RecheckTarget, []string, []string, string, []string) {
 	warnings := []string{}
 	allowedSet := map[string]bool{}
+	recheckTargets := map[string][]RecheckTarget{}
+	var rawChanged, uncheckableChanged []string
+	headMismatch := ""
 	explicit := cleanPrefixes(req.TargetPaths)
 	switch scene {
 	case SceneChange:
+		if len(explicit) == 0 && project.IsGitRepo {
+			if gitChanged, err := detectGitChangedFiles(ctx, project.RootPath, req.BaseRef, req.HeadRef); err == nil {
+				explicit = cleanPrefixes(gitChanged)
+			}
+		}
+		rawChanged = slices.Clone(explicit)
 		for _, p := range explicit {
 			if scope.Allows(p, false) == nil {
 				allowedSet[p] = true
 			}
 		}
+		if project.IsGitRepo && strings.TrimSpace(req.BaseRef) != "" {
+			headMismatch = verifyRevisionMatchesHeadRef(ctx, project.RootPath, req.HeadRef, bundle.Files)
+			if headMismatch != "" {
+				warnings = append(warnings, headMismatch)
+			}
+		}
 	case SceneRecheck:
 		for _, fid := range req.FindingIDs {
-			rows, err := db.ReadDB().QueryContext(ctx, `SELECT DISTINCT file_path FROM finding_occurrences WHERE finding_id = ?`, fid)
+			var fp, vulnClass, symRef string
+			var startLine, endLine int
+			err := db.ReadDB().QueryRowContext(ctx, `SELECT o.file_path, o.start_line, o.end_line, f.vuln_class, COALESCE(o.symbol_ref,'')
+				FROM finding_occurrences o JOIN findings f ON f.finding_id = o.finding_id
+				WHERE f.finding_id = ? AND f.project_id = ?
+				ORDER BY o.updated_at DESC LIMIT 1`, fid, project.ProjectID).Scan(&fp, &startLine, &endLine, &vulnClass, &symRef)
 			if err != nil {
 				continue
 			}
-			for rows.Next() {
-				var fp string
-				if rows.Scan(&fp) == nil && scope.Allows(fp, false) == nil {
-					allowedSet[fp] = true
-				}
+			if scope.Allows(fp, false) == nil {
+				allowedSet[fp] = true
+				recheckTargets[fp] = append(recheckTargets[fp], RecheckTarget{
+					FindingID: fid, FilePath: fp, StartLine: startLine, EndLine: endLine,
+					VulnClass: vulnClass, SymbolRef: symRef,
+				})
 			}
-			_ = rows.Close()
 		}
 	default:
 		if len(explicit) > 0 {
@@ -408,14 +458,15 @@ func resolveSceneTargets(ctx context.Context, db *store.DB, req AuditPlanRequest
 		}
 	}
 	if scene == SceneChange && len(explicit) == 0 {
-		warnings = append(warnings, "变更审计未指定目标文件，当前有效范围为 0")
-		return nil, warnings
+		warnings = append(warnings, "变更审计未发现有效的变更文件")
+		return nil, recheckTargets, rawChanged, uncheckableChanged, headMismatch, warnings
 	}
 	if scene == SceneRecheck && len(allowedSet) == 0 {
-		warnings = append(warnings, "历史问题复查未匹配到有效的授权文件")
-		return nil, warnings
+		warnings = append(warnings, "历史问题复查未匹配到本项目的授权文件")
+		return nil, recheckTargets, rawChanged, uncheckableChanged, headMismatch, warnings
 	}
 	var out []analyzer.FileProfile
+	present := map[string]bool{}
 	for _, f := range bundle.Files {
 		if scope.Allows(f.Path, false) != nil {
 			continue
@@ -424,19 +475,108 @@ func resolveSceneTargets(ctx context.Context, db *store.DB, req AuditPlanRequest
 			continue
 		}
 		out = append(out, f)
+		present[f.Path] = true
+	}
+	if scene == SceneChange {
+		// 将目录目标展开为当前版本实际匹配到的授权文件清单；无任何匹配的条目（如已删除文件）原样保留在 rawChanged 与 uncheckableChanged。
+		expandedSeen := map[string]bool{}
+		expanded := []string{}
+		for _, p := range rawChanged {
+			matched := false
+			for fp := range present {
+				if fp == p || matchesAnyPrefix(fp, []string{p}) {
+					matched = true
+					if !expandedSeen[fp] {
+						expandedSeen[fp] = true
+						expanded = append(expanded, fp)
+					}
+				}
+			}
+			if !matched {
+				if !expandedSeen[p] {
+					expandedSeen[p] = true
+					expanded = append(expanded, p)
+				}
+				uncheckableChanged = append(uncheckableChanged, p)
+			}
+		}
+		slices.Sort(expanded)
+		rawChanged = expanded
+		if len(uncheckableChanged) > 0 {
+			warnings = append(warnings, fmt.Sprintf("变更含 %d 个已删除或不可分析文件：%s", len(uncheckableChanged), strings.Join(uncheckableChanged, ", ")))
+		}
 	}
 	if bundle.SemgrepSkippedReason != "" {
 		warnings = append(warnings, "Semgrep 旁路未执行："+bundle.SemgrepSkippedReason)
 	}
-	return out, warnings
+	return out, recheckTargets, rawChanged, uncheckableChanged, headMismatch, warnings
 }
 
-func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAnalysisBundle, files []analyzer.FileProfile, bizPrefixes []string, bizDoc, scene string, skipTierC bool) []WorkItemPlan {
+func verifyRevisionMatchesHeadRef(ctx context.Context, rootPath, headRef string, files []analyzer.FileProfile) string {
+	ref := cmp.Or(strings.TrimSpace(headRef), "HEAD")
+	gitBin, err := gitws.ResolveGitBin()
+	if err != nil {
+		return ""
+	}
+	for _, f := range files {
+		raw, err := gitws.RunGit(ctx, gitBin, rootPath, "show", ref+":"+f.Path)
+		if err != nil {
+			return fmt.Sprintf("revision_head_mismatch: %s missing in %s", f.Path, ref)
+		}
+		if sha256Text(string(raw)) != f.FileHash {
+			return fmt.Sprintf("revision_head_mismatch: %s content differs from %s", f.Path, ref)
+		}
+	}
+	return ""
+}
+
+func detectGitChangedFiles(ctx context.Context, rootPath, baseRef, headRef string) ([]string, error) {
+	gitBin, err := gitws.ResolveGitBin()
+	if err != nil {
+		return nil, err
+	}
+	var args []string
+	if strings.TrimSpace(baseRef) != "" {
+		head := cmp.Or(strings.TrimSpace(headRef), "HEAD")
+		args = []string{"diff", "--name-only", strings.TrimSpace(baseRef) + "..." + head}
+	} else {
+		args = []string{"status", "--porcelain", "-uall"}
+	}
+	out, err := gitws.RunGit(ctx, gitBin, rootPath, args...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, line := range strings.Split(string(out), "\n") {
+		raw := strings.TrimRight(line, "\r")
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if strings.TrimSpace(baseRef) == "" && len(raw) > 3 {
+			raw = strings.Trim(raw[3:], `"`)
+			if _, after, ok := strings.Cut(raw, " -> "); ok {
+				raw = strings.Trim(after, `"`)
+			}
+		}
+		raw = strings.TrimSpace(raw)
+		if raw != "" {
+			files = append(files, raw)
+		}
+	}
+	return files, nil
+}
+
+func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAnalysisBundle, files []analyzer.FileProfile, recheckTargets map[string][]RecheckTarget, bizPrefixes []string, bizDoc, scene string, skipTierC bool) []WorkItemPlan {
 	var out []WorkItemPlan
 	for _, f := range files {
 		bizWeight := 0.0
 		if matchesAnyPrefix(f.Path, bizPrefixes) {
 			bizWeight = 1.0
+		}
+		targets := recheckTargets[f.Path]
+		firstRecheckID := ""
+		if len(targets) > 0 {
+			firstRecheckID = targets[0].FindingID
 		}
 		isLarge := f.Lines > LargeFileLineLimit || len(f.Entrypoints) > LargeFileEntryLimit
 		if !isLarge || len(f.Entrypoints) == 0 {
@@ -456,7 +596,7 @@ func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAn
 					FilePath: f.Path, FileHash: f.FileHash, Language: f.Language, Lines: f.Lines,
 					Entrypoints: f.Entrypoints, DangerousSinks: f.DangerousSinks, TaintPaths: f.TaintPaths,
 					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
-					Risk: risk, Tier: tier, SplitFallbackMsg: fallback,
+					Risk: risk, Tier: tier, RecheckFindingID: firstRecheckID, RecheckTargets: targets, SplitFallbackMsg: fallback,
 				},
 			})
 			continue
@@ -488,7 +628,7 @@ func buildWorkItems(ctx context.Context, db *store.DB, bundle *analyzer.StaticAn
 					EntrySymbol: ep.SymbolRef, ClusterSymbols: clusterNames,
 					Entrypoints: []analyzer.SymbolLoc{ep}, DangerousSinks: subSinks, TaintPaths: subTaints,
 					SemgrepHits: f.SemgrepHits, RegexHits: f.RegexHits, BusinessDoc: bizDoc,
-					Risk: subRisk, Tier: tier, SplitFromLarge: true,
+					Risk: subRisk, Tier: tier, RecheckFindingID: firstRecheckID, RecheckTargets: targets, SplitFromLarge: true,
 				},
 			})
 		}
@@ -555,7 +695,8 @@ func classifyTier(r RiskBreakdown, bizWeight float64, scene string) string {
 	if r.Total >= 50 || r.UnsanitizedTaints > 0 || r.SemgrepHighs > 0 {
 		return "A"
 	}
-	if r.Total >= 20 || bizWeight > 0 || scene == SceneChange {
+	// 规格 02：C 档必须不可达且低分；任何攻击者可达或入口文件至少入 B 档。
+	if r.Total >= 20 || r.AttackerReachable || bizWeight > 0 || scene == SceneChange {
 		return "B"
 	}
 	return "C"
@@ -625,21 +766,31 @@ func cleanPrefixes(in []string) []string {
 func matchesAnyPrefix(path string, prefixes []string) bool {
 	norm := strings.ReplaceAll(path, "\\", "/")
 	for _, p := range prefixes {
-		if norm == p || strings.HasPrefix(norm, strings.TrimSuffix(p, "/")+"/") || strings.HasPrefix(norm, p) {
+		clean := strings.TrimSuffix(p, "/")
+		if clean != "" && (norm == clean || strings.HasPrefix(norm, clean+"/")) {
 			return true
 		}
 	}
 	return false
 }
 
-func assemblePreview(bundle *analyzer.StaticAnalysisBundle, scene string, fileCount int, warnings []string, items []WorkItemPlan) *AuditPreview {
+func assemblePreview(bundle *analyzer.StaticAnalysisBundle, scene string, targetFiles []analyzer.FileProfile, warnings []string, items []WorkItemPlan) *AuditPreview {
 	p := &AuditPreview{
 		ProjectID: bundle.ProjectID, RevisionID: bundle.RevisionID, Scene: scene,
-		FileCount: fileCount, SkippedFiles: bundle.SkippedFiles,
-		TotalEntrypoints: bundle.TotalEntrypoints, TotalUnsanitized: bundle.TotalUnsanitized,
-		TotalSinks: bundle.TotalSinks, TotalSemgrepHits: bundle.TotalSemgrepHits,
+		FileCount: len(targetFiles), SkippedFiles: bundle.SkippedFiles,
 		SemgrepSkippedReason: bundle.SemgrepSkippedReason,
 		Warnings:             warnings, Items: items,
+	}
+	// 局部审计统计严格取实际选中的 targetFiles，绝不混入全项目计数。
+	for _, f := range targetFiles {
+		p.TotalEntrypoints += len(f.Entrypoints)
+		p.TotalSinks += len(f.DangerousSinks)
+		p.TotalSemgrepHits += len(f.SemgrepHits)
+		for _, tp := range f.TaintPaths {
+			if !tp.Sanitized {
+				p.TotalUnsanitized++
+			}
+		}
 	}
 	for _, item := range items {
 		switch item.Tier {

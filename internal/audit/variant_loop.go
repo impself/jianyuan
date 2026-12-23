@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -73,14 +74,23 @@ func RunVariantHunting(
 	}
 	locked := scope.WithRevisionFiles(manifestMap)
 
-	seenLocations := map[string]bool{}
-	rows, err := db.ReadDB().QueryContext(ctx, `SELECT file_path, start_line FROM finding_occurrences WHERE revision_id = ?`, revisionID)
+	type locEntry struct {
+		occID string
+		rank  int
+	}
+	seenLocations := map[string]locEntry{}
+	rows, err := db.ReadDB().QueryContext(ctx, `SELECT o.occurrence_id, o.file_path, o.start_line, f.vuln_class, o.evidence_level
+		FROM finding_occurrences o JOIN findings f ON f.finding_id = o.finding_id
+		WHERE o.revision_id = ? AND f.project_id = ?`, revisionID, projectID)
 	if err == nil {
 		for rows.Next() {
-			var fp string
+			var oid, fp, vc, ev string
 			var ln int
-			if rows.Scan(&fp, &ln) == nil {
-				seenLocations[locKey(fp, ln)] = true
+			if rows.Scan(&oid, &fp, &ln, &vc, &ev) == nil {
+				k := locClassKey(fp, ln, vc)
+				if r := evidenceRank(ev); r >= seenLocations[k].rank {
+					seenLocations[k] = locEntry{occID: oid, rank: r}
+				}
 			}
 		}
 		_ = rows.Close()
@@ -97,27 +107,42 @@ func RunVariantHunting(
 		}
 		roundNew := 0
 		for _, fp := range candidates {
-			wi := scanflow.WorkItem{ItemID: "variant-" + fp, TaskID: taskID, FilePath: fp, Tier: "A"}
+			// 在发起变体 Hunter 前将确定性工作项真实落入 work_items，防止请求状态未知时恢复重发。
+			itemID := fmt.Sprintf("variant:%s:%d:%s", seedOccID, round, fp)
+			skipCompleted, guardErr := ensureVariantWorkItem(ctx, db, itemID, taskID, fp)
+			if guardErr != nil {
+				return res, guardErr
+			}
+			if skipCompleted {
+				continue
+			}
+			wi := scanflow.WorkItem{ItemID: itemID, TaskID: taskID, FilePath: fp, Tier: "A"}
 			hRes, err := RunHunter(ctx, db, dataDir, projectID, revisionID, taskID, wi, []string{"variant_of:" + vulnClass}, hunter)
 			if err != nil {
+				markVariantWorkItemFailed(context.Background(), db, itemID, err)
 				return res, err
 			}
+			markVariantWorkItemDone(context.Background(), db, itemID)
 			for _, occID := range hRes.OccurrenceIDs {
-				var oPath string
+				var oPath, oClass, oEv string
 				var oLine int
-				if err := db.ReadDB().QueryRowContext(ctx, `SELECT file_path, start_line FROM finding_occurrences WHERE occurrence_id = ?`, occID).Scan(&oPath, &oLine); err != nil {
+				if err := db.ReadDB().QueryRowContext(ctx, `SELECT o.file_path, o.start_line, f.vuln_class, o.evidence_level
+					FROM finding_occurrences o JOIN findings f ON f.finding_id = o.finding_id WHERE o.occurrence_id = ?`, occID).
+					Scan(&oPath, &oLine, &oClass, &oEv); err != nil {
 					continue
 				}
-				key := locKey(oPath, oLine)
-				if seenLocations[key] {
-					// 已有同位置记录时清理重复变体占位，避免死循环。
+				key := locClassKey(oPath, oLine, oClass)
+				newRank := evidenceRank(oEv)
+				if prev, exists := seenLocations[key]; exists && newRank <= prev.rank {
+					// 已有同位置同类且证据不弱于新候选时，清理重复占位。
 					_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
 						_, dErr := tx.ExecContext(ctx, `DELETE FROM finding_occurrences WHERE occurrence_id = ?`, occID)
 						return dErr
 					})
 					continue
 				}
-				seenLocations[key] = true
+				// 新候选证据更强（如之前仅 E0、本次核验达 E1）时保留更强候选。
+				seenLocations[key] = locEntry{occID: occID, rank: newRank}
 				_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
 					_, uErr := tx.ExecContext(ctx, `UPDATE finding_occurrences SET variant_round = ?, updated_at = ? WHERE occurrence_id = ?`,
 						round, time.Now().UTC().UnixMilli(), occID)
@@ -126,7 +151,6 @@ func RunVariantHunting(
 				res.NewOccurrences = append(res.NewOccurrences, occID)
 				roundNew++
 
-				// 强制回流独立对抗盲复核（仅针对已核验 E1+ 的新变体）。
 				if hRes.EvidenceMap[occID] == "E1" {
 					br, err := RunBlindReview(ctx, db, BlindReviewRequest{
 						OccurrenceID: occID, DataDir: dataDir,
@@ -149,6 +173,64 @@ func RunVariantHunting(
 		}
 	}
 	return res, nil
+}
+
+func ensureVariantWorkItem(ctx context.Context, db *store.DB, itemID, taskID, filePath string) (bool, error) {
+	var state, sessID, skipReason string
+	err := db.ReadDB().QueryRowContext(ctx, `SELECT state, COALESCE(session_id,''), COALESCE(skip_reason,'')
+		FROM work_items WHERE item_id = ?`, itemID).Scan(&state, &sessID, &skipReason)
+	if err == nil {
+		if state == "completed" {
+			return true, nil
+		}
+		if skipReason == "unknown_model_call_requires_human" {
+			return false, fmt.Errorf("audit: variant work_item %s has unknown model call; human inspection required", itemID)
+		}
+		if sessID != "" {
+			var unknown int
+			_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, sessID).Scan(&unknown)
+			if unknown > 0 {
+				return false, fmt.Errorf("audit: variant work_item %s has unknown model call in session %s; human inspection required", itemID, sessID)
+			}
+		}
+		return false, db.WriteTx(ctx, func(tx *sql.Tx) error {
+			_, uErr := tx.ExecContext(ctx, `UPDATE work_items SET state = 'running', updated_at = ? WHERE item_id = ?`, time.Now().UTC().UnixMilli(), itemID)
+			return uErr
+		})
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	now := time.Now().UTC().UnixMilli()
+	return false, db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, iErr := tx.ExecContext(ctx, `INSERT INTO work_items (item_id, task_id, file_path, tier, risk_score, state, updated_at)
+			VALUES (?, ?, ?, 'A', 100, 'running', ?)`, itemID, taskID, filePath, now)
+		return iErr
+	})
+}
+
+func markVariantWorkItemDone(ctx context.Context, db *store.DB, itemID string) {
+	_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'completed', updated_at = ? WHERE item_id = ?`, time.Now().UTC().UnixMilli(), itemID)
+		return err
+	})
+}
+
+func markVariantWorkItemFailed(ctx context.Context, db *store.DB, itemID string, cause error) {
+	reason := cause.Error()
+	var sessID string
+	_ = db.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(session_id,'') FROM work_items WHERE item_id = ?`, itemID).Scan(&sessID)
+	if sessID != "" {
+		var unknown int
+		_ = db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls WHERE session_id = ? AND state IN ('sending','unknown')`, sessID).Scan(&unknown)
+		if unknown > 0 {
+			reason = "unknown_model_call_requires_human"
+		}
+	}
+	_ = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE work_items SET state = 'failed', skip_reason = ?, updated_at = ? WHERE item_id = ?`, reason, time.Now().UTC().UnixMilli(), itemID)
+		return err
+	})
 }
 
 func buildVariantKeywords(vulnClass, sink, source string) []string {
@@ -180,8 +262,8 @@ func scanVariantCandidateFiles(scope workspace.Scope, manifest []workspace.FileM
 	return out
 }
 
-func locKey(fp string, line int) string {
-	return normPath(fp) + ":" + string(rune(0)) + fmtInt(line)
+func locClassKey(fp string, line int, vulnClass string) string {
+	return normPath(fp) + "\x00" + fmtInt(line) + "\x00" + strings.ToLower(strings.TrimSpace(vulnClass))
 }
 
 func fmtInt(v int) string {

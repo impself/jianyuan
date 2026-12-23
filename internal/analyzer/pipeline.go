@@ -2,6 +2,8 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -55,8 +57,16 @@ var stage0Cache struct {
 	entries map[string]stage0CacheEntry
 }
 
-func stage0CacheKey(fileHash, lang string, reachableCount int) string {
-	return fmt.Sprintf("%s|%s|%s|%d", Stage0AnalyzerVersion, lang, fileHash, reachableCount)
+func stage0CacheKey(filePath, fileHash, lang string, reachable map[string]bool) string {
+	var refs []string
+	for k, ok := range reachable {
+		if ok {
+			refs = append(refs, k)
+		}
+	}
+	slices.Sort(refs)
+	h := sha256.Sum256([]byte(filePath + "\x00" + strings.Join(refs, "\x00")))
+	return fmt.Sprintf("%s|%s|%s|%s", Stage0AnalyzerVersion, lang, fileHash, hex.EncodeToString(h[:8]))
 }
 
 // AnalyzeRevision 执行阶段 0 零 LLM 确定性静态分析：
@@ -138,7 +148,7 @@ func AnalyzeRevision(ctx context.Context, db *store.DB, projectID, revisionID st
 		profile := buildFileProfile(file, lang, syms)
 		profile.SemgrepHits = slices.Clone(semgrepByFile[file.Path])
 
-		key := stage0CacheKey(file.SHA256, lang, len(reachable))
+		key := stage0CacheKey(file.Path, file.SHA256, lang, reachable)
 		cached, hit := lookupStage0Cache(key)
 		if hit {
 			bundle.CacheHits++
@@ -244,10 +254,14 @@ func buildFileProfile(file workspace.FileManifest, lang string, syms []dbSymbolS
 		if s.IsEntry {
 			p.Entrypoints = append(p.Entrypoints, s.SymbolLoc)
 		}
-		if s.AttackerReachable {
+		if s.AttackerReachable || s.IsEntry {
 			p.AttackerReachable = true
-			if s.EntryDistance >= 0 && (p.MinEntryDistance == -1 || s.EntryDistance < p.MinEntryDistance) {
-				p.MinEntryDistance = s.EntryDistance
+			dist := s.EntryDistance
+			if s.IsEntry && dist < 0 {
+				dist = 0
+			}
+			if dist >= 0 && (p.MinEntryDistance == -1 || dist < p.MinEntryDistance) {
+				p.MinEntryDistance = dist
 			}
 		}
 	}

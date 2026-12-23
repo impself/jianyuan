@@ -22,6 +22,7 @@ export {
 
 export type {
     ApplyHunksInput,
+    AuditPipelineRequest,
     ChatEvent,
     ChatTurn,
     ContextFilterPreview,

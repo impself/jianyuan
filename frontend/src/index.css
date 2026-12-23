@@ -1,9 +1,12 @@
 @import "tailwindcss";
 
 /*
- * 源鉴 · Obsidian Prism 光学设计系统
- * 四套经典双态色板：深空黑曜（obsidian）、暖炭玄岩（warm）、白昼冷晶（crystal）、暖白画册（alabaster）。
- * 核心美学：熏黑/冷晶半透明光学层叠、1px 内高光发丝线、极克制棱镜脊线光晕、无硬框流畅步骤时间线、舒展的 1.66 行高。
+ * 源鉴 · 光学棱镜指挥台（Optical Command Deck）
+ * 一套令牌，两种内核，四种组合：
+ *   data-core="build"  编码工作台 → 冰青 / 钴蓝 / 靛紫棱镜
+ *   data-core="hunt"   安全审计   → 琥珀 / 熔岩 / 朱砂光轨
+ *   data-scheme="dark" 深空黑曜 / 深空玄岩；data-scheme="light" 白昼琉璃
+ * 所有既有 --prism-* 令牌名保持不变，切换内核即整站换肤。
  */
 @theme inline {
   --color-side: var(--prism-side);
@@ -39,226 +42,245 @@
   --color-hover: var(--prism-hover);
   --color-surface: var(--prism-pill);
   --color-bubble: var(--prism-bubble);
+  --color-hairline: var(--prism-hairline);
 
-  /* 历史色名映射至统一语义色 */
-  --color-jade-300: var(--prism-ok);
-  --color-jade-400: var(--prism-ok);
-  --color-jade-500: var(--prism-ok);
-  --color-cinnabar-300: var(--prism-bad);
-  --color-cinnabar-400: var(--prism-bad);
-  --color-cinnabar-500: var(--prism-bad);
-  --color-brass-300: var(--prism-warn);
-  --color-brass-400: var(--prism-warn);
+  --color-core-1: var(--core-1);
+  --color-core-2: var(--core-2);
+  --color-core-3: var(--core-3);
 
+  --font-display: "Space Grotesk Variable", "Space Grotesk", "Inter Variable", "Segoe UI Variable Display", "PingFang SC",
+    "Microsoft YaHei UI", system-ui, sans-serif;
   --font-sans: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC",
     "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular,
     Menlo, Monaco, "Liberation Mono", "Microsoft YaHei UI", monospace;
 }
 
-/* 1. 深空黑曜（Obsidian Dark）：冷调深灰高对比 + 钴蓝与棱镜微光 */
-:root,
-html[data-palette="obsidian"] {
+/* ── 内核色：两套身份色，切换时整站光晕随之流转 ───────────────────────── */
+html[data-core="build"] {
+  --core-1: #22d3ee;
+  --core-2: #3b82f6;
+  --core-3: #6366f1;
+  --core-rgb: 92, 200, 255;
+  --core-glow: radial-gradient(72% 56% at 50% -12%, rgba(34, 211, 238, 0.16) 0%, rgba(59, 130, 246, 0.08) 40%, transparent 74%);
+  --core-rim: linear-gradient(90deg, transparent 4%, #22d3ee 26%, #3b82f6 50%, #6366f1 74%, transparent 96%);
+}
+
+html[data-core="hunt"] {
+  --core-1: #fbbf24;
+  --core-2: #fb923c;
+  --core-3: #ef4444;
+  --core-rgb: 255, 159, 67;
+  --core-glow: radial-gradient(72% 56% at 50% -12%, rgba(251, 191, 36, 0.15) 0%, rgba(239, 68, 68, 0.08) 40%, transparent 74%);
+  --core-rim: linear-gradient(90deg, transparent 4%, #fbbf24 26%, #fb923c 50%, #ef4444 74%, transparent 96%);
+}
+
+/* ── 深空 · 编码（黑曜 × 冰青钴蓝） ───────────────────────────────── */
+html[data-scheme="dark"][data-core="build"] {
   color-scheme: dark;
-  --prism-side: #09090b;
-  --prism-canvas: #0e0e11;
-  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #3b82f618 0%, #8b5cf60d 42%, transparent 72%);
-  --prism-elevated: #131418eb;
-  --prism-card: #15161bd9;
-  --prism-popover: #17181ef5;
-  --prism-pill: #ffffff0e;
+  --prism-side: #06070b;
+  --prism-canvas: #0a0c12;
+  --prism-canvas-glow: var(--core-glow);
+  --prism-elevated: #12151df0;
+  --prism-card: #11141cd6;
+  --prism-popover: #10131bf7;
+  --prism-pill: #ffffff0f;
   --prism-hover: #ffffff17;
-  --prism-bubble: #1b1e28cc;
-  --prism-bubble-border: #ffffff1a;
+  --prism-bubble: #171b26cc;
+  --prism-bubble-border: #ffffff1c;
+  --prism-hairline: #ffffff14;
 
-  --prism-border-subtle: #ffffff12;
-  --prism-border-default: #ffffff22;
-  --prism-border-strong: #ffffff38;
+  --prism-border-subtle: #ffffff13;
+  --prism-border-default: #ffffff24;
+  --prism-border-strong: #ffffff3a;
 
-  --prism-fg: #f1f5f9;
-  --prism-fg-secondary: #cbd5e1;
-  --prism-fg-muted: #94a3b8;
-  --prism-fg-placeholder: #64748b;
+  --prism-fg: #f2f6fb;
+  --prism-fg-secondary: #cdd6e4;
+  --prism-fg-muted: #93a1b8;
+  --prism-fg-placeholder: #62708a;
 
-  --prism-accent: #60a5fa;
-  --prism-accent-hover: #7bb8fc;
-  --prism-accent-soft: #60a5fa22;
-  --prism-accent-border: #60a5fa54;
-  --prism-accent-fg: #07101c;
+  --prism-accent: #5cc8ff;
+  --prism-accent-hover: #7dd6ff;
+  --prism-accent-soft: #5cc8ff24;
+  --prism-accent-border: #5cc8ff5c;
+  --prism-accent-fg: #04121c;
 
   --prism-ok: #34d399;
   --prism-ok-soft: #34d3991e;
-  --prism-warn: #fbbf24;
-  --prism-warn-soft: #fbbf241e;
+  --prism-warn: #facc15;
+  --prism-warn-soft: #facc151e;
   --prism-bad: #f87171;
   --prism-bad-soft: #f871711e;
 
-  --prism-rim: linear-gradient(90deg, transparent 4%, #38bdf8 26%, #60a5fa 48%, #a78bfa 72%, transparent 96%);
-  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #60a5fa55 34%, #a78bfa4a 66%, transparent 92%);
-  --prism-thought-rail: #5cc6fc55;
-  --prism-specular: inset 0 1px 0 #ffffff17;
-  --prism-shadow-surface: 0 12px 32px -8px #00000080, 0 2px 8px -2px #00000050;
-  --prism-shadow-popover: 0 22px 54px -10px #000000a8, 0 0 0 1px #ffffff16;
-  --prism-shadow-focus: 0 0 0 1px #60a5fa58, 0 10px 30px -10px #3b82f642;
-  --prism-selection: #60a5fa38;
-  --prism-focus-ring: #60a5fa88;
-  --prism-scroll: #ffffff22;
-  --prism-scroll-hover: #ffffff40;
-  --overlay-bg: #05060999;
-  --prism-code-bg: #0a0b0f;
+  --prism-rim: var(--core-rim);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #22d3ee55 34%, #6366f14a 66%, transparent 92%);
+  --prism-thought-rail: #5cc8ff55;
+  --prism-specular: inset 0 1px 0 #ffffff1a;
+  --prism-shadow-surface: 0 14px 36px -10px #00000085, 0 2px 8px -2px #00000055;
+  --prism-shadow-popover: 0 26px 60px -12px #000000b0, 0 0 0 1px #ffffff16;
+  --prism-shadow-focus: 0 0 0 1px #5cc8ff5c, 0 12px 34px -10px #3b82f648;
+  --prism-selection: #5cc8ff38;
+  --prism-focus-ring: #5cc8ff8a;
+  --prism-scroll: #ffffff24;
+  --prism-scroll-hover: #ffffff42;
+  --overlay-bg: #04050a9e;
+  --prism-code-bg: #080a0f;
 }
 
-/* 2. 暖炭玄岩（Warm Charcoal）：低蓝光暖炭 + 陶土琥珀微光 */
-html[data-palette="warm"] {
+/* ── 深空 · 审计（玄岩 × 琥珀朱砂） ───────────────────────────────── */
+html[data-scheme="dark"][data-core="hunt"] {
   color-scheme: dark;
-  --prism-side: #100f0d;
-  --prism-canvas: #171412;
-  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #e08a581a 0%, #eab34d0c 44%, transparent 72%);
-  --prism-elevated: #1f1b18eb;
-  --prism-card: #241f1bd9;
-  --prism-popover: #211d19f7;
-  --prism-pill: #f4e8d610;
-  --prism-hover: #f4e8d61c;
-  --prism-bubble: #2a241fcc;
-  --prism-bubble-border: #f4e8d61e;
+  --prism-side: #0a0706;
+  --prism-canvas: #0f0b09;
+  --prism-canvas-glow: var(--core-glow);
+  --prism-elevated: #1c1512f0;
+  --prism-card: #1b1411d8;
+  --prism-popover: #19120ff7;
+  --prism-pill: #fff4e80f;
+  --prism-hover: #fff4e818;
+  --prism-bubble: #231a15cc;
+  --prism-bubble-border: #fff4e81c;
+  --prism-hairline: #fff4e814;
 
-  --prism-border-subtle: #f4e8d612;
-  --prism-border-default: #f4e8d624;
-  --prism-border-strong: #f4e8d63e;
+  --prism-border-subtle: #fff4e813;
+  --prism-border-default: #fff4e824;
+  --prism-border-strong: #fff4e83a;
 
-  --prism-fg: #f5efe6;
-  --prism-fg-secondary: #d7cdc0;
-  --prism-fg-muted: #a6998a;
-  --prism-fg-placeholder: #7a6f63;
+  --prism-fg: #fbf5ef;
+  --prism-fg-secondary: #e2d5c8;
+  --prism-fg-muted: #a8988a;
+  --prism-fg-placeholder: #75675b;
 
-  --prism-accent: #e08a58;
-  --prism-accent-hover: #eb9d6e;
-  --prism-accent-soft: #e08a5828;
-  --prism-accent-border: #e08a585c;
-  --prism-accent-fg: #160c05;
+  --prism-accent: #ff9f43;
+  --prism-accent-hover: #ffb469;
+  --prism-accent-soft: #ff9f4326;
+  --prism-accent-border: #ff9f4360;
+  --prism-accent-fg: #1c0f04;
 
-  --prism-ok: #58b885;
-  --prism-ok-soft: #58b88520;
-  --prism-warn: #eab34d;
-  --prism-warn-soft: #eab34d20;
-  --prism-bad: #e56b5d;
-  --prism-bad-soft: #e56b5d20;
+  --prism-ok: #4ade80;
+  --prism-ok-soft: #4ade801e;
+  --prism-warn: #facc15;
+  --prism-warn-soft: #facc151e;
+  --prism-bad: #f87171;
+  --prism-bad-soft: #f871711e;
 
-  --prism-rim: linear-gradient(90deg, transparent 4%, #d97757 26%, #e08a58 50%, #eab34d 74%, transparent 96%);
-  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #e08a5858 34%, #eab34d44 66%, transparent 92%);
-  --prism-thought-rail: #e08a585c;
-  --prism-specular: inset 0 1px 0 #fff4e414;
-  --prism-shadow-surface: 0 12px 32px -8px #0a070488, 0 2px 8px -2px #0a070452;
-  --prism-shadow-popover: 0 22px 54px -10px #080603b0, 0 0 0 1px #f4e8d61a;
-  --prism-shadow-focus: 0 0 0 1px #e08a5862, 0 10px 30px -10px #e08a5842;
-  --prism-selection: #e08a583a;
-  --prism-focus-ring: #e08a5888;
-  --prism-scroll: #f4e8d624;
-  --prism-scroll-hover: #f4e8d640;
-  --overlay-bg: #08060399;
-  --prism-code-bg: #12100e;
+  --prism-rim: var(--core-rim);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #fbbf2455 34%, #ef44444a 66%, transparent 92%);
+  --prism-thought-rail: #ff9f435c;
+  --prism-specular: inset 0 1px 0 #fff4e81a;
+  --prism-shadow-surface: 0 14px 36px -10px #0805038c, 0 2px 8px -2px #08050358;
+  --prism-shadow-popover: 0 26px 60px -12px #080503b8, 0 0 0 1px #fff4e816;
+  --prism-shadow-focus: 0 0 0 1px #ff9f435c, 0 12px 34px -10px #ef444448;
+  --prism-selection: #ff9f4338;
+  --prism-focus-ring: #ff9f438a;
+  --prism-scroll: #fff4e824;
+  --prism-scroll-hover: #fff4e842;
+  --overlay-bg: #080503a2;
+  --prism-code-bg: #0b0807;
 }
 
-/* 3. 白昼冷晶（Daylight Crystal）：清冷浅灰蓝侧栏 + 通透画布 + 钴蓝 */
-html[data-palette="crystal"] {
+/* ── 白昼琉璃 · 编码 ─────────────────────────────────────────────── */
+html[data-scheme="light"][data-core="build"] {
   color-scheme: light;
-  --prism-side: #e8eef6;
-  --prism-canvas: #f4f7fb;
-  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #3b82f614 0%, #8b5cf60b 44%, transparent 72%);
+  --prism-side: #eaf1fb;
+  --prism-canvas: #f5f9ff;
+  --prism-canvas-glow: radial-gradient(72% 56% at 50% -12%, rgba(34, 211, 238, 0.14) 0%, rgba(59, 130, 246, 0.07) 42%, transparent 74%);
   --prism-elevated: #ffffffeb;
-  --prism-card: #ffffffdf;
+  --prism-card: #ffffffd9;
   --prism-popover: #fffffff8;
   --prism-pill: #0f172a0b;
   --prism-hover: #0f172a12;
-  --prism-bubble: #e6eefc;
+  --prism-bubble: #e6f1ff;
   --prism-bubble-border: #2563eb22;
+  --prism-hairline: #0f172a12;
 
-  --prism-border-subtle: #0f172a12;
-  --prism-border-default: #0f172a20;
-  --prism-border-strong: #0f172a36;
+  --prism-border-subtle: #0f172a13;
+  --prism-border-default: #0f172a22;
+  --prism-border-strong: #0f172a38;
 
-  --prism-fg: #0f172a;
-  --prism-fg-secondary: #334155;
-  --prism-fg-muted: #64748b;
-  --prism-fg-placeholder: #94a3b8;
+  --prism-fg: #0b1220;
+  --prism-fg-secondary: #33415a;
+  --prism-fg-muted: #62718c;
+  --prism-fg-placeholder: #93a1b8;
 
-  --prism-accent: #2563eb;
-  --prism-accent-hover: #1d4ed8;
-  --prism-accent-soft: #2563eb16;
-  --prism-accent-border: #2563eb44;
+  --prism-accent: #0b6fd6;
+  --prism-accent-hover: #0a5fba;
+  --prism-accent-soft: #0b6fd616;
+  --prism-accent-border: #0b6fd648;
   --prism-accent-fg: #ffffff;
 
   --prism-ok: #059669;
   --prism-ok-soft: #10b98118;
-  --prism-warn: #d97706;
+  --prism-warn: #b45309;
   --prism-warn-soft: #d9770616;
   --prism-bad: #dc2626;
   --prism-bad-soft: #dc262614;
 
-  --prism-rim: linear-gradient(90deg, transparent 4%, #3b82f6 28%, #8b5cf6 52%, #06b6d4 74%, transparent 96%);
-  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #3b82f648 34%, #8b5cf638 66%, transparent 92%);
-  --prism-thought-rail: #2563eb4a;
+  --prism-rim: var(--core-rim);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #22d3ee48 34%, #6366f138 66%, transparent 92%);
+  --prism-thought-rail: #0b6fd64a;
   --prism-specular: inset 0 1px 0 #ffffffeb;
-  --prism-shadow-surface: 0 10px 26px -8px #0f172a18, 0 2px 6px -2px #0f172a0d;
-  --prism-shadow-popover: 0 20px 48px -12px #0f172a26, 0 0 0 1px #0f172a10;
-  --prism-shadow-focus: 0 0 0 1px #2563eb55, 0 10px 28px -10px #2563eb2c;
-  --prism-selection: #2563eb24;
-  --prism-focus-ring: #2563eb80;
+  --prism-shadow-surface: 0 12px 30px -10px #0f172a1f, 0 2px 6px -2px #0f172a0f;
+  --prism-shadow-popover: 0 24px 54px -14px #0f172a2e, 0 0 0 1px #0f172a12;
+  --prism-shadow-focus: 0 0 0 1px #0b6fd655, 0 12px 30px -10px #0b6fd62e;
+  --prism-selection: #0b6fd624;
+  --prism-focus-ring: #0b6fd680;
   --prism-scroll: #0f172a1f;
   --prism-scroll-hover: #0f172a3a;
-  --overlay-bg: #0f172a45;
-  --prism-code-bg: #eef2f8;
+  --overlay-bg: #0f172a48;
+  --prism-code-bg: #edf2fa;
 }
 
-/* 4. 暖白画册（Warm Alabaster）：柔和暖白纸感 + 赤陶 */
-html[data-palette="alabaster"] {
+/* ── 白昼琉璃 · 审计 ─────────────────────────────────────────────── */
+html[data-scheme="light"][data-core="hunt"] {
   color-scheme: light;
-  --prism-side: #ebe6dc;
-  --prism-canvas: #f8f5ef;
-  --prism-canvas-glow: radial-gradient(64% 48% at 52% -8%, #d9774516 0%, #eab3080b 44%, transparent 72%);
-  --prism-elevated: #fdf9f3f0;
-  --prism-card: #fffcf7e2;
-  --prism-popover: #fdf9f2fa;
-  --prism-pill: #4434240d;
-  --prism-hover: #44342416;
-  --prism-bubble: #efe7db;
-  --prism-bubble-border: #c96a3a26;
+  --prism-side: #faefe6;
+  --prism-canvas: #fff8f3;
+  --prism-canvas-glow: radial-gradient(72% 56% at 50% -12%, rgba(251, 191, 36, 0.16) 0%, rgba(239, 68, 68, 0.06) 42%, transparent 74%);
+  --prism-elevated: #fffdfaf0;
+  --prism-card: #fffdfad9;
+  --prism-popover: #fffcf8f8;
+  --prism-pill: #43240f0c;
+  --prism-hover: #43240f14;
+  --prism-bubble: #ffeedd;
+  --prism-bubble-border: #c2410c22;
+  --prism-hairline: #43240f12;
 
-  --prism-border-subtle: #44342414;
-  --prism-border-default: #44342424;
-  --prism-border-strong: #4434243b;
+  --prism-border-subtle: #43240f14;
+  --prism-border-default: #43240f24;
+  --prism-border-strong: #43240f3a;
 
-  --prism-fg: #29221c;
-  --prism-fg-secondary: #53473b;
-  --prism-fg-muted: #7c6f62;
-  --prism-fg-placeholder: #a49688;
+  --prism-fg: #1d120a;
+  --prism-fg-secondary: #55402f;
+  --prism-fg-muted: #846a58;
+  --prism-fg-placeholder: #a89383;
 
-  --prism-accent: #c96a3a;
-  --prism-accent-hover: #b25a2e;
-  --prism-accent-soft: #c96a3a18;
-  --prism-accent-border: #c96a3a48;
+  --prism-accent: #c2410c;
+  --prism-accent-hover: #9a3412;
+  --prism-accent-soft: #c2410c16;
+  --prism-accent-border: #c2410c48;
   --prism-accent-fg: #ffffff;
 
-  --prism-ok: #2f855a;
-  --prism-ok-soft: #2f855a18;
-  --prism-warn: #b77014;
-  --prism-warn-soft: #c07a1c18;
-  --prism-bad: #c53030;
-  --prism-bad-soft: #c5303016;
+  --prism-ok: #059669;
+  --prism-ok-soft: #10b98118;
+  --prism-warn: #a16207;
+  --prism-warn-soft: #ca8a0418;
+  --prism-bad: #dc2626;
+  --prism-bad-soft: #dc262614;
 
-  --prism-rim: linear-gradient(90deg, transparent 4%, #d97745 26%, #eab308 52%, #e08a58 74%, transparent 96%);
-  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #c96a3a4d 34%, #eab30838 66%, transparent 92%);
-  --prism-thought-rail: #c96a3a4d;
-  --prism-specular: inset 0 1px 0 #fffdf9eb;
-  --prism-shadow-surface: 0 10px 26px -8px #382a1a16, 0 2px 6px -2px #382a1a0d;
-  --prism-shadow-popover: 0 20px 48px -12px #382a1a22, 0 0 0 1px #44342412;
-  --prism-shadow-focus: 0 0 0 1px #c96a3a52, 0 10px 28px -10px #c96a3a26;
-  --prism-selection: #c96a3a24;
-  --prism-focus-ring: #c96a3a80;
-  --prism-scroll: #44342420;
-  --prism-scroll-hover: #4434243b;
-  --overlay-bg: #29221c44;
-  --prism-code-bg: #f1ece3;
+  --prism-rim: var(--core-rim);
+  --prism-rim-subtle: linear-gradient(90deg, transparent 8%, #fbbf2448 34%, #ef444438 66%, transparent 92%);
+  --prism-thought-rail: #c2410c4a;
+  --prism-specular: inset 0 1px 0 #fffffff0;
+  --prism-shadow-surface: 0 12px 30px -10px #43240f1f, 0 2px 6px -2px #43240f0f;
+  --prism-shadow-popover: 0 24px 54px -14px #43240f2e, 0 0 0 1px #43240f12;
+  --prism-shadow-focus: 0 0 0 1px #c2410c55, 0 12px 30px -10px #c2410c2e;
+  --prism-selection: #c2410c24;
+  --prism-focus-ring: #c2410c80;
+  --prism-scroll: #43240f1f;
+  --prism-scroll-hover: #43240f3a;
+  --overlay-bg: #2a160848;
+  --prism-code-bg: #fbf1e9;
 }
 
 @layer base {
@@ -280,6 +302,22 @@ html[data-palette="alabaster"] {
     letter-spacing: -0.003em;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    transition: background-color 620ms cubic-bezier(0.22, 1, 0.36, 1), color 320ms ease;
+  }
+
+  /* 内核切换时让主要表面一起平滑流转，避免生硬跳色 */
+  aside,
+  header,
+  footer,
+  main,
+  section,
+  .prism-surface,
+  .prism-console,
+  .prism-popover {
+    transition:
+      background-color 620ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 520ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 320ms ease;
   }
 
   :focus-visible {
@@ -337,34 +375,52 @@ html[data-palette="alabaster"] {
   --wails-draggable: no-drag;
 }
 
+/* 金属底盘整体变淡时，抵消子元素自己的 disabled 透明度，避免文字被叠两次而消失 */
+@utility metal-dim {
+  & .metal-fx-content > * {
+    opacity: 1 !important;
+  }
+}
+
+/* 横向溢出但不想露出滚动条的胶囊条（页签、筛选条） */
+@utility no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @utility num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-/* 光学背景氛围：仅在主画布顶部铺一层极淡的径向光晕 */
+@utility font-display {
+  font-family: var(--font-display);
+}
+
+/* 光学背景氛围：主画布顶部的内核光晕 */
 @utility prism-canvas-bg {
   background-color: var(--prism-canvas);
   background-image: var(--prism-canvas-glow);
 }
 
-/* 熏黑/冷晶玻璃卡片表面（顶部 1px 内高光 + 柔影） */
+/* 多层熏黑/琉璃光学磨砂玻璃：1px 镜面发丝 + 顶部内高光 + 柔影 */
 @utility prism-surface {
   background: var(--prism-card);
-  backdrop-filter: blur(16px) saturate(1.12);
-  -webkit-backdrop-filter: blur(16px) saturate(1.12);
+  backdrop-filter: blur(20px) saturate(1.18);
+  -webkit-backdrop-filter: blur(20px) saturate(1.18);
   box-shadow: var(--prism-specular), var(--prism-shadow-surface);
 }
 
-/* 悬浮弹层表面（命令面板、补全菜单） */
 @utility prism-popover {
   background: var(--prism-popover);
-  backdrop-filter: blur(22px) saturate(1.18);
-  -webkit-backdrop-filter: blur(22px) saturate(1.18);
+  backdrop-filter: blur(26px) saturate(1.22);
+  -webkit-backdrop-filter: blur(26px) saturate(1.22);
   box-shadow: var(--prism-specular), var(--prism-shadow-popover);
 }
 
-/* 极细棱镜极光脊线（低速流动呼吸，尊重 reduced-motion） */
 @utility prism-rim-line {
   background: var(--prism-rim);
   background-size: 200% 100%;
@@ -379,14 +435,13 @@ html[data-palette="alabaster"] {
   background: var(--prism-rim-subtle);
 }
 
-/* 熏黑/冷晶玻璃上的极淡光学微噪点纹理（消除塑料平涂感） */
+/* 极淡光学微噪点，消除塑料平涂感 */
 @utility prism-grain {
   background-image:
     var(--prism-canvas-glow),
-    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
 }
 
-/* 空状态启动台背后的克制双层棱镜氛围光环 */
 @utility prism-halo {
   background: radial-gradient(50% 50% at 50% 50%, var(--prism-accent-soft) 0%, transparent 72%);
   filter: blur(28px);
@@ -397,13 +452,22 @@ html[data-palette="alabaster"] {
   }
 }
 
+/* 1px 镜面发丝边框卡片（大场景用） */
+@utility prism-glass {
+  position: relative;
+  background: var(--prism-card);
+  backdrop-filter: blur(22px) saturate(1.2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-specular), var(--prism-shadow-surface);
+}
+
 @layer components {
   .answer-markdown p { @apply whitespace-pre-wrap leading-[1.68]; }
   .answer-markdown h1 { @apply mt-1 text-lg leading-7 font-semibold tracking-tight text-fg; }
   .answer-markdown h2 { @apply mt-1 text-[16px] leading-6 font-semibold tracking-tight text-fg; }
   .answer-markdown :is(h3, h4, h5, h6) { @apply text-[14.5px] leading-6 font-semibold text-fg; }
   .answer-markdown strong { @apply font-semibold text-fg; }
-  /* 对齐 Obsidian Prism Codex Flow：无硬边框的行内代码软胶囊 */
   .answer-markdown :not(pre) > code {
     @apply rounded-[5px] bg-pill px-1.5 py-[1.5px] font-mono text-[12.5px] text-fg;
   }
@@ -423,6 +487,7 @@ html[data-palette="alabaster"] {
   .answer-markdown tbody tr:last-child td { @apply border-b-0; }
   .answer-markdown hr { @apply my-4 border-line; }
 
+  /* 代码与终端本体：纯净背景、高对比、锐利文字 */
   .prism-code-body {
     background: var(--prism-code-bg);
   }
@@ -436,8 +501,8 @@ html[data-palette="alabaster"] {
   .prism-console {
     background: var(--prism-elevated);
     border: 1px solid var(--prism-border-default);
-    backdrop-filter: blur(18px) saturate(1.14);
-    -webkit-backdrop-filter: blur(18px) saturate(1.14);
+    backdrop-filter: blur(22px) saturate(1.18);
+    -webkit-backdrop-filter: blur(22px) saturate(1.18);
     box-shadow: var(--prism-specular), var(--prism-shadow-surface);
   }
   .prism-console:focus-within {
@@ -451,6 +516,119 @@ html[data-palette="alabaster"] {
   [cmdk-item][data-selected="true"] {
     @apply bg-hover text-fg;
   }
+}
+
+/* ── 空态极光：三团内核色光斑以不同周期漂移 ─────────────────────────── */
+@layer components {
+  .aurora-blob {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(64px);
+    opacity: 0.72;
+  }
+  .aurora-1 { top: -20%; left: -8%; width: 58%; height: 80%; animation: aurora-1 22s ease-in-out infinite; }
+  .aurora-2 { top: -8%; right: -12%; width: 52%; height: 74%; animation: aurora-2 28s ease-in-out infinite; }
+  .aurora-3 { bottom: -26%; left: 22%; width: 60%; height: 72%; animation: aurora-3 26s ease-in-out infinite; }
+
+  /* AI 进行态金属扫光 */
+  .text-shimmer {
+    background: linear-gradient(
+      100deg,
+      var(--prism-fg-muted) 20%,
+      var(--prism-fg) 42%,
+      var(--prism-accent) 50%,
+      var(--prism-fg) 58%,
+      var(--prism-fg-muted) 80%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: text-shimmer 2.2s linear infinite;
+  }
+
+  /* 流动光边：锥形光束在外圈匀速旋转 */
+  .star-border::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 220%;
+    aspect-ratio: 1;
+    background: conic-gradient(from 0deg, transparent 0deg, rgba(var(--core-rgb), 0.95) 60deg, transparent 130deg);
+    animation: star-spin 3s linear infinite;
+  }
+
+  /* 安全审计 3D 扫描肌理 */
+  .grid-scan-plane {
+    position: absolute;
+    inset: -20% -10% 0 -10%;
+    height: 160%;
+    background-image:
+      linear-gradient(to right, rgba(var(--core-rgb), 0.16) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(var(--core-rgb), 0.16) 1px, transparent 1px);
+    background-size: 36px 36px;
+    transform: perspective(520px) rotateX(62deg);
+    transform-origin: 50% 0%;
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, transparent 88%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, transparent 88%);
+    animation: grid-scroll 6s linear infinite;
+  }
+  .grid-scan-beam {
+    position: absolute;
+    inset-x: 0;
+    top: 0;
+    height: 24%;
+    background: linear-gradient(to bottom, transparent, rgba(var(--core-rgb), 0.22), transparent);
+    animation: grid-beam 4.2s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .aurora-1,
+    .aurora-2,
+    .aurora-3,
+    .text-shimmer,
+    .star-border::before,
+    .grid-scan-plane,
+    .grid-scan-beam {
+      animation: none;
+    }
+  }
+}
+
+@keyframes aurora-1 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(8%, 6%, 0) scale(1.12); }
+}
+
+@keyframes aurora-2 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-10%, 8%, 0) scale(1.08); }
+}
+
+@keyframes aurora-3 {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(6%, -10%, 0) scale(1.15); }
+}
+
+@keyframes text-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+
+@keyframes star-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes grid-scroll {
+  to { background-position: 0 36px; }
+}
+
+@keyframes grid-beam {
+  0% { transform: translateY(-20%); opacity: 0; }
+  20%, 80% { opacity: 1; }
+  100% { transform: translateY(420%); opacity: 0; }
 }
 
 @utility animate-enter {

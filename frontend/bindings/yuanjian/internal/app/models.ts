@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as audit$0 from "../audit/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as coding$0 from "../coding/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -21,6 +24,19 @@ export interface ApplyHunksInput {
     "selected_ids": string[] | null;
     "expected_preview_hash": string;
     "expected_selection_hash": string;
+}
+
+/**
+ * AuditPipelineRequest 启动或续跑完整六阶段安全审计（阶段 0–1 静态 → 阶段 2 ScanFlow 8 并发 Hunter →
+ * 阶段 3 独立盲复核 Verifier → 阶段 4 可选容器补丁判据 → 阶段 5 机制记忆与变体循环）。
+ */
+export interface AuditPipelineRequest {
+    "plan": audit$0.AuditPlanRequest;
+    "model": ModelConfig;
+    "verifier_model"?: ModelConfig | null;
+    "run_patch_proof"?: boolean;
+    "poc_image"?: string;
+    "patch_proof_specs"?: { [_ in string]?: audit$0.PatchProofSpec } | null;
 }
 
 /**

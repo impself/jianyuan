@@ -21,6 +21,7 @@ import (
 	"yuanjian/internal/gitws"
 	"yuanjian/internal/modelproxy"
 	"yuanjian/internal/sandbox"
+	"yuanjian/internal/scanflow"
 	"yuanjian/internal/secrets"
 	"yuanjian/internal/store"
 )
@@ -82,16 +83,20 @@ func run() (err error) {
 	}()
 
 	var (
-		db     *store.DB
-		vault  *secrets.Vault
-		proxy  *modelproxy.Proxy
-		events *app.EventServer
-		chat   *app.ChatService
+		db       *store.DB
+		vault    *secrets.Vault
+		proxy    *modelproxy.Proxy
+		events   *app.EventServer
+		chat     *app.ChatService
+		auditSvc *app.AuditService
 	)
 	// 任何一步失败都要退干净已经打开的资源；正常退出时由 Wails 的 OnShutdown 调用同一个函数。
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {
+			if auditSvc != nil {
+				auditSvc.Close() // 取消在途六阶段审计编排
+			}
 			if chat != nil {
 				chat.Close() // 取消在途提问，并等 pi-runner 子进程退出
 			}
@@ -184,6 +189,22 @@ func run() (err error) {
 		log.Printf("yuanjian: recovered %d interrupted chat task(s)", interrupted)
 	}
 
+	scheduler := scanflow.New(db, proxy, 0)
+	if rep, err := scheduler.RecoverOnStartup(context.Background()); err != nil {
+		return fmt.Errorf("yuanjian: recover audit scheduler: %w", err)
+	} else if rep.PausedTasks > 0 || rep.RequeuedItems > 0 || rep.UnknownModelCall > 0 {
+		log.Printf("yuanjian: recovered audit tasks=%d items=%d unknown_calls=%d", rep.PausedTasks, rep.RequeuedItems, rep.UnknownModelCall)
+	}
+	auditSvc = app.NewAuditService(db, containerRunner, app.AuditRuntime{
+		GitManager: gitMgr,
+		Scheduler:  scheduler,
+		Proxy:      proxy,
+		Vault:      vault,
+		DataDir:    dataDir,
+		NodePath:   node,
+		RunnerPath: runner,
+	})
+
 	shell := &ShellService{events: events}
 	wailsApp := application.New(application.Options{
 		Name:        "Yuanjian",
@@ -195,7 +216,7 @@ func run() (err error) {
 			application.NewService(app.NewKnowledgeService(db, dataDir)),
 			application.NewService(app.NewEditService(db, gitMgr)),
 			application.NewService(app.NewSandboxService(db, containerRunner, logs)),
-			application.NewService(app.NewAuditService(db, containerRunner)),
+			application.NewService(auditSvc),
 			application.NewService(app.NewSettingsService(db, vault, dataDir)),
 			application.NewService(shell),
 		},

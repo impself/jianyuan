@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, ComponentType, KeyboardEvent } from "react";
+import type { ChangeEvent, KeyboardEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -31,6 +31,11 @@ import { GitDeliveryPanel } from "./GitDeliveryPanel";
 import { KnowledgeTodoDrawer } from "./KnowledgeTodoDrawer";
 import { SessionBar } from "./SessionBar";
 import { TurnArticle } from "./TurnArticle";
+import { Beam } from "../fx/Beam";
+import { CoreAurora } from "../fx/CoreAurora";
+import { Metal } from "../fx/Metal";
+import { SpotlightCard } from "../fx/SpotlightCard";
+import { ThinkingOrb } from "../fx/ThinkingOrb";
 import { Banner, Button, Chip, Kbd, join } from "./ui";
 
 const maxMentionCandidates = 8;
@@ -71,8 +76,6 @@ const modeCopy: Record<Mode, ModeCopy> = {
   },
 };
 
-const modeIcon: Record<Mode, ComponentType<{ className?: string }>> = { coding: Code2, audit: ShieldAlert };
-
 function ScrollToBottomButton() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
   return (
@@ -105,13 +108,12 @@ function EmptyWorkbench({ mode, onSelectTemplate }: { mode: Mode; onSelectTempla
   const setNav = useWorkspaceStore((store) => store.setNav);
   const privacyMode = useLayoutStore((store) => store.privacyMode);
   const copy = modeCopy[mode];
-  const Icon = modeIcon[mode];
   const otherMode: Mode = mode === "coding" ? "audit" : "coding";
 
   return (
-    <div className="relative mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center gap-6 py-10">
-      {/* 极克制的双层呼吸棱镜光环（仅 CSS 径向光晕，零 GPU 负担） */}
-      <div aria-hidden="true" className="prism-halo pointer-events-none absolute top-1/2 left-1/2 -z-0 h-56 w-[440px] -translate-x-1/2 -translate-y-3/4 rounded-full" />
+    <div className="relative mx-auto flex w-full max-w-[780px] flex-1 flex-col justify-center gap-6 py-10">
+      {/* 流动极光：随编码（冰青钴蓝）/ 审计（琥珀朱砂）实时换色 */}
+      <CoreAurora className="-inset-x-8 -top-6 bottom-0 rounded-[28px]" opacity={0.4} />
 
       <motion.div
         initial={{ opacity: 0, y: 12 }}
@@ -119,18 +121,18 @@ function EmptyWorkbench({ mode, onSelectTemplate }: { mode: Mode; onSelectTempla
         transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
         className="relative z-10 flex flex-col items-center gap-3 text-center"
       >
-        <span className="prism-surface flex size-13 items-center justify-center rounded-[16px] border border-line-strong">
-          <Icon className="size-6 text-accent" aria-hidden="true" />
-        </span>
+        <ThinkingOrb state="breathing" size={64} label={copy.title} />
         <div className="space-y-1.5">
-          <h2 className="text-[22px] font-semibold tracking-tight text-fg">{copy.title}</h2>
+          <h2 className="font-display text-[26px] leading-tight font-semibold tracking-tight text-fg">{copy.title}</h2>
           <p className="max-w-md text-[13px] text-fg-subtle">{copy.empty}</p>
         </div>
         <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-          <Button variant="primary" size="small" onClick={() => void openFolder()}>
-            <FolderOpen className="size-3.5" aria-hidden="true" />
-            打开本地项目
-          </Button>
+          <Metal variant="button" accent>
+            <Button variant="primary" size="small" onClick={() => void openFolder()}>
+              <FolderOpen className="size-3.5" aria-hidden="true" />
+              打开本地项目
+            </Button>
+          </Metal>
           <Button variant="secondary" size="small" onClick={() => setNav(otherMode)}>
             {otherMode === "audit" ? (
               <ShieldAlert className="size-3.5 text-fg-subtle" aria-hidden="true" />
@@ -142,21 +144,30 @@ function EmptyWorkbench({ mode, onSelectTemplate }: { mode: Mode; onSelectTempla
         </div>
       </motion.div>
 
-      <section aria-label="预设任务模板" className="relative z-10 grid gap-2.5 sm:grid-cols-3">
+      <section aria-label="预设任务模板" className="relative z-10 grid gap-3 sm:grid-cols-3">
         {copy.templates.map((item, idx) => (
-          <motion.button
+          <motion.div
             key={item.title}
-            type="button"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.34, delay: 0.06 + idx * 0.05, ease: [0.16, 1, 0.3, 1] }}
-            whileHover={{ y: -2 }}
-            onClick={() => onSelectTemplate(item.prompt)}
-            className="prism-surface group flex flex-col items-start gap-1 rounded-[12px] border border-line p-3.5 text-left transition-colors hover:border-accent-border"
           >
-            <span className="text-[13px] font-medium text-fg group-hover:text-accent">{item.title}</span>
-            <span className="text-xs text-fg-faint">{item.detail}</span>
-          </motion.button>
+            <SpotlightCard className="h-full">
+              <button
+                type="button"
+                onClick={() => onSelectTemplate(item.prompt)}
+                className="flex h-full w-full flex-col items-start gap-1 p-4 text-left"
+              >
+                <span className="text-[13px] font-medium text-fg">{item.title}</span>
+                <span className="text-xs text-fg-faint">{item.detail}</span>
+                {/* 顶盖滑开：悬停时露出将要填入的完整 Prompt */}
+                <span className="mt-1 max-h-0 overflow-hidden text-[11px] leading-4 text-fg-subtle transition-all duration-300 group-hover:max-h-24">
+                  {item.prompt}
+                </span>
+                <span className="mt-auto pt-1 text-[11px] text-accent">填入输入框 →</span>
+              </button>
+            </SpotlightCard>
+          </motion.div>
         ))}
       </section>
 
@@ -423,6 +434,7 @@ export function ChatPanel({ mode }: Props) {
             </>
           )}
 
+          <Beam active={running} size="md" className="block">
           <div className="prism-console relative rounded-[18px] transition-shadow duration-200">
             <div aria-hidden="true" className="prism-rim-subtle pointer-events-none mx-5 h-px opacity-80" />
 
@@ -576,6 +588,7 @@ export function ChatPanel({ mode }: Props) {
               )}
             </div>
           </div>
+          </Beam>
 
           <p className="hidden items-center justify-center gap-2 text-[10.5px] text-fg-ghost sm:flex">
             <span>Enter 发送 · Shift+Enter 换行</span>

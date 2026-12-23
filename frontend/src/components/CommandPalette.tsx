@@ -19,13 +19,12 @@ import {
 } from "lucide-react";
 
 import { redactPath } from "../lib/redact";
-import { paletteMeta, useLayoutStore } from "../stores/useLayoutStore";
-import type { PaletteKey } from "../stores/useLayoutStore";
+import { Beam } from "../fx/Beam";
+import { schemeMeta, useLayoutStore } from "../stores/useLayoutStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { Kbd } from "./ui";
 
 const maxPaletteFiles = 40;
-const paletteOrder: readonly PaletteKey[] = ["obsidian", "warm", "crystal", "alabaster"];
 
 const itemClass =
   "flex cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[13px] text-fg-subtle outline-none select-none transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -42,8 +41,6 @@ export function CommandPalette() {
   const workOpen = useLayoutStore((store) => store.workOpen);
   const setWorkOpen = useLayoutStore((store) => store.setWorkOpen);
   const openFile = useLayoutStore((store) => store.openFile);
-  const palette = useLayoutStore((store) => store.palette);
-  const setPalette = useLayoutStore((store) => store.setPalette);
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const setTheme = useLayoutStore((store) => store.setTheme);
   const privacyMode = useLayoutStore((store) => store.privacyMode);
@@ -72,16 +69,23 @@ export function CommandPalette() {
           className="prism-popover fixed top-[14%] left-1/2 z-50 w-[min(580px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-[16px] border border-line-strong text-fg outline-none"
         >
           <div aria-hidden="true" className="prism-rim-subtle h-px w-full opacity-90" />
+          {/* 顶部聚光灯：一束内核色光从面板上沿洒下来 */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 left-1/2 h-48 w-[440px] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(var(--core-rgb),0.34),transparent)] blur-xl"
+          />
           <Dialog.Title className="sr-only">全局命令面板</Dialog.Title>
           <Command label="全局命令面板" className="flex flex-col">
-            <div className="flex h-10 items-center gap-2 border-b border-line px-3">
-              <Search className="size-3.5 shrink-0 text-fg-faint" aria-hidden="true" />
-              <Command.Input
-                placeholder="搜索命令、项目、模式或文件…"
-                className="flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-faint"
-              />
-              <Kbd>Esc</Kbd>
-            </div>
+            <Beam size="line" className="block">
+              <div className="relative flex h-11 items-center gap-2 border-b border-line px-3.5">
+                <Search className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <Command.Input
+                  placeholder="搜索命令、项目、模式或文件…"
+                  className="flex-1 bg-transparent text-[13.5px] text-fg outline-none placeholder:text-fg-faint"
+                />
+                <Kbd>Esc</Kbd>
+              </div>
+            </Beam>
             <Command.List className="max-h-[340px] overflow-y-auto p-1.5">
               <Command.Empty className="px-3 py-6 text-center text-[13px] text-fg-faint">
                 没有匹配的命令或文件。
@@ -158,23 +162,23 @@ export function CommandPalette() {
                 </Command.Item>
               </Command.Group>
 
-              <Command.Group heading="光学色板">
-                {paletteOrder.map((key) => {
-                  const meta = paletteMeta[key];
+              <Command.Group heading="明暗方案">
+                {(["dark", "light"] as const).map((key) => {
+                  const meta = schemeMeta[key];
                   return (
                     <Command.Item
                       key={key}
-                      value={`palette theme ${meta.label} ${key}`}
+                      value={`scheme theme ${meta.label} ${key}`}
                       className={itemClass}
-                      onSelect={() => run(() => setPalette(key))}
+                      onSelect={() => run(() => setTheme(key))}
                     >
                       <span
                         className="size-3.5 shrink-0 rounded-full border"
                         style={{ background: meta.swatch, borderColor: meta.ring }}
                         aria-hidden="true"
                       />
-                      <span className="flex-1">色板：{meta.label}</span>
-                      {palette === key && <span className="text-[11px] text-accent">当前</span>}
+                      <span className="flex-1">方案：{meta.label}</span>
+                      {resolvedTheme === key && <span className="text-[11px] text-accent">当前</span>}
                     </Command.Item>
                   );
                 })}

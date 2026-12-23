@@ -26,7 +26,8 @@ func (f *workspaceFixture) checkReach(t *testing.T, rev *store.Revision, ref, st
 	var attacker bool
 	err := f.db.ReadDB().QueryRowContext(t.Context(), `SELECT reachability, entry_distance, attacker_reachable
 		FROM symbols WHERE revision_id = ? AND symbol_ref = ?`, rev.RevisionID, ref).Scan(&got.state, &got.distance, &attacker)
-	if err != nil || got != (reachability{state, distance}) || attacker != (state == "reachable") {
+	// 入口函数本身（state=entry, distance=0）即攻击者可达，因此 entry 与 reachable 的 attacker_reachable 均为 true。
+	if err != nil || got != (reachability{state, distance}) || attacker != (state == "entry" || state == "reachable") {
 		t.Errorf("%s: reachability=%+v attacker=%t err=%v; want %s at %d", ref, got, attacker, err, state, distance)
 	}
 }

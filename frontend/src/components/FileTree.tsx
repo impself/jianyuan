@@ -78,11 +78,18 @@ interface Props {
 export function FileTree({ active, onOpen }: Props) {
   const files = useWorkspaceStore((store) => store.files);
   const directories = useWorkspaceStore((store) => store.directories);
+  const browseEpoch = useWorkspaceStore((store) => store.browseEpoch);
   const loadDirectory = useWorkspaceStore((store) => store.loadDirectory);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const root = directories.get(".");
-  useEffect(() => { void loadDirectory("."); }, [loadDirectory]);
+  // 浏览代次（锁定版本 / 换项目 / 改读取范围）变化后目录清单会被清空：
+  // 按当前展开的路径重新拉一遍，否则树会永远停在「正在读取目录…」。
+  // loadDirectory 对 ready / loading 的路径直接返回，所以展开折叠时不会重复发请求。
+  useEffect(() => {
+    void loadDirectory(".");
+    for (const path of toggled) void loadDirectory(path);
+  }, [loadDirectory, browseEpoch, toggled]);
   const matches = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return needle === "" ? null : files.filter((path) => path.toLowerCase().includes(needle)).slice(0, maxMatches);

@@ -136,7 +136,7 @@ const interruptedFinish = "interrupted"
 func (s *ChatService) RecoverInterrupted(ctx context.Context) (int, error) {
 	rows, err := s.db.ReadDB().QueryContext(ctx, `SELECT t.task_id, t.project_id, t.kind, t.state, COALESCE(MAX(e.seq), 0)
 		FROM tasks t LEFT JOIN task_events e ON e.task_id = t.task_id
-		WHERE (t.state = 'running' AND t.kind IN (?, ?)) OR
+		WHERE (t.state = 'running' AND (t.kind = ? OR (t.kind = ? AND t.session_id IS NOT NULL))) OR
 			(t.kind = ? AND t.state IN ('cancelled', 'failed', 'completed', 'partial')
 			AND EXISTS (SELECT 1 FROM worktree_leases l WHERE l.task_id = t.task_id))
 		GROUP BY t.task_id`, kindCodingChat, kindAuditChat, kindCodingChat)

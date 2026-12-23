@@ -11,26 +11,18 @@ export const workBounds = { min: 320, max: 760, default: 468 };
 
 export type ThemePref = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
-/** Obsidian Prism 经典四色光学色板 */
-export type PaletteKey = "obsidian" | "warm" | "crystal" | "alabaster";
+/** 双核身份色：编码工作台用 build（冰青钴蓝），安全审计用 hunt（琥珀朱砂）。 */
+export type CoreKey = "build" | "hunt";
 export type InspectorTab = "files" | "tool" | "diff" | "log" | "artifact";
 
 const themeKey = "yuanjian:theme";
-const paletteKey = "yuanjian:palette";
+/** 旧版四色板键：仅用于迁移历史偏好，读取后即可忽略。 */
+const legacyPaletteKey = "yuanjian:palette";
 const layoutKey = "yuanjian:layout:v1";
 
-export const paletteMeta: Record<PaletteKey, { label: string; tone: ResolvedTheme; swatch: string; ring: string }> = {
-  obsidian: { label: "深空黑曜", tone: "dark", swatch: "#0e0e11", ring: "#60a5fa" },
-  warm: { label: "暖炭玄岩", tone: "dark", swatch: "#171412", ring: "#e08a58" },
-  crystal: { label: "白昼冷晶", tone: "light", swatch: "#f4f7fb", ring: "#2563eb" },
-  alabaster: { label: "暖白画册", tone: "light", swatch: "#f8f5ef", ring: "#c96a3a" },
-};
-
-const paletteThemeColors: Record<PaletteKey, string> = {
-  obsidian: "#0e0e11",
-  warm: "#171412",
-  crystal: "#f4f7fb",
-  alabaster: "#f8f5ef",
+export const schemeMeta: Record<ResolvedTheme, { label: string; swatch: string; ring: string; themeColor: string }> = {
+  dark: { label: "深空黑曜", swatch: "#0a0c12", ring: "#5cc8ff", themeColor: "#0a0c12" },
+  light: { label: "白昼琉璃", swatch: "#f5f9ff", ring: "#0b6fd6", themeColor: "#f5f9ff" },
 };
 
 interface PersistedLayout {
@@ -62,36 +54,41 @@ function writePersistedLayout(next: PersistedLayout): void {
   }
 }
 
+/**
+ * 读取主题偏好；没有新键时沿用旧色板推导出的明暗，避免老用户升级后跳色。
+ * 全新安装默认深空黑曜（产品主视觉），想跟随系统可在设置里选「自动」。
+ */
 function readThemePref(): ThemePref {
   try {
     const raw = localStorage.getItem(themeKey);
-    return raw === "light" || raw === "dark" || raw === "system" ? raw : "dark";
+    if (raw === "light" || raw === "dark" || raw === "system") return raw;
+    const legacy = localStorage.getItem(legacyPaletteKey);
+    if (legacy === "crystal" || legacy === "alabaster") return "light";
+    if (legacy === "obsidian" || legacy === "warm") return "dark";
   } catch {
-    return "dark";
+    // 忽略受限存储
   }
+  return "dark";
 }
 
-function readPalette(themePref: ThemePref, systemDark: boolean): PaletteKey {
-  try {
-    const raw = localStorage.getItem(paletteKey);
-    if (raw === "obsidian" || raw === "warm" || raw === "crystal" || raw === "alabaster") {
-      return raw;
-    }
-  } catch {
-    // 忽略
-  }
-  const dark = themePref === "dark" || (themePref === "system" && systemDark);
-  return dark ? "obsidian" : "crystal";
+function resolveScheme(pref: ThemePref, systemDark: boolean): ResolvedTheme {
+  return pref === "system" ? (systemDark ? "dark" : "light") : pref;
 }
 
-function applyPaletteDOM(palette: PaletteKey): void {
-  const resolved = paletteMeta[palette].tone;
-  document.documentElement.dataset.palette = palette;
-  document.documentElement.dataset.theme = resolved;
+function applySchemeDOM(scheme: ResolvedTheme): void {
+  const root = document.documentElement;
+  root.dataset.scheme = scheme;
+  // data-theme 同时给 thinking-orbs 等按 Tailwind 约定探测明暗的动效库用
+  root.dataset.theme = scheme;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", paletteThemeColors[palette]);
+    meta.setAttribute("content", schemeMeta[scheme].themeColor);
   }
+}
+
+/** 把双核身份色写到根节点：整站光晕、焦点色与选中底片随之流转。 */
+export function applyCoreDOM(core: CoreKey): void {
+  document.documentElement.dataset.core = core;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -106,7 +103,6 @@ interface Preview {
 
 interface LayoutState {
   theme: ThemePref;
-  palette: PaletteKey;
   resolvedTheme: ResolvedTheme;
   privacyMode: boolean;
   commandOpen: boolean;
@@ -130,8 +126,7 @@ interface LayoutState {
   previews: Record<string, Preview | null>;
 
   setTheme(pref: ThemePref): void;
-  setPalette(palette: PaletteKey): void;
-  cycleTheme(): void;
+  toggleScheme(): void;
   togglePrivacyMode(): void;
   setCommandOpen(open: boolean): void;
   setSidebarOpen(open: boolean): void;
@@ -157,15 +152,15 @@ const emptyPanes = {
   selectedTool: null as ToolTrace | null,
 };
 
-/** useLayoutStore 管外壳布局、Obsidian Prism 四套光学色板、隐私脱敏、按项目持久化宽度与右侧多标签检查器。 */
+/** useLayoutStore 管外壳布局、明暗方案、隐私脱敏、按项目持久化宽度与右侧多标签检查器。 */
 export const useLayoutStore = create<LayoutState>()((set, get) => {
   const saved = readPersistedLayout();
   const wideMedia = window.matchMedia("(min-width: 1100px)");
   const colorMedia = window.matchMedia("(prefers-color-scheme: dark)");
 
   const initialTheme = readThemePref();
-  const initialPalette = readPalette(initialTheme, colorMedia.matches);
-  applyPaletteDOM(initialPalette);
+  const initialScheme = resolveScheme(initialTheme, colorMedia.matches);
+  applySchemeDOM(initialScheme);
 
   const persist = (): void => {
     const state = get();
@@ -182,11 +177,10 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
 
   wideMedia.addEventListener("change", () => set({ wide: wideMedia.matches }));
   colorMedia.addEventListener("change", () => {
-    if (get().theme === "system") {
-      const nextPalette: PaletteKey = colorMedia.matches ? "obsidian" : "crystal";
-      applyPaletteDOM(nextPalette);
-      set({ palette: nextPalette, resolvedTheme: paletteMeta[nextPalette].tone });
-    }
+    if (get().theme !== "system") return;
+    const next = resolveScheme("system", colorMedia.matches);
+    applySchemeDOM(next);
+    set({ resolvedTheme: next });
   });
 
   useWorkspaceStore.subscribe((state, previous) => {
@@ -244,8 +238,7 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
 
   return {
     theme: initialTheme,
-    palette: initialPalette,
-    resolvedTheme: paletteMeta[initialPalette].tone,
+    resolvedTheme: initialScheme,
     privacyMode: saved.privacyMode ?? false,
     commandOpen: false,
 
@@ -263,37 +256,18 @@ export const useLayoutStore = create<LayoutState>()((set, get) => {
     ...emptyPanes,
 
     setTheme: (pref) => {
-      const current = get().palette;
-      const targetDark = pref === "dark" || (pref === "system" && colorMedia.matches);
-      const nextPalette: PaletteKey = targetDark
-        ? current === "warm" ? "warm" : "obsidian"
-        : current === "alabaster" ? "alabaster" : "crystal";
+      const next = resolveScheme(pref, colorMedia.matches);
       try {
         localStorage.setItem(themeKey, pref);
-        localStorage.setItem(paletteKey, nextPalette);
       } catch {
         // 忽略受限存储
       }
-      applyPaletteDOM(nextPalette);
-      set({ theme: pref, palette: nextPalette, resolvedTheme: paletteMeta[nextPalette].tone });
+      applySchemeDOM(next);
+      set({ theme: pref, resolvedTheme: next });
     },
 
-    setPalette: (nextPalette) => {
-      const tone = paletteMeta[nextPalette].tone;
-      try {
-        localStorage.setItem(paletteKey, nextPalette);
-        localStorage.setItem(themeKey, tone);
-      } catch {
-        // 忽略受限存储
-      }
-      applyPaletteDOM(nextPalette);
-      set({ palette: nextPalette, theme: tone, resolvedTheme: tone });
-    },
-
-    cycleTheme: () => {
-      const order: readonly PaletteKey[] = ["obsidian", "warm", "crystal", "alabaster"];
-      const next = order[(order.indexOf(get().palette) + 1) % order.length] ?? "obsidian";
-      get().setPalette(next);
+    toggleScheme: () => {
+      get().setTheme(get().resolvedTheme === "dark" ? "light" : "dark");
     },
 
     togglePrivacyMode: () => {
