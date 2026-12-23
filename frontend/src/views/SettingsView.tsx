@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { motion } from "framer-motion";
-import { Check, KeyRound, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
+import { Check, Container, KeyRound, Monitor, Moon, RefreshCw, ShieldCheck, Sun, Terminal } from "lucide-react";
 import { toast } from "sonner";
 
+import { CodingService, SandboxService } from "../../bindings/yuanjian/internal/app";
 import type { ModelConfig } from "../../bindings/yuanjian/internal/app";
+import type { RuntimeInfo, SkillDocument } from "../../bindings/yuanjian/internal/sandbox";
 import { Banner, Button, Chip, Field, PageHeader, SectionCard, fieldClass, join, monoFieldClass } from "../components/ui";
 import { describeError } from "../lib/errors";
 import { defaultModelAPI, modelAPIOptions, modelPresets } from "../lib/modelPresets";
@@ -43,11 +45,89 @@ export function SettingsView() {
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const setTheme = useLayoutStore((store) => store.setTheme);
 
+  const project = useWorkspaceStore((store) => store.project);
+  const setNav = useWorkspaceStore((store) => store.setNav);
+  const openPath = useWorkspaceStore((store) => store.openPath);
+  const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
+
   const [form, setForm] = useState<ModelConfig | null>(null);
   const [keyProvider, setKeyProvider] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState("");
+  const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [skillPath, setSkillPath] = useState("");
+  const [skillResult, setSkillResult] = useState<SkillDocument | null>(null);
+  const [skillError, setSkillError] = useState<string | null>(null);
+  const [semgrepRulePath, setSemgrepRulePath] = useState("");
+  const [gatePreset, setGatePreset] = useState<string>(project?.GatePreset ?? "personal");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setGatePreset(project?.GatePreset ?? "personal");
+  }, [project?.ProjectID, project?.GatePreset]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRuntimeBusy(true);
+    void SandboxService.DetectRuntime()
+      .then((info) => {
+        if (!cancelled) setRuntime(info);
+      })
+      .catch(() => {
+        if (!cancelled) setRuntime(null);
+      })
+      .finally(() => {
+        if (!cancelled) setRuntimeBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshRuntime = async (): Promise<void> => {
+    setRuntimeBusy(true);
+    try {
+      setRuntime(await SandboxService.DetectRuntime());
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
+
+  const inspectSkill = async (): Promise<void> => {
+    if (skillPath.trim() === "") return;
+    setSkillError(null);
+    setSkillResult(null);
+    try {
+      setSkillResult(await SandboxService.InspectSkill(skillPath.trim()));
+    } catch (cause) {
+      setSkillError(describeError(cause));
+    }
+  };
+
+  const saveGatePreset = async (preset: string): Promise<void> => {
+    if (project === null) return;
+    await run(async () => {
+      await CodingService.UpdateGatePreset(project.ProjectID, preset);
+      setGatePreset(preset);
+      await openPath(project.RootPath);
+    }, `已将项目「${project.Name}」的交付门禁切换为 ${preset}。`);
+  };
+
+  const runSemgrep = async (): Promise<void> => {
+    if (project === null || semgrepRulePath.trim() === "") return;
+    await run(async () => {
+      const res = await SandboxService.ScanLocalRules(project.ProjectID, semgrepRulePath.trim());
+      toast.success(
+        res?.skipped_reason
+          ? `Semgrep 已跳过：${res.skipped_reason}`
+          : `Semgrep 完成：命中 ${(res?.signals ?? []).length} 条`,
+      );
+      setTerminalOpen(true);
+    }, "已完成容器化 Semgrep 局部规则扫描。");
+  };
 
   const current = withDefaultAPI(form ?? modelConfig);
   const providerInput = keyProvider ?? current.Provider;
@@ -303,8 +383,8 @@ export function SettingsView() {
         </form>
 
         <SectionCard
-          title="真实用量"
-          description="已结算的模型调用（来自回环 ModelProxy）。上限熔断等护栏将在阶段 3 接入。"
+          title="真实用量与护栏"
+          description="已结算的模型调用（来自回环 ModelProxy）。内置步骤、成本与时长熔断；状态未知调用严禁自动重发。"
           actions={
             <Button size="small" onClick={() => void run(refreshUsage, "用量已刷新。")}>
               <RefreshCw className="size-3" aria-hidden="true" />
@@ -356,13 +436,131 @@ export function SettingsView() {
           )}
         </SectionCard>
 
-        <SectionCard title="后续接入" description="这些设置项随对应阶段交付，当前不展示为可操作控件。">
-          <ul className="grid gap-1.5 text-xs text-fg-subtle sm:grid-cols-2">
-            <li>容器隔离检测（Docker / Podman） · 阶段 2</li>
-            <li>Skills 与 MCP 管理 · 阶段 2</li>
-            <li>L1–L4 知识库与门禁档位 · 阶段 3</li>
-            <li>轻量用量上限与熔断 · 阶段 3</li>
-          </ul>
+        <SectionCard
+          title="容器隔离与 Semgrep"
+          description="所有终端、编译、单测、PoC、补丁判据与 Semgrep 均经 Go 校验授权并在 Docker / Podman 隔离容器执行；无容器时明确拒绝外部执行。"
+          actions={
+            <div className="flex items-center gap-1.5">
+              <Button size="small" disabled={runtimeBusy} onClick={() => void refreshRuntime()}>
+                <RefreshCw className="size-3" aria-hidden="true" />
+                重新探测
+              </Button>
+              <Button size="small" variant="secondary" onClick={() => setTerminalOpen(true)}>
+                <Terminal className="size-3" aria-hidden="true" />
+                打开终端抽屉
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Container className="size-4 text-accent" aria-hidden="true" />
+              <Chip tone={runtime !== null && runtime.backend !== "none" ? "ok" : "warn"}>
+                {runtime === null ? "探测中…" : runtime.backend === "none" ? "无可用容器（降级只读）" : `${runtime.backend} 可用`}
+              </Chip>
+              {runtime?.version && <span className="font-mono text-fg-subtle">{runtime.version}</span>}
+              {runtime?.reason && <span className="text-warn">{runtime.reason}</span>}
+            </div>
+            {project !== null && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  className={join(monoFieldClass, "min-w-[220px] flex-1")}
+                  value={semgrepRulePath}
+                  onChange={(e) => setSemgrepRulePath(e.target.value)}
+                  placeholder="本地 Semgrep 规则路径（例如 rules/security.yml）"
+                  aria-label="本地 Semgrep 规则路径"
+                />
+                <Button size="small" variant="secondary" disabled={semgrepRulePath.trim() === ""} onClick={() => void runSemgrep()}>
+                  容器运行 Semgrep
+                </Button>
+              </div>
+            )}
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          title="Skill 只读安全检查（SKILL.md）"
+          description="导入的 SKILL.md 默认只读，严禁自动加载项目目录内的可执行扩展；可在此预检风险。"
+          actions={
+            <Button size="small" disabled={skillPath.trim() === ""} onClick={() => void inspectSkill()}>
+              <ShieldCheck className="size-3" aria-hidden="true" />
+              校验 Skill
+            </Button>
+          }
+        >
+          <div className="space-y-2 text-xs">
+            <input
+              className={monoFieldClass}
+              value={skillPath}
+              onChange={(e) => setSkillPath(e.target.value)}
+              placeholder="输入 SKILL.md 文件路径"
+              aria-label="SKILL.md 路径"
+            />
+            {skillError !== null && <p role="alert" className="text-bad">{skillError}</p>}
+            {skillResult !== null && (
+              <div className="space-y-1 rounded-[10px] border border-line bg-pill/50 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-fg">{skillResult.name || "未命名 Skill"}</span>
+                  <Chip tone={skillResult.has_scripts ? "warn" : "ok"}>
+                    {skillResult.has_scripts ? `含脚本引用（${(skillResult.script_files ?? []).length} 个，需受控隔离）` : "纯只读说明"}
+                  </Chip>
+                  <Chip tone="neutral">只读={skillResult.read_only ? "是" : "否"}</Chip>
+                </div>
+                <p className="font-mono text-[10.5px] text-fg-ghost">{skillResult.path}</p>
+                {(skillResult.script_files ?? []).length > 0 && (
+                  <p className="font-mono text-[10.5px] text-warn">
+                    检测到脚本：{(skillResult.script_files ?? []).join(", ")}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          title="项目交付门禁与知识库"
+          description="设置当前项目的 Git 交付三档轻量门禁策略，并可直达编码工作台管理 L2–L4 知识库与大扫除。"
+          actions={
+            <Button size="small" variant="secondary" onClick={() => setNav("coding")}>
+              前往编码工作台
+            </Button>
+          }
+        >
+          {project === null ? (
+            <p className="text-xs text-fg-subtle">打开项目后可切换该项目对应的交付门禁档位（personal / team / strict）。</p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-fg-subtle">当前项目：{project.Name}</span>
+                <Chip tone="accent">{gatePreset}</Chip>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    { key: "personal", title: "personal · 个人轻量", desc: "提醒风险但不强阻断，支持具名确认继续" },
+                    { key: "team", title: "team · 团队协同", desc: "拦截高危未解决漏洞，允许一次性具名豁免" },
+                    { key: "strict", title: "strict · 严格发布", desc: "强制拦截未覆盖高风险文件与漏洞，禁止豁免" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={gatePreset === item.key}
+                    onClick={() => void saveGatePreset(item.key)}
+                    className={join(
+                      "rounded-[10px] border p-2.5 text-left transition-colors",
+                      gatePreset === item.key
+                        ? "border-accent-border bg-accent-soft/40 text-fg"
+                        : "border-line bg-pill/40 text-fg-subtle hover:bg-hover",
+                    )}
+                  >
+                    <div className="font-medium text-fg">{item.title}</div>
+                    <div className="mt-0.5 text-[11px] text-fg-ghost">{item.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </SectionCard>
       </div>
     </div>

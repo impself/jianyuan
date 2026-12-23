@@ -16,6 +16,7 @@ import {
   Settings,
   ShieldAlert,
   Sun,
+  Terminal,
 } from "lucide-react";
 
 import { redactPath } from "../lib/redact";
@@ -40,6 +41,8 @@ export function CommandPalette() {
   const setSidebarOpen = useLayoutStore((store) => store.setSidebarOpen);
   const workOpen = useLayoutStore((store) => store.workOpen);
   const setWorkOpen = useLayoutStore((store) => store.setWorkOpen);
+  const terminalOpen = useLayoutStore((store) => store.terminalOpen);
+  const setTerminalOpen = useLayoutStore((store) => store.setTerminalOpen);
   const openFile = useLayoutStore((store) => store.openFile);
   const resolvedTheme = useLayoutStore((store) => store.resolvedTheme);
   const setTheme = useLayoutStore((store) => store.setTheme);
@@ -139,6 +142,11 @@ export function CommandPalette() {
                   <PanelRight className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="flex-1">{workOpen ? "收起右侧检查器" : "展开右侧检查器"}</span>
                   <Kbd>Ctrl+J</Kbd>
+                </Command.Item>
+                <Command.Item className={itemClass} onSelect={() => run(() => setTerminalOpen(!terminalOpen))}>
+                  <Terminal className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="flex-1">{terminalOpen ? "收起底部容器终端" : "展开底部容器终端"}</span>
+                  <Kbd>Ctrl+`</Kbd>
                 </Command.Item>
                 <Command.Item
                   className={itemClass}

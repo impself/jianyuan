@@ -36,6 +36,10 @@
 | `S4-04`（[S4-04](sdd/S4-04.md)） | 阶段 2 ReAct Hunter（`E0→E1`）与阶段 3 对抗独立盲复核（`E2`） | 阶段 4（D04） | **通过** | 2026-12-22，用户确认签收（基线 `88c35f1` + 本次提交）。接入 `LoadActiveL4Memories` 喂入本项目 `active` L4 记忆；`AuditView` 新增异构盲复核模型下拉并复用 `modelPresets.ts`，`audit_pipeline.go` 持久化 `verifier_model`；`modelproxy`/`audit`/`app` `-race` 全绿。见[审查修正与验证](outputs/S4-审查修正与验证.md)。 |
 | `S4-05`（[S4-05](sdd/S4-05.md)） | 阶段 4 容器 PoC 触发（`E3`）与最小防御补丁判据（`E4`） | 阶段 4（D04） | **通过** | 2026-12-22，用户确认签收（基线 `88c35f1` + 本次提交）。覆盖 `E2+E3` 补跑、PoC 覆盖拦截与持久化 `run_patch_proof`/`poc_image`；`PatchProofPanel` 加 `key`、`splitShellArgs` 支持引号、toast 区分成功/警告；Docker 真实容器联调通过、零残余容器。见[审查修正与验证](outputs/S4-审查修正与验证.md)。 |
 | `S4-06`（[S4-06](sdd/S4-06.md)） | 阶段 5 机制记忆、3 轮变体循环、7 状态机与修复单交 Coding 闭环 | 阶段 4（D04） | **通过** | 2026-12-22，用户确认签收（基线 `88c35f1` + 本次提交）。补齐 `MarkUncheckedOnRevision` 并经 `syncAfterNewRevision` 统一联动新版本刷新/应用/Semgrep；接入 `ResolveUnknownCall` 方案 A、CI 测试门禁、三栏分界线拖动修复与 `TestChatEventStream` 冷启动超时对齐。`audit` `27.578s`、`app` `60.897s`（`-race`）、前端 `58/58`、Wails 绑定 `0` 警告（93/75）、正式包 SHA-256 `560A91C0...D148`。见[审查修正与验证](outputs/S4-审查修正与验证.md)。 |
+| `S5-01`（[S5-01](sdd/S5-01.md)） | 不可变三区冻结报告发布、脱敏预览与四格式双视图导出 | 阶段 5（D05） | **待验收** | 2026-12-22，基线 `5350579` + 工作区改动。`internal/reports` `-race` 4/4（及批查补丁优化后重跑 `6.722s`）；冻结不可变、零正式免责声明、四格式一致性、脱敏零泄露、失败隔离与防篡改全过，全程 `model_calls=0`。见[开发与验收](outputs/S5-开发与验收.md)。 |
+| `S5-02`（[S5-02](sdd/S5-02.md)） | 报告导出与脱敏预览弹窗 + 后端 WebView2 PDF | 阶段 5（D05） | **待验收** | 2026-12-22，按用户指示主推 MD/HTML/JSON/SARIF 导出、暂不以 PDF 作验收卡点；后端 `pdf_webview.go` 真机实测 `273,700 bytes, 15 pages, 2.15s` 通过（零新增第三方依赖），`ReportService` 绑定 0 警告，`ReportExportModal.tsx` 已接入 `AuditView.tsx`，前端 `58/58` 与构建全过。见[开发与验收](outputs/S5-开发与验收.md)。 |
+| `S5-03`（[S5-03](sdd/S5-03.md)） | Windows 11 x64 候选安装包打包与检包脚本 | 阶段 5（D05） | **待验收** | 2026-12-22，`build/windows/{package.ps1,verify-bundle.ps1,THIRD_PARTY_LICENSES.txt}` 实跑通过（含前端 99/99 接口补齐）：`.workbuddy/s5-pkg/yuanjian-0.1.0-rc1-windows-amd64.zip`（SHA-256 `4a8bb44b...732d5a`）、`yuanjian.exe`（`390264c1...7477682`）、`13` DLL（0 MinGW 依赖）、Pi SDK `1.10.0`、零 `openCode`/`heldout`/`secrets.bin`；缺项：离线便携 Node/MinGit 未打入、干净 VM 中文空格路径未手工验证。见[开发与验收](outputs/S5-开发与验收.md)。 |
+| `S5-04`（[S5-04](sdd/S5-04.md)） | 离线评测器 `cmd/yuanjian-eval` 与独立验收集 M01–M06 实测 | 阶段 5（D05） | **受阻** | 2026-12-22，离线评测器与四表 `eval.db` 已就绪，`cmd/yuanjian-eval` `-race` 3/3 全过（含 11/12 交集 10/12 拦截、分母为 0 判 `EVIDENCE_INSUFFICIENT`），空库 CLI 返回 `EXIT=1`。**阻塞项**：本机不存在冻结的 `eval_data/heldout/` 独立验收集，未运行 M01–M06 正式评测。见[开发与验收](outputs/S5-开发与验收.md)。 |
 
 **阶段 2 剩余四项验收缺口补齐（2026-12-21，用户已签收）：** `c2748b4` 加阶段 2 签收提交。真实 WebView2 完成手工分组和仅应用功能选区；用终端运行本地 Semgrep，收到 5 个实时日志帧和 1 条扫描结果；真实容器日志保留无换行尾部。独立重读 G0 的 4 份 SQLite 账本，确认 28 次模型调用、4 条执行记录及 12 份原件。见[桌面入口与 G0 留档复核](outputs/S2-桌面入口与G0留档复核.md)。
 
@@ -110,7 +114,7 @@
 | A09 | 对抗盲复核、补丁判据与变体循环 | 阶段 4 | **通过** | `S4-04`、`S4-05`、`S4-06` 已完成真实模型六阶段联调与签收（含异构复核下拉、PoC 覆盖拦截、`MarkUncheckedOnRevision` 与多文件审批闭环），见[审查修正与验证](outputs/S4-审查修正与验证.md)。 |
 | A10 | 轻量用量熔断与崩溃恢复 | 阶段 1 / 阶段 4 | **通过** | `S1-03`、`S4-03`、`S4-06` 均已通过签收（含 `unknown` 禁重发与方案 A 人工处置、`Close()` 优雅暂停可续跑），见[审查修正与验证](outputs/S4-审查修正与验证.md)。 |
 | A11 | Git 交付与三档轻量门禁 | 阶段 3 | 待验收 | `S3-05` 已通过本地裸远端三档门禁与一次性豁免集成测试（`strict` 拦截禁豁免、改 Diff 旧豁免失效、原漏洞状态不变）。 |
-| A12 | 冻结报告、六组对照与独立评测 | 阶段 5 | 待实现 | — |
+| A12 | 冻结报告、六组对照与独立评测 | 阶段 5 | 受阻 | `S5-01`/`S5-02`/`S5-03` 及 `cmd/yuanjian-eval` 已实现并通过验证（见[S5 开发与验收](outputs/S5-开发与验收.md)）；独立集 `eval_data/heldout/` 缺失，M01–M06 待真实数据集实测。 |
 
 ## P1 独立质量评测总表（M01–M06）
 

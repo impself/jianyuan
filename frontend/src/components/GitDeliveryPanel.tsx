@@ -44,13 +44,16 @@ export function GitDeliveryPanel() {
       setStatus(ws);
       const effectiveHead = headOverride ?? (ws?.branch ?? "");
       if (ws?.branch && prHead === "") setPrHead(ws.branch);
-      const next = await CodingService.InspectGitGateTarget(
-        projectID,
-        action,
-        ws?.remote || "origin",
-        action === "git_commit" ? "" : effectiveHead,
-        action === "git_pr" ? (baseOverride ?? prBase) : "",
-      );
+      const next =
+        action === "git_commit" && ws?.remote === ""
+          ? await CodingService.InspectGitGate(projectID, action)
+          : await CodingService.InspectGitGateTarget(
+              projectID,
+              action,
+              ws?.remote || "origin",
+              action === "git_commit" ? "" : effectiveHead,
+              action === "git_pr" ? (baseOverride ?? prBase) : "",
+            );
       setGate(next);
       setError(null);
     } catch (err) {

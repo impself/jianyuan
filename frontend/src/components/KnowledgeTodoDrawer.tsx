@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Archive, BookOpenCheck, CheckCheck, FileEdit, FolderSearch, Globe, Plus, RefreshCw, X } from "lucide-react";
+import { Archive, BookOpenCheck, CheckCheck, FileEdit, FolderSearch, Globe, Plus, RefreshCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { KnowledgeService } from "../../bindings/yuanjian/internal/app";
-import type { Entry, EntryDetail, PromotionPreview } from "../../bindings/yuanjian/internal/knowledge";
+import type { Entry, EntryDetail, PromotionPreview, Snippet } from "../../bindings/yuanjian/internal/knowledge";
 import { describeError } from "../lib/errors";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { Button, Chip, fieldClass } from "./ui";
@@ -16,7 +16,11 @@ export function KnowledgeTodoDrawer() {
   const revisionID = revision?.RevisionID ?? null;
 
   const [open, setOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"pending" | "active">("pending");
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [activeEntries, setActiveEntries] = useState<Entry[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<Snippet[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<PromotionPreview | null>(null);
   const [editing, setEditing] = useState<EntryDetail | null>(null);
@@ -33,18 +37,42 @@ export function KnowledgeTodoDrawer() {
   const loadPending = useCallback(async () => {
     if (projectID === null) {
       setEntries([]);
+      setActiveEntries([]);
       setSelected(new Set());
       return;
     }
     try {
-      const rows = (await KnowledgeService.ListPendingKnowledge(projectID)) ?? [];
-      setEntries(rows);
-      setSelected((prev) => new Set([...prev].filter((id) => rows.some((row) => row.entry_id === id))));
+      const [rows, actives] = await Promise.all([
+        KnowledgeService.ListPendingKnowledge(projectID),
+        KnowledgeService.ListActiveKnowledge(projectID),
+      ]);
+      const pending = rows ?? [];
+      setEntries(pending);
+      setActiveEntries(actives ?? []);
+      setSelected((prev) => new Set([...prev].filter((id) => pending.some((row) => row.entry_id === id))));
       setError(null);
     } catch (err) {
       setError(describeError(err));
     }
   }, [projectID]);
+
+  const runSearch = async (): Promise<void> => {
+    if (projectID === null) return;
+    if (searchQuery.trim() === "") {
+      setSearchHits(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const hits = (await KnowledgeService.SearchKnowledge(projectID, ["L2", "L3", "L4"], searchQuery.trim(), 12)) ?? [];
+      setSearchHits(hits);
+      setError(null);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     void loadPending();
@@ -197,28 +225,105 @@ export function KnowledgeTodoDrawer() {
         <div role="region" aria-label="知识库批量待办" className="space-y-2 rounded-[10px] border border-line bg-card/85 p-3 text-xs">
           {error !== null && <p role="alert" className="text-bad">{error}</p>}
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+            <Button
+              variant={drawerTab === "pending" ? "secondary" : "ghost"}
+              size="small"
+              onClick={() => setDrawerTab("pending")}
+            >
+              待办审批（{entries.length}）
+            </Button>
+            <Button
+              variant={drawerTab === "active" ? "secondary" : "ghost"}
+              size="small"
+              onClick={() => setDrawerTab("active")}
+            >
+              已生效与搜索（{activeEntries.length}）
+            </Button>
+            <span className="flex-1" />
             <Button variant="secondary" size="small" disabled={busy} onClick={() => setCreateOpen((v) => !v)}>
               <Plus className="size-3.5" aria-hidden="true" />
               新建知识
             </Button>
             <Button variant="ghost" size="small" disabled={busy} onClick={() => void discover()}>
               <FolderSearch className="size-3.5" aria-hidden="true" />
-              扫描项目原件
+              扫描原件
             </Button>
-            {entries.length > 0 && (
-              <>
-                <Button variant="secondary" size="small" disabled={busy || candidates.length === 0} onClick={() => void decideBatch(candidates.map((e) => e.entry_id), "accept")}>
-                  <CheckCheck className="size-3.5" aria-hidden="true" />
-                  接受全部候选（{candidates.length}）
-                </Button>
-                <Button variant="ghost" size="small" disabled={busy || selected.size === 0} onClick={() => void decideBatch([...selected], "archive")}>
-                  <Archive className="size-3.5" aria-hidden="true" />
-                  批量忽略 ({selected.size})
-                </Button>
-              </>
-            )}
           </div>
+
+          {drawerTab === "pending" && entries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button variant="secondary" size="small" disabled={busy || candidates.length === 0} onClick={() => void decideBatch(candidates.map((e) => e.entry_id), "accept")}>
+                <CheckCheck className="size-3.5" aria-hidden="true" />
+                接受全部候选（{candidates.length}）
+              </Button>
+              <Button variant="ghost" size="small" disabled={busy || selected.size === 0} onClick={() => void decideBatch([...selected], "archive")}>
+                <Archive className="size-3.5" aria-hidden="true" />
+                批量忽略 ({selected.size})
+              </Button>
+            </div>
+          )}
+
+          {drawerTab === "active" && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  className={fieldClass}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void runSearch();
+                  }}
+                  placeholder="FTS5 离线全文检索（支持中英文）…"
+                  aria-label="知识库全文检索"
+                />
+                <Button variant="secondary" size="small" disabled={busy} onClick={() => void runSearch()}>
+                  <Search className="size-3" aria-hidden="true" />
+                  检索
+                </Button>
+              </div>
+              {searchHits !== null ? (
+                searchHits.length === 0 ? (
+                  <p className="text-[11px] text-fg-ghost">未命中匹配的已生效知识。</p>
+                ) : (
+                  <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {searchHits.map((hit) => (
+                      <li key={hit.entry_id} className="space-y-0.5 rounded-[8px] border border-accent-border bg-accent-soft/25 p-2">
+                        <div className="flex items-center gap-1.5">
+                          <Chip tone="accent" className="h-4 text-[10px]">{hit.layer}</Chip>
+                          <span className="font-medium text-fg">{hit.title}</span>
+                        </div>
+                        <p className="line-clamp-2 text-[11px] text-fg-subtle">{hit.body}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : activeEntries.length === 0 ? (
+                <p className="text-[11px] text-fg-ghost">暂无已生效的 L2–L4 知识。</p>
+              ) : (
+                <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                  {activeEntries.map((entry) => (
+                    <li key={entry.entry_id} className="flex items-center gap-2 rounded-[8px] border border-line bg-pill/50 px-2.5 py-1.5">
+                      <Chip tone="ok" className="h-4 text-[10px]">{entry.layer} · 生效</Chip>
+                      <span className="min-w-0 flex-1 truncate text-fg" title={entry.title}>{entry.title}</span>
+                      {entry.project_id === projectID && (
+                        <>
+                          <Button variant="ghost" size="small" disabled={busy} onClick={() => void openEditor(entry.entry_id)}>
+                            <FileEdit className="size-3" aria-hidden="true" />
+                            查看
+                          </Button>
+                          <Button variant="ghost" size="small" disabled={busy} onClick={() => void openPromotionPreview(entry.entry_id)}>
+                            <Globe className="size-3" aria-hidden="true" />
+                            提升
+                          </Button>
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {createOpen && (
             <div className="space-y-1.5 rounded-[8px] border border-line bg-base p-2.5">
@@ -261,7 +366,7 @@ export function KnowledgeTodoDrawer() {
             </div>
           )}
 
-          {entries.length === 0 ? (
+          {drawerTab === "pending" && (entries.length === 0 ? (
             <p className="text-[11px] text-fg-ghost">暂无待确认或已过期的知识条目。</p>
           ) : (
             <ul className="max-h-48 space-y-1.5 overflow-y-auto">
@@ -296,7 +401,7 @@ export function KnowledgeTodoDrawer() {
                 );
               })}
             </ul>
-          )}
+          ))}
 
           {editing !== null && (
             <div role="dialog" aria-label="核对并编辑知识原件" className="space-y-2 rounded-[8px] border border-line-strong bg-base p-2.5">

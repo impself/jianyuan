@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>源鉴安全审计摘要（管理视图） v{{.Manifest.Version}}</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: #18181b;
+    background: #ffffff;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .page { max-width: 960px; margin: 0 auto; padding: 18px 22px; }
+  header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 18px; }
+  h1 { margin: 0 0 6px; font-size: 21px; }
+  h2 { margin: 22px 0 10px; font-size: 15px; border-left: 3px solid #0f172a; padding-left: 8px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #52525b; font-size: 11px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
+  .kpi { border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px 12px; background: #fafafa; }
+  .kpi .label { color: #71717a; font-size: 11px; }
+  .kpi .num { font-size: 22px; font-weight: 700; margin-top: 2px; }
+  .disclaimer {
+    margin: 12px 0;
+    padding: 10px 12px;
+    border: 1px solid #d97706;
+    background: #fffbeb;
+    color: #92400e;
+    border-radius: 6px;
+    font-weight: 600;
+  }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11.5px; }
+  th, td { border: 1px solid #e4e4e7; padding: 7px 8px; text-align: left; vertical-align: top; word-break: break-word; }
+  th { background: #f4f4f5; font-weight: 600; }
+  tr { page-break-inside: avoid; break-inside: avoid; }
+  code { font-family: "Cascadia Code", "Consolas", monospace; font-size: 10.5px; }
+  .muted { color: #71717a; }
+  ul { margin: 6px 0; padding-left: 18px; }
+  @media print { .page { max-width: none; padding: 0; } }
+</style>
+</head>
+<body>
+<div class="page" data-audience="exec" data-report-id="{{.Manifest.ReportID}}" data-version="{{.Manifest.Version}}">
+  <header>
+    <h1>源鉴安全审计报告 · 管理人员视图（v{{.Manifest.Version}}）</h1>
+    <div class="meta">
+      <span>报告编号：<code>{{.Manifest.ReportID}}</code></span>
+      <span>项目：{{.Manifest.ProjectName}}</span>
+      <span>版本快照：<code>{{.Manifest.RevisionLabel}}</code></span>
+      <span>发布人：{{.Manifest.PublishedBy}}</span>
+      <span>发布时间：{{.PublishedAtText}}</span>
+    </div>
+  </header>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="label">正式确认问题</div><div class="num">{{len .Manifest.FormalFindings}}</div></div>
+    <div class="kpi"><div class="label">待核查/未决（不计入正式）</div><div class="num">{{len .Manifest.PendingItems}}</div></div>
+    <div class="kpi"><div class="label">补丁判据证实（E4）</div><div class="num">{{.E4Count}}</div></div>
+    <div class="kpi"><div class="label">已排除（仅留工作台）</div><div class="num">{{.Manifest.ExcludedCount}}</div></div>
+  </div>
+
+  {{if .Manifest.ZeroFormalNote}}
+  <div class="disclaimer">{{.Manifest.ZeroFormalNote}}</div>
+  {{end}}
+
+  <h2>一、正式问题清单（{{len .Manifest.FormalFindings}} 条）</h2>
+  {{if .Manifest.FormalFindings}}
+  <table>
+    <thead>
+      <tr><th>实例编号</th><th>严重度</th><th>问题摘要</th><th>验证结论</th><th>处置状态</th></tr>
+    </thead>
+    <tbody>
+      {{range .Manifest.FormalFindings}}
+      <tr data-section="formal" data-occurrence-id="{{.OccurrenceID}}">
+        <td><code>{{.OccurrenceID}}</code></td>
+        <td>{{.Severity | upper}}</td>
+        <td><strong>{{.Title}}</strong><br><span class="muted"><code>{{.FilePath}}:{{.StartLine}}-{{.EndLine}}</code> · {{.VulnClass}}</span></td>
+        <td>{{.EvidenceLevel}} · {{.VerificationLabel}}</td>
+        <td>{{dispositionLabel .Disposition}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <p class="muted">当前版本无正式收录问题。</p>
+  {{end}}
+
+  <h2>二、待核查与未决事项摘要（{{len .Manifest.PendingItems}} 条）</h2>
+  {{if .Manifest.PendingItems}}
+  <table>
+    <thead>
+      <tr><th>实例编号</th><th>严重度</th><th>标题</th><th>证据等级</th><th>未决原因</th></tr>
+    </thead>
+    <tbody>
+      {{range .Manifest.PendingItems}}
+      <tr data-section="pending" data-occurrence-id="{{.OccurrenceID}}">
+        <td><code>{{.OccurrenceID}}</code></td>
+        <td>{{.Severity | upper}}</td>
+        <td>{{.Title}}</td>
+        <td><code>{{.EvidenceLevel}}</code></td>
+        <td>{{.PendingReason}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <p class="muted">无待核查与未决事项。</p>
+  {{end}}
+
+  <h2>三、覆盖维度与风险限制</h2>
+  <table>
+    <thead>
+      <tr><th>覆盖维度</th><th>完成 / 总数</th><th>缺项原因</th></tr>
+    </thead>
+    <tbody>
+      {{range .Manifest.Coverage.Dimensions}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td>{{.Numerator}} / {{.Denominator}}</td>
+        <td>{{if .GapReasons}}{{join .GapReasons "；"}}{{else}}无{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{if .Manifest.Coverage.Limitations}}
+  <ul>
+    {{range .Manifest.Coverage.Limitations}}<li>{{.}}</li>{{end}}
+  </ul>
+  {{end}}
+</div>
+</body>
+</html>

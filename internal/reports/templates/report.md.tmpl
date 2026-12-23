@@ -1,0 +1,56 @@
+# 源鉴安全审计报告（v{{.Manifest.Version}}）
+
+- **报告编号**：`{{.Manifest.ReportID}}`
+- **项目**：{{.Manifest.ProjectName}}
+- **版本快照**：`{{.Manifest.RevisionLabel}}`（`{{.Manifest.RevisionID}}`）
+- **发布人**：{{.Manifest.PublishedBy}}
+- **发布时间**：{{.PublishedAtText}}
+- **分区统计**：正式问题 **{{len .Manifest.FormalFindings}}** 条 · 待核查/未决 **{{len .Manifest.PendingItems}}** 条（不计入正式统计）· 已排除 {{.Manifest.ExcludedCount}} 条（仅留工作台）
+{{if .Manifest.ZeroFormalNote}}
+> **声明**：{{.Manifest.ZeroFormalNote}}
+{{end}}
+## 一、正式问题区（{{len .Manifest.FormalFindings}} 条）
+{{if .Manifest.FormalFindings}}{{range .Manifest.FormalFindings}}
+### [{{.Severity | upper}}] {{.Title}}
+
+- **实例编号**：`{{.OccurrenceID}}`（档案 `{{.FindingID}}`）
+- **漏洞类型**：`{{.VulnClass}}`{{if .CWEID}}（`{{.CWEID}}`）{{end}}
+- **证据等级**：`{{.EvidenceLevel}}`（**{{.VerificationLabel}}**）
+- **处置状态**：{{dispositionLabel .Disposition}} · **变化**：{{.ChangeKind}} · **有效性**：{{.Validity}}
+- **位置**：`{{.FilePath}}:{{.StartLine}}-{{.EndLine}}`{{if .SymbolRef}}（`{{.SymbolRef}}`）{{end}}
+- **文件摘要**：`{{.FileHash}}`
+{{if .Preconditions}}- **业务前提**：{{.Preconditions}}
+{{end}}{{if .SourceExpr}}- **污点源**：`{{.SourceExpr}}`
+{{end}}{{if .SinkExpr}}- **危险汇聚点**：`{{.SinkExpr}}`
+{{end}}{{if .Trace}}- **调用路径**：{{join .Trace " → "}}
+{{end}}{{if .CodeSnippet}}
+```
+{{.CodeSnippet}}
+```
+{{end}}{{if .Reviews}}
+**独立盲复核记录**：
+{{range .Reviews}}- 第 {{.Round}} 轮（`{{.ModelName}}`{{if .IsHeterogeneous}}，异构{{end}}）：`{{.Verdict}}`{{if .CounterEvidence}} · 反证：{{join .CounterEvidence "；"}}{{end}}
+{{end}}{{end}}{{if .Executions}}
+**容器验证与补丁判据**：
+{{range .Executions}}- `[{{.Kind}}]` status=`{{.Status}}`{{if .BuildArtHash}} build=`{{.BuildArtHash}}`{{end}}{{if .Reason}} reason={{.Reason}}{{end}}
+{{end}}{{end}}{{end}}{{else}}
+当前版本无正式收录问题。{{.Manifest.ZeroFormalNote}}
+{{end}}
+## 二、待核查与未决事项区（{{len .Manifest.PendingItems}} 条，不计入正式统计）
+{{if .Manifest.PendingItems}}
+| 实例编号 | 严重度 | 标题 | 位置 | 证据等级 | 未决原因 |
+| --- | --- | --- | --- | --- | --- |
+{{range .Manifest.PendingItems}}| `{{.OccurrenceID}}` | {{.Severity | upper}} | {{.Title}} | `{{.FilePath}}:{{.StartLine}}-{{.EndLine}}` | `{{.EvidenceLevel}}` | {{.PendingReason}} |
+{{end}}{{else}}
+无待核查与未决事项。
+{{end}}
+## 三、覆盖与限制区
+
+| 覆盖维度 | 完成 / 总数 | 缺项原因 |
+| --- | ---: | --- |
+{{range .Manifest.Coverage.Dimensions}}| {{.Name}} | {{.Numerator}} / {{.Denominator}} | {{if .GapReasons}}{{join .GapReasons "；"}}{{else}}无{{end}} |
+{{end}}
+{{if .Manifest.Coverage.Limitations}}
+**限制与缺项说明**：
+{{range .Manifest.Coverage.Limitations}}- {{.}}
+{{end}}{{end}}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CheckCheck, Send, Wrench } from "lucide-react";
+import { CheckCheck, RotateCcw, Send, Wrench } from "lucide-react";
 
 import { BentoGrid, BentoItem } from "../fx/Bento";
 import { SlidingNumber } from "../fx/SlidingNumber";
@@ -44,6 +44,7 @@ export interface FindingsBoardProps {
   onCreateRepair?: (row: FindingBoardRow) => void;
   onSubmitVerify?: (row: FindingBoardRow) => void;
   onAcceptRepair?: (row: FindingBoardRow) => void;
+  onReopenFinding?: (row: FindingBoardRow) => void;
   onSelectFinding?: (row: FindingBoardRow) => void;
 }
 
@@ -65,6 +66,7 @@ export function FindingsBoard({
   onCreateRepair,
   onSubmitVerify,
   onAcceptRepair,
+  onReopenFinding,
   onSelectFinding,
 }: FindingsBoardProps) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -206,6 +208,13 @@ export function FindingsBoard({
                             验收关单
                           </Button>
                         )}
+                        {(row.disposition === "excluded" || row.disposition === "resolved" || row.disposition === "restricted_closed") &&
+                          onReopenFinding && (
+                            <Button variant="ghost" size="small" onClick={() => onReopenFinding(row)}>
+                              <RotateCcw className="size-3" aria-hidden="true" />
+                              重开
+                            </Button>
+                          )}
                       </div>
                     </td>
                   </tr>

@@ -31,6 +31,7 @@ import type { PatchProofFormInput } from "../components/BlindReviewDrawer";
 import { ChatPanel } from "../components/ChatPanel";
 import { FindingDrawer } from "../components/FindingDrawer";
 import { FindingsBoard } from "../components/FindingsBoard";
+import { ReportExportModal } from "../components/ReportExportModal";
 import { BentoGrid, BentoItem } from "../fx/Bento";
 import { DecryptedText } from "../fx/DecryptedText";
 import { GridScanBackdrop } from "../fx/GridScanBackdrop";
@@ -1041,6 +1042,15 @@ export function AuditView() {
                   })
                   .catch((err: unknown) => setError(describeError(err)));
               }}
+              onReopenFinding={(row) => {
+                if (projectID === null) return;
+                void AuditService.ReopenFinding(projectID, row.occurrence_id, "local-operator", "人工复核重新打开为待裁决")
+                  .then(() => {
+                    toast.success("已重新打开该问题为待裁决状态");
+                    return refreshAfterAction(row.occurrence_id);
+                  })
+                  .catch((err: unknown) => setError(describeError(err)));
+              }}
             />
           )}
 
@@ -1134,14 +1144,7 @@ export function AuditView() {
             ))}
 
           {tab === "report" && (
-            <div className="space-y-2 rounded-[14px] border border-line bg-card/70 p-6 text-center">
-              <FileText className="mx-auto size-6 text-fg-ghost" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-fg">冻结报告尚未接入</h2>
-              <p className="mx-auto max-w-md text-xs text-fg-subtle">
-                阶段 5 的变体收敛与冻结报告导出还在后端排期。这里不会展示任何占位数据；
-                当前可用的真实结果都在「问题总览」「盲复核工作台」与「补丁判据」里。
-              </p>
-            </div>
+            <ReportExportModal projectID={projectID} tasks={tasks} activeTaskID={activeTaskID} />
           )}
         </div>
       </section>

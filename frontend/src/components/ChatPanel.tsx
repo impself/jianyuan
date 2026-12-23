@@ -67,7 +67,7 @@ const modeCopy: Record<Mode, ModeCopy> = {
     description: "独立审计会话：与编码会话互不共享历史与草稿，切换零模型开销。",
     modeLabel: "审计对话",
     placeholder: "提出审计问题，@ 引用文件、/ 审计模板…",
-    empty: "Clearwing 六阶段自动化流水线将在阶段 4 接入；当前可直接发起只读代码审计。",
+    empty: "Clearwing 六阶段自动化流水线已在「审计」驾驶舱就绪；也可在此直接发起独立只读审计对话。",
     templates: [
       { title: "梳理外部输入入口", detail: "HTTP / CLI / IPC 边界", prompt: "梳理这个项目所有处理外部输入的入口位置，并标注对应文件路径与行号。" },
       { title: "审查认证与权限", detail: "令牌、会话与越权校验", prompt: "审查身份认证、令牌校验与权限边界实现，列出可疑路径与依据。" },

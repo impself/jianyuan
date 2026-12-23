@@ -7,6 +7,7 @@ import * as CodingService from "./codingservice.js";
 import * as EditService from "./editservice.js";
 import * as KnowledgeService from "./knowledgeservice.js";
 import * as ProjectService from "./projectservice.js";
+import * as ReportService from "./reportservice.js";
 import * as SandboxService from "./sandboxservice.js";
 import * as SettingsService from "./settingsservice.js";
 export {
@@ -16,6 +17,7 @@ export {
     EditService,
     KnowledgeService,
     ProjectService,
+    ReportService,
     SandboxService,
     SettingsService
 };

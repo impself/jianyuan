@@ -25,6 +25,13 @@ export function ChooseFolder(): $CancellablePromise<string> {
 }
 
 /**
+ * ChooseSaveFile 弹出系统文件保存对话框并返回目标路径；用户取消时返回空字符串。
+ */
+export function ChooseSaveFile(defaultName: string, format: string): $CancellablePromise<string> {
+    return $Call.ByID(514624869, defaultName, format);
+}
+
+/**
  * EventToken 返回回环事件流的会话令牌。
  */
 export function EventToken(): $CancellablePromise<string> {

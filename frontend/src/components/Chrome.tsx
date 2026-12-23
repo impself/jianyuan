@@ -404,10 +404,9 @@ export function Sidebar() {
 
         <Section title="扩展" />
         <div className="space-y-0.5">
-          <Row navKey="settings" active={false} onClick={() => setNav("settings")} title="L1–L4 知识库与 Skills 随阶段 2/3 接入">
-            <BookOpen className="size-3.5 shrink-0 text-fg-ghost" aria-hidden="true" />
+          <Row navKey="settings" active={false} onClick={() => setNav("settings")} title="容器隔离、SKILL.md 安全校验、交付门禁与知识库管理">
+            <BookOpen className="size-3.5 shrink-0 text-fg-faint" aria-hidden="true" />
             <span className="flex-1 truncate">知识与 Skill</span>
-            <span className="text-[10px] text-fg-ghost">规划中</span>
           </Row>
         </div>
       </nav>
